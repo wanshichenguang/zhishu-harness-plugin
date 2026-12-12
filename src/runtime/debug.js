@@ -12,12 +12,21 @@ import { previewWorkspace } from './workspace.js'
 import { SandboxUncertainError } from './sandbox-transport.ts'
 
 const outputBytes = 2 * 1024 * 1024
-async function model(grant, payload, signal, chunk) {
+async function model(grant, payload, signal, chunk, images) {
   if (payload.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const prepared = await grant.adapter.prepareCall('zhishu', payload.model.name, signal)
   const messages = payload.messages.map(({ role, content }) => {
-    if (typeof content !== 'string') throw new Error('当前预览仅支持文本输入')
-    return { role, content: [{ type: 'text', text: content }] }
+    if (typeof content === 'string') return { role, content: [{ type:'text', text:content }] }
+    const parts = content.map(part => {
+      if (part.type === 'text') return {type:'text', text:part.data}
+      const file = images.get(part.url)
+      if (!file) throw new Error('图片附件不可用，请重新选择')
+      return {type:'workflow-image', url:'data:' + file.mediaType + ';base64,' + file.data}
+    })
+    if (parts.some(p=>p.type==='workflow-image') && !grant.catalog.find(row=>row.id===payload.model.name)?.input?.includes('image')) {
+      throw new Error('当前模型不支持图片，请选择视觉模型或移除图片')
+    }
+    return { role,content:parts }
   })
   const parameters = payload.parameters ?? {}
   const stream = prepared.stream({ model: payload.model.name, messages, signal, temperature: parameters.temperature,
@@ -138,6 +147,15 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
 /** Keep only bounded live traces; the browser reads deltas by offset. */
 export async function debugGraph(local, args, grant, request, runs, resource, attachSkills) {
   const inputs = z.record(z.string(), z.json()).parse(args.inputs)
+  const history = z.array(z.object({query:z.string(),answer:z.string()})).max(100).parse(args.history ?? [])
+  const uploads = z.array(z.object({ name:z.string().max(200),data:z.base64(),mediaType:z.enum(['image/jpeg','image/png','image/webp','image/gif']) })).max(10).parse(args.files ?? [])
+  if (uploads.reduce((sum,file)=>sum+file.data.length,0)>14*1024*1024) throw new Error('图片总大小超过限制')
+  const images = new Map()
+  const files = uploads.map((file,index) => {
+    const path = '/preview/' + index
+    images.set('dsh-file:' + path,file)
+    return {path,name:file.name,type:'image',mime_type:file.mediaType,size:Buffer.byteLength(file.data,'base64')}
+  })
   const source = await attachSkills(local.id, platformWorkflowSource(workflowEngineSource(local.document)))
   const graph = args.node ? workflowNodeGraph(source, args.node, false) : workflowGraph(source, inputs, false)
   const active = [...runs.values()].filter(entry => entry.result.state === 'running')
@@ -195,13 +213,14 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
     },
     system: { query: inputs['sys.query'] ?? '', workflow_id:chain.at(-1), workflow_run_id: id, user_id: grant.user.id },
     environment: workflow.environment_variables,
-    conversation: { variables: workflow.conversation_variables, history: [] },
+    files:root ? files : [],
+    conversation: { variables: workflow.conversation_variables, history:root && !args.node ? history : [] },
     async call(nodeId, executionId, service, payload, chunk, childSignal) {
       const abort = childSignal ?? signal
       if (service === 'http') return httpNode(payload,abort,approve,outputBytes)
       if (service === 'knowledge') return { result: await searchKnowledge(payload, request, outputBytes, abort) }
       if (service === 'code') return (await request('/code/execute', 'POST', payload, abort)).outputs
-      if (service === 'llm') return model(grant, payload, abort, chunk)
+      if (service === 'llm') return model(grant, payload, abort, chunk, images)
       if (service === 'agent') {
         const data = agentNodeSchema.parse(graph.nodes.find(row => row.id === nodeId).data)
         return previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, approve, workspace, nested)

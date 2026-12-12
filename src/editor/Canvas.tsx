@@ -18,6 +18,7 @@ import { CHAT_MODE, type EditorDocument, type EditorSnapshot, type EditorStore }
 import type { EditorKey } from './locales.ts'
 import type { EditorGraph, EditorNode, NodeData } from './types.ts'
 import { text } from './values.ts'
+import { chatModelDefaults } from '../chat-defaults.ts'
 
 /** Live state of one node during a run, for canvas colors. */
 export type NodeRunState = 'waiting' | 'running' | 'succeeded' | 'failed' | 'exception'
@@ -258,13 +259,19 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children }: CanvasP
     const title = t(`node.${type}` as EditorKey)
     let created = ''
     store.apply((current) => {
+      const defaults = type === 'llm' && snapshot.document.app.mode === CHAT_MODE ? chatModelDefaults() : null
       if ('free' in at) {
         const made = createNode(current, type, title, at.free)
         created = (made[0] as EditorNode).id
+        if (defaults && made[0]) Object.assign(made[0].data, defaults)
         return { ...current, nodes: [...current.nodes, ...made] }
       }
       const inserted = insertNode(current, type, title, at)
       created = inserted.id
+      if (defaults) {
+        const added = inserted.graph.nodes.find(n => n.id === created)
+        if (added) Object.assign(added.data,defaults)
+      }
       return inserted.graph
     })
     setPicker(null)

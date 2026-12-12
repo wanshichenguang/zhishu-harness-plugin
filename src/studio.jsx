@@ -10,6 +10,7 @@ import { ConversationPanel } from './editor/ConversationPanel.tsx'
 import { Modal, MarkdownText } from './controls.jsx'
 import { call } from './business.jsx'
 import './studio.css'
+import { Chat, useChat, outputText } from './chat.jsx'
 import { appIcon, ICON_EMOJIS, ICON_BACKGROUNDS } from './app-icon.js'
 
 export function AppIcon({ value, size = 38 }) {
@@ -60,6 +61,12 @@ function Editor({ initial, catalog, et, t, leave, published }) {
   const [progress, update] = useState({ events: [] })
   const [run, follow] = useState(null)
   const [query, setQuery] = useState('')
+  const chat = useChat()
+  const [single, setSingle] = useState(false)
+  const isChat = doc.app.mode === 'advanced-chat' && !single
+  const upload = doc.workflow.features?.file_upload
+  const policy = upload?.enabled && upload.allowed_file_types?.includes('image')
+    ? {limit:upload.number_limits ?? 3, types:['image/png','image/jpeg','image/webp','image/gif']} : null
   const id = initial.id
   const save = useCallback(() => {
     const operation = queue.current.then(async () => {
@@ -113,8 +120,16 @@ function Editor({ initial, catalog, et, t, leave, published }) {
     try { await fn() } catch (e) { report(e.message) } finally { wait(false) }
   }
   const close = () => show('')
-  const launch = (inputs, node, pool) => action(async () => {
-    const guid = await studio('debug', { ...await save(), inputs, node, pool })
+  const launch = (inputs, node, pool, files=[]) => action(async () => {
+    const chatting = !node && doc.app.mode === 'advanced-chat'
+    const history = chatting ? chat.turns.map((turn,i) => i===chat.turns.length-1 && !single ? {...turn,...current} : turn)
+      .filter(turn=>turn.state==='succeeded').slice(-100).map(turn=>({query:turn.query,answer:turn.text})) : []
+    const guid = await studio('debug', { ...await save(), inputs, node, pool, files, history })
+    if (chatting) {
+      chat.begin(inputs['sys.query'],single ? {} : current)
+      setQuery(inputs['sys.query'])
+    }
+    setSingle(!!node)
     choose(null); show('preview'); update({ state: 'running', events: [] }); follow(guid)
   })
   useEffect(() => {
@@ -154,8 +169,25 @@ function Editor({ initial, catalog, et, t, leave, published }) {
     <pre>{JSON.stringify(row.node_run_result, null, 2)}</pre>
   </details>
   const fields = doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []
+  const stream = progress.events.filter(event=>event.name==='AnswerChunk').map(event=>event.data.text).join('')
+  const current = { traces, state:progress.state, text:outputText(progress.outputs) || stream,
+    error:progress.error, warning:progress.warning, waiting:progress.approvals?.length }
+  const approvals = (run && progress.approvals?.map(item => <section className="zs-interaction" key={item.id}>
+            <strong>{t('reviewCommand')}</strong><pre>{item.command}</pre>
+            <div className="zs-row">{[false,true].map(allowed =>
+              <button key={String(allowed)} disabled={busy} onClick={() => action(async () => {
+                await studio('decide', { run, approval:item.id, allowed })
+                update(current => ({ ...current, approvals:current.approvals?.filter(row=>row.id !== item.id) }))
+              })}>{allowed ? <Play size={14}/> : <X size={14}/>}{t(allowed ? 'allowOnce' : 'denyOnce')}</button>)}</div>
+          </section>))
   const sidebar = { store, t: et, readonly: false, close }
-  function selectPanel(key) { show(previous => previous === key ? '' : key) }
+  function selectPanel(key) {
+    if (key==='preview' && panel!=='preview') {
+      store.select(null)
+      if (single && !run) { setSingle(false); update({events:[]}); chat.clear() }
+    }
+    show(previous => previous === key ? '' : key)
+  }
   function publish() {
     return action(async () => {
       const result = await studio('publish', { ...await save(), access })
@@ -212,6 +244,14 @@ function Editor({ initial, catalog, et, t, leave, published }) {
         panel === 'features' ? <FeaturesPanel {...sidebar}/> :
         panel === 'preview' ? <aside className="zs-debug">
           <div className="zs-row"><strong>{t('preview')}</strong><Icon icon={X} label={t('close')} onClick={close}/></div>
+          {isChat ? <Chat chat={chat} t={t} fields={fields} current={current} trace={trace}
+            policy={policy} active={!!run} busy={busy} send={(inputs, files)=>launch(inputs,undefined,undefined,files)}
+            reset={()=>{ update({ events:[] }); setQuery(''); report('') }}
+            stop={()=>action(()=>studio('stop',{run}))}
+            intro={<div className="zs-welcome"><AppIcon value={doc.app} size={44}/><strong>{doc.app.name}</strong>
+              {doc.workflow.features?.opening_statement && <MarkdownText text={doc.workflow.features.opening_statement}/>}</div>}>
+            {approvals}
+          </Chat> : <>
           <form className="zs-fields" onSubmit={e => {
             e.preventDefault()
             const data = Object.fromEntries(new FormData(e.currentTarget))
@@ -230,18 +270,12 @@ function Editor({ initial, catalog, et, t, leave, published }) {
               : <button className="zs-primary" disabled={busy}><Play size={14}/>{t('run')}</button>}
           </form>
           {progress.state && <p role="status">{t(progress.state)}</p>}
-          {run && progress.approvals?.map(item => <section className="zs-interaction" key={item.id}>
-            <strong>{t('reviewCommand')}</strong><pre>{item.command}</pre>
-            <div className="zs-row">{[false,true].map(allowed =>
-              <button key={String(allowed)} disabled={busy} onClick={() => action(async () => {
-                await studio('decide', { run, approval:item.id, allowed })
-                update(current => ({ ...current, approvals:current.approvals?.filter(row=>row.id !== item.id) }))
-              })}>{allowed ? <Play size={14}/> : <X size={14}/>}{t(allowed ? 'allowOnce' : 'denyOnce')}</button>)}</div>
-          </section>)}
+          {approvals}
           {traces.map(trace)}
           {progress.error && <div role="alert">{progress.error}</div>}
           {progress.warning && <div role="alert">{progress.warning}</div>}
           {progress.outputs && <MarkdownText text={progress.outputs.answer ?? JSON.stringify(progress.outputs, null, 2)}/>}
+          </>}
         </aside> : null}/>
     {step && <StepRunDialog graph={store.graph} environment={documentScope(doc)} nodeId={step} values={values}
       t={et} close={() => choose(null)} run={pool => launch({ 'sys.query': query }, step, pool)}/>}

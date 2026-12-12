@@ -51,6 +51,21 @@ function LlmPanel() {
   }
   const context = record(node.data.context)
   const contextSet = context.enabled === true && Array.isArray(context.variable_selector) && context.variable_selector.length >= 2
+  const changeContext = (selector: readonly string[]) => {
+    const query = '{{#sys.query#}}'
+    const placeholder = '{{#context#}}'
+    const previousQuery = Array.isArray(context.variable_selector) && context.variable_selector.join('.') === 'sys.query'
+    const nextQuery = selector.join('.') === 'sys.query'
+    const standalone = messages?.length === 1 && messages[0]?.role === 'user' && messages[0].text
+    const paired = messages?.length === 2 && messages[0]?.role === 'system' && messages[0].text === placeholder
+      && messages[1]?.role === 'user' && messages[1].text === query
+    const automatic = (previousQuery && standalone === placeholder) || (!contextSet && standalone === query) || paired
+    update(data => ({
+      ...data, context: { enabled: selector.length > 0, variable_selector: [...selector] },
+      ...(automatic ? { prompt_template: nextQuery ? [{ role:'user', text:placeholder }]
+        : [...(selector.length ? [{role:'system',text:placeholder}] : []), {role:'user',text:query}] } : {}),
+    }))
+  }
   const usesContext = (messages ?? [{ text: text(record(node.data.prompt_template).text, '') }]).some(message => message.text.includes('{{#context#}}'))
   const structured = node.data.structured_output_enabled === true
   return <>
@@ -70,11 +85,11 @@ function LlmPanel() {
         if (messages) setPrompts(messages.map((message, index) => index === 0 ? { ...message, text: append(message.text) } : message))
         else update(data => ({ ...data, prompt_template: { ...record(data.prompt_template), text: append(text(record(data.prompt_template).text, '')) } }))
       }}>+ {t('contextInsert')}</button>}
-      <button type="button" className={css.link} onClick={() => { update(data => ({ ...data, context: { enabled: false, variable_selector: [] } })) }}>
+      <button type="button" className={css.link} onClick={() => changeContext([])}>
         {t('contextClear')}</button>
     </>}>
       <VariablePicker value={Array.isArray(context.variable_selector) ? context.variable_selector as string[] : undefined}
-        change={(selector) => { update(data => ({ ...data, context: { enabled: true, variable_selector: [...selector] } })) }} />
+        change={changeContext} />
       {contextSet && !usesContext && <p className={css.hint} role="status">{t('contextUnused')}</p>}
     </Section>
     <Section title={t('prompt')} hint={t('promptHint')} field="prompt" actions={!readonly && messages && <button type="button" className={css.link}

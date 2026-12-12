@@ -1,5 +1,6 @@
 /** Dify app DSL 0.7.0 with the 智枢 `dsh` extensions: parsing, hashing and export. */
 import { createHash } from 'node:crypto'
+import { chatModelDefaults } from '../chat-defaults.ts'
 import { parseDocument, stringify } from 'yaml'
 import { z } from 'zod'
 import type { WorkflowAppMode, WorkflowDocument } from './types.ts'
@@ -83,7 +84,7 @@ export function blankWorkflowDocument(mode: WorkflowAppMode, name: string): Work
   const edges: Record<string, unknown>[] = []
   if (mode === 'advanced-chat') {
     nodes.push(node('llm', 'llm', 'LLM', 400, { model: { provider: '', name: '', mode: 'chat', completion_params: { temperature: 0.7 } },
-      prompt_template: [{ role: 'user', text: '{{#sys.query#}}' }], context: { enabled: false, variable_selector: [] }, vision: { enabled: false } }))
+      ...chatModelDefaults() }))
     nodes.push(node('answer', 'answer', 'Answer', 720, { answer: '{{#llm.text#}}', variables: [] }))
     const edge = (source: string, target: string) => ({ id: `${source}-source-${target}-target`, source, sourceHandle: 'source', target,
       targetHandle: 'target', type: 'custom', data: { sourceType: source, targetType: target } })
@@ -91,7 +92,8 @@ export function blankWorkflowDocument(mode: WorkflowAppMode, name: string): Work
   }
   const graph = { nodes, edges, viewport: { x: 0, y: 0, zoom: 1 } }
   return normalizeWorkflowDocument({ version: WORKFLOW_DSL_VERSION, kind: 'app', app: { name, mode },
-    workflow: { graph, features: {}, environment_variables: [], conversation_variables: [] },
+    workflow: { graph, features: mode === 'advanced-chat' ? { file_upload: { enabled:true, allowed_file_types:['image'],
+      allowed_file_extensions:[], allowed_file_upload_methods:['local_file'], number_limits:3 } } : {}, environment_variables: [], conversation_variables: [] },
   })
 }
 
@@ -160,7 +162,9 @@ export function workflowEngineSource(document: WorkflowDocument): string {
         data.prompt_template = data.prompt_template.filter((value) => {
           const prompt = record.safeParse(value)
           return !prompt.success || prompt.data.role !== 'user' || prompt.data.edition_type === 'jinja2'
-            || typeof prompt.data.text !== 'string' || prompt.data.text.trim() !== '{{#sys.query#}}'
+            || typeof prompt.data.text !== 'string' || (prompt.data.text.trim() !== '{{#sys.query#}}'
+              && !(prompt.data.text.trim() === '{{#context#}}' && data.context?.enabled
+                && data.context.variable_selector?.join('.') === 'sys.query'))
         })
       }
     }

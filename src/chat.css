@@ -1,0 +1,54 @@
+.zs-main:has(.zs-hosted) { display:flex; flex-direction:column; overflow:hidden }
+.zs-main:has(.zs-hosted)>.zs-nav { flex:none }
+.zs-main>.zs-page:has(.zs-hosted) { display:flex; flex:1; min-height:0; width:100%; padding-block:0 }
+.zs-hosted, .zs-debug:has(.zs-chat), .zs-chat { display:flex; flex-direction:column; min-height:0; min-width:0; overflow:hidden }
+.zs-hosted, .zs-chat { flex:1 }
+.zs-main .zs-debug:has(.zs-chat) { width:clamp(340px,38%,460px); max-width:100%; padding:0; flex-shrink:0 }
+.zs-hosted>header,.zs-debug:has(.zs-chat)>.zs-row { display:flex; align-items:center; gap:12px; padding:12px 0; border-bottom:1px solid var(--zs-line); flex:none; margin:0 }
+.zs-debug:has(.zs-chat)>.zs-row { padding:8px 14px }
+.zs-hosted>header h2 { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.zs-hosted>header a { color:var(--zs-accent); font-size:13px; flex:none; text-decoration:none }
+.zs-hosted>header a:hover { text-decoration:underline }
+.zs-hosted>.zs-chat { width:100%; max-width:800px; margin-inline:auto }
+.zs-transcript { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:18px 14px; overflow-wrap:anywhere }
+.zs-welcome { min-height:75%; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:12px; text-align:center; color:inherit }
+.zs-welcome strong { font-size:18px; font-weight:600 }
+.zs-hosted .zs-welcome strong { font-size:22px }
+.zs-welcome p { max-width:46ch; color:var(--zs-muted); margin:0; line-height:1.7 }
+.zs-transcript article { margin:0 0 22px; display:flow-root }
+.zs-question { width:fit-content; max-width:86%; margin:0 0 16px auto; background:var(--zs-tint); border-radius:12px 12px 3px 12px; white-space:pre-wrap; padding:10px 14px; line-height:1.65 }
+.zs-transcript .zs-markdown { margin:8px 0 0; line-height:1.75 }
+.zs-main .zs-transcript .zs-markdown p { opacity:1; margin:0 0 8px }
+.zs-turn-state { display:flex; align-items:center; gap:6px; color:var(--zs-muted); font-size:12px; margin:6px 0 }
+.zs-turn-state svg { color:var(--zs-accent) }
+.zs-steps { font-size:13px; padding:8px 11px; border-radius:7px; background:var(--zs-soft); margin:8px 0 }
+.zs-steps summary, .zs-options summary { cursor:pointer }
+.zs-steps .zs-trace { margin:0 }
+.zs-steps .zs-trace:last-child { border:0 }
+.zs-composer { margin:6px 14px 16px; flex:none; min-width:0 }
+.zs-hosted .zs-composer { margin-bottom:24px }
+.zs-write { display:flex; flex-direction:column; border:1px solid var(--zs-line); border-radius:12px; background:var(--zs-paper); padding:8px; box-shadow:0 3px 12px #15293609; gap:6px }
+.zs-write:focus-within { border-color:var(--zs-accent); box-shadow:0 0 0 2px var(--zs-tint) }
+.zs-main .zs-chat .zs-write textarea { display:block; resize:none; width:100%; border:0; padding:4px 6px; color:inherit; background:none; line-height:1.6; outline:0; min-height:48px; max-height:15vh; field-sizing:content }
+.zs-sendbar,.zs-pictures { display:flex; align-items:center; gap:5px; flex-wrap:wrap }
+.zs-main .zs-chat .zs-sendbar button,.zs-main .zs-chat .zs-pictures button { display:inline-flex; align-items:center; justify-content:center; padding:0; width:32px; height:32px; min-height:0; border:0; color:var(--zs-muted); border-radius:8px }
+.zs-main .zs-chat .zs-sendbar button:last-child { margin-left:auto; background:#08685d; color:white }
+.zs-main .zs-chat .zs-sendbar .zs-stop:last-child { background:#ae392d }
+.zs-main .zs-chat .zs-sendbar button:last-child:hover { filter:brightness(.9) }
+.zs-pictures { padding:4px; gap:8px }
+.zs-pictures span { position:relative }
+.zs-pictures img { display:block; width:58px; height:58px; object-fit:cover; border-radius:6px }
+.zs-main .zs-chat .zs-pictures button { position:absolute; top:-4px; right:-4px; color:white; background:#242831; width:18px; height:18px; border-radius:50% }
+.zs-options { padding:6px 0; overflow:auto; max-height:22vh }
+.zs-options summary { color:var(--zs-muted); font-size:13px }
+.zs-options summary svg { vertical-align:middle; margin-right:6px }
+.zs-options label { display:grid; gap:5px; padding:6px 0 }
+.zs-main .zs-options :is(input,select,textarea) { width:100%; max-width:100%; min-width:0 }
+.zs-main .zs-options input[type=checkbox] { width:auto; justify-self:start }
+@container zs (max-width:760px) {
+  .zs-main .zs-debug:has(.zs-chat) { position:absolute; inset:0 0 0 auto; width:min(420px,100%); z-index:40 }
+  .zs-hosted>header a span { display:none }
+  .zs-hosted>header { gap:8px }
+  .zs-hosted .zs-transcript { padding-inline:0 }
+  .zs-hosted .zs-composer { margin:4px 0 12px }
+}

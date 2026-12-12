@@ -36,8 +36,8 @@ function displayData(path, data) {
     ({ id, model_id, state, input_tokens, output_tokens, actual_cny, created_at }) =>
       ({ id, model_id, state, input_tokens, output_tokens, actual_cny, created_at })) }
   if (/^\/workflow-apps\/[^/]+$/.test(path) && path !== '/workflow-apps/catalog') {
-    const { id, name, inputs, web_url, description, icon } = data
-    return { id, name, inputs, web_url, description, icon }
+    const { id, name, inputs, web_url, description, icon, chat_images } = data
+    return { id, name, inputs, web_url, description, icon, chat_images }
   }
   if (/^\/resources\/\d+$/.test(path)) {
     return { content: data.payload?.content, files: data.skill_files?.map(file => file.path) ?? [] }

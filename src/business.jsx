@@ -1,9 +1,10 @@
+import { Chat, useChat, outputText, chatZh, chatEn } from './chat.jsx'
 import { useEffect, useState } from 'react'
 import { Play, Square, Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, Blocks, Check, X, Send, SkipForward } from 'lucide-react'
 import { MarkdownText } from './controls.jsx'
 import { LocalWorkflows, MarketInstall, AppIcon } from './studio.jsx'
 
-export const businessZh = {
+export const businessZh = { ...chatZh,
   usage: '使用记录', tokens: '输入 / 输出', cost: '实际费用', time: '时间', modelName: '模型', state: '状态',
   leaveRun: '任务仍在平台运行，离开会关闭当前进度页。确定离开？',
   gallery: '应用广场', market: '资源市场', plan: '方案起草', mine: '已托管工作流', search: '搜索',
@@ -14,7 +15,7 @@ export const businessZh = {
   needsChat: '请在 Chatbot 中上传文件。', again: '新对话', version: '版本',
   reviewCommand: 'Agent 请求执行以下命令', allowOnce: '允许一次', denyOnce: '拒绝', answerNow: '提交回答', skipQuestion: '跳过', enterAnswer: '输入回答',
 }
-export const businessEn = {
+export const businessEn = { ...chatEn,
   usage: 'Usage', tokens: 'Input / output', cost: 'Cost', time: 'Time', modelName: 'Model', state: 'Status',
   leaveRun: 'The run will continue on the platform. Leave this progress view?',
   gallery: 'Apps', market: 'Marketplace', plan: 'Design', mine: 'Hosted workflows', search: 'Search',
@@ -106,7 +107,7 @@ function Question({ item, busy, respond, t }) {
   </form>
 }
 
-function Run({ app, t, setRunning }) {
+function Run({ app, t, setRunning, back }) {
   const [run, setRun] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -130,20 +131,19 @@ function Run({ app, t, setRunning }) {
     }, 1000)
     return () => { clearTimeout(timer); ctrl.abort() }
   }, [active, busy, run, retry, url])
-  async function submit(event) {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    const inputs = Object.fromEntries(fields.flatMap(field => {
-      const value = form.get(field.variable)
-      if (field.type === 'checkbox') return [[field.variable, value === 'on']]
-      return value ? [[field.variable, field.type === 'number' ? Number(value) : value]] : []
-    }))
+  const chat = useChat()
+  const query = fields.find(field=>field.variable==='sys.query')
+  const current = {state:run?.state, text:outputText(run?.outputs), error:run?.error,
+    waiting:(run?.questions?.length || 0)+(run?.approvals?.length || 0)}
+  async function submit(inputs, files) {
+    if (busy || active) return
     setBusy(true); setError('')
     try {
-      const result = await call('POST', url, { request_key: crypto.randomUUID(), inputs,
-        ...(run?.can_continue ? { previous_run_id: run.id } : {}) })
+      const result = await call('POST', url, { request_key:crypto.randomUUID(), inputs, files,
+        ...(run?.can_continue ? { previous_run_id:run.id } : {}) })
+      chat.begin(inputs['sys.query'], current)
       setRun(result)
-    } catch (e) { setError(e.message) }
+    } catch(e) { setError(e.message) }
     finally { setBusy(false) }
   }
   async function respond(path, body) {
@@ -157,31 +157,20 @@ function Run({ app, t, setRunning }) {
     } catch (e) { setError(e.message) }
     finally { setBusy(false) }
   }
-  const answer = run?.outputs?.answer ?? run?.outputs?.text ?? run?.outputs
-  return <div className="zs-page">
-    <div className="zs-row"><AppIcon value={app.icon}/><h2>{app.name}</h2>
-      {/^https?:\/\//.test(app.web_url) && <a href={app.web_url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14}/>{t('open')}</a>}
-    </div>
-    <p>{app.description}</p>
-    {unsupported && <p>{t('needsChat')}</p>}
-    {!unsupported && <form className="zs-fields" onSubmit={submit}>
-      {fields.map(field => {
-        const props = { name: field.variable, required: !!field.required, disabled: active || busy,
-          defaultValue: field.default ?? '', maxLength: field.max_length || undefined }
-        return <label key={field.variable}>{field.label || field.variable}
-          {field.type === 'paragraph' ? <textarea rows={4} {...props}/> : field.type === 'select'
-            ? <select {...props}>{field.options?.map(option => <option key={option}>{option}</option>)}</select>
-            : field.type === 'checkbox' ? <input type="checkbox" disabled={active || busy} name={field.variable} defaultChecked={field.default === true}/>
-            : <input type={field.type === 'number' ? 'number' : 'text'} {...props}/>}</label>
-      })}
-      <div className="zs-row">
-        {active ? <button type="button" onClick={() => respond('cancel', {})} disabled={busy || run.cancel_requested}><Square size={14}/>{t('cancel')}</button>
-          : <button className="zs-primary" disabled={busy}><Play size={14}/>{t('run')}</button>}
-        {run && <span role="status">{t(run.state)}</span>}
-        {run?.can_continue && !active && <button type="reset" disabled={busy} onClick={() => setRun(null)}>{t('again')}</button>}
-      </div>
-    </form>}
-    {error && <div role="alert">{error} {active && <button onClick={() => {setError(''); refresh(retry + 1)}}>{t('retry')}</button>}</div>}
+  return <section className="zs-hosted">
+    <header>
+      <button type="button" title={t('back')} aria-label={t('back')} onClick={back}><ArrowLeft size={16}/></button>
+      <AppIcon value={app.icon} size={32}/><h2>{app.name}</h2>
+      {/^https?:\/\//.test(app.web_url) && <a href={app.web_url} target="_blank" rel="noopener noreferrer" title={t('open')}>
+        <ExternalLink size={15}/><span>{t('open')}</span></a>}
+    </header>
+    {unsupported ? <p>{t('needsChat')}</p> : <Chat chat={chat} t={t} fields={fields.filter(field=>field!==query)}
+      policy={app.chat_images} maxLength={query?.max_length} active={active} busy={busy || (active && run.cancel_requested)}
+      send={submit} current={current} reset={()=>{setRun(null);setError('')}}
+      intro={<div className="zs-welcome"><AppIcon value={app.icon} size={56}/><strong>{app.name}</strong>
+        {app.description && <p>{app.description}</p>}</div>}
+      error={error && <div role="alert">{error} {active && <button onClick={()=>{setError('');refresh(retry+1)}}>{t('retry')}</button>}</div>}
+      stop={()=>respond('cancel',{})}>
     {active && !run.cancel_requested && run.approvals?.map(item => <section key={item.approval_id} className="zs-interaction">
       <strong>{t('reviewCommand')}</strong><pre>{item.command}</pre>
       <div className="zs-row">
@@ -191,9 +180,8 @@ function Run({ app, t, setRunning }) {
     </section>)}
     {active && !run.cancel_requested && run.questions?.map(item =>
       <Question key={item.question_id} item={item} busy={busy} respond={respond} t={t}/>)}
-    {run?.error && <div role="alert">{typeof run.error === 'string' ? run.error : JSON.stringify(run.error)}</div>}
-    {answer != null && <MarkdownText text={typeof answer === 'string' ? answer : JSON.stringify(answer, null, 2)}/>}
-  </div>
+    </Chat>}
+  </section>
 }
 
 export function Business({ tab, t, running, setRunning, editorT }) {
@@ -214,10 +202,10 @@ export function Business({ tab, t, running, setRunning, editorT }) {
     ? '/workflow-apps/catalog' : null,revision)
   const icons = new Map(catalog?.items?.map(row=>[row.id,row.icon]))
   return <>
-    {tab === 'workflow' && <LocalWorkflows t={t} editorT={editorT} setEditing={setEditing}
+    {tab === 'workflow' && !selected && <LocalWorkflows t={t} editorT={editorT} setEditing={setEditing}
       published={() => refresh(value => value + 1)}/>}
     {!editing && <div className="zs-page">
-    <div className="zs-row">
+    {(!selected || market || !data) && <div className="zs-row">
       {selected ? <button onClick={() => { if (!running || window.confirm(t('leaveRun'))) select(null) }}><ArrowLeft size={15}/>{t('back')}</button> : <>
         <h2>{t(tab === 'workflow' ? 'mine' : tab)}</h2>
         <form className="zs-row" onSubmit={event => {event.preventDefault(); filterBy(query.trim()); go(1)}}>
@@ -229,12 +217,12 @@ export function Business({ tab, t, running, setRunning, editorT }) {
         </form>
       </>}
       {!selected && <button title={t('retry')} aria-label={t('retry')} onClick={() => refresh(revision + 1)}><RefreshCw size={16}/></button>}
-    </div>
+    </div>}
     {error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
       : !data ? <p role="status">{t('loadingData')}</p>
       : selected ? market ? <><h2>{selected.name} · {selected.version}</h2><p>{selected.description}</p>
         <MarketInstall selected={selected} t={t}/>
-        {data.files?.map(file => <div key={file}>{file}</div>)}<pre>{data.content}</pre></> : <Run app={data} t={t} setRunning={setRunning}/>
+        {data.files?.map(file => <div key={file}>{file}</div>)}<pre>{data.content}</pre></> : <Run app={data} t={t} setRunning={setRunning} back={()=>{if (!running || window.confirm(t("leaveRun"))) select(null)}}/>
       : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : <div className={tab === 'workflow' ? 'zs-list':'zs-grid'}>{rows.map(row =>
         <button className="zs-item" key={row.id} onClick={() => select(row)}>
           {market ? <Blocks size={18}/> : <AppIcon value={row.icon ?? icons.get(row.id)}/>}

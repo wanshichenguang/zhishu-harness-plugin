@@ -21,6 +21,17 @@ var PlatformError = class extends Error {
 
 // src/runtime/workflow-dsl.ts
 import { createHash } from "node:crypto";
+
+// src/chat-defaults.ts
+function chatModelDefaults() {
+  return {
+    prompt_template: [{ role: "user", text: "{{#context#}}" }],
+    context: { enabled: true, variable_selector: ["sys", "query"] },
+    vision: { enabled: true, configs: { variable_selector: ["sys", "files"], detail: "high" } }
+  };
+}
+
+// src/runtime/workflow-dsl.ts
 import { parseDocument, stringify } from "yaml";
 import { z } from "zod";
 var WORKFLOW_DSL_VERSION = "0.7.0";
@@ -87,9 +98,7 @@ function blankWorkflowDocument(mode, name) {
   if (mode === "advanced-chat") {
     nodes.push(node2("llm", "llm", "LLM", 400, {
       model: { provider: "", name: "", mode: "chat", completion_params: { temperature: 0.7 } },
-      prompt_template: [{ role: "user", text: "{{#sys.query#}}" }],
-      context: { enabled: false, variable_selector: [] },
-      vision: { enabled: false }
+      ...chatModelDefaults()
     }));
     nodes.push(node2("answer", "answer", "Answer", 720, { answer: "{{#llm.text#}}", variables: [] }));
     const edge = (source, target) => ({
@@ -108,7 +117,13 @@ function blankWorkflowDocument(mode, name) {
     version: WORKFLOW_DSL_VERSION,
     kind: "app",
     app: { name, mode },
-    workflow: { graph, features: {}, environment_variables: [], conversation_variables: [] }
+    workflow: { graph, features: mode === "advanced-chat" ? { file_upload: {
+      enabled: true,
+      allowed_file_types: ["image"],
+      allowed_file_extensions: [],
+      allowed_file_upload_methods: ["local_file"],
+      number_limits: 3
+    } } : {}, environment_variables: [], conversation_variables: [] }
   });
 }
 function canonical(value) {
@@ -148,7 +163,7 @@ function workflowEngineSource(document) {
       if (Array.isArray(data.prompt_template)) {
         data.prompt_template = data.prompt_template.filter((value) => {
           const prompt = record.safeParse(value);
-          return !prompt.success || prompt.data.role !== "user" || prompt.data.edition_type === "jinja2" || typeof prompt.data.text !== "string" || prompt.data.text.trim() !== "{{#sys.query#}}";
+          return !prompt.success || prompt.data.role !== "user" || prompt.data.edition_type === "jinja2" || typeof prompt.data.text !== "string" || prompt.data.text.trim() !== "{{#sys.query#}}" && !(prompt.data.text.trim() === "{{#context#}}" && data.context?.enabled && data.context.variable_selector?.join(".") === "sys.query");
         });
       }
     }
@@ -2340,12 +2355,21 @@ function previewWorkspace(request2, runId) {
 
 // src/runtime/debug.js
 var outputBytes = 2 * 1024 * 1024;
-async function model(grant, payload, signal, chunk) {
+async function model(grant, payload, signal, chunk, images) {
   if (payload.model.provider !== "platform") throw new Error("\u8BF7\u9009\u62E9\u667A\u67A2\u5E73\u53F0\u6A21\u578B");
   const prepared = await grant.adapter.prepareCall("zhishu", payload.model.name, signal);
   const messages = payload.messages.map(({ role, content }) => {
-    if (typeof content !== "string") throw new Error("\u5F53\u524D\u9884\u89C8\u4EC5\u652F\u6301\u6587\u672C\u8F93\u5165");
-    return { role, content: [{ type: "text", text: content }] };
+    if (typeof content === "string") return { role, content: [{ type: "text", text: content }] };
+    const parts = content.map((part) => {
+      if (part.type === "text") return { type: "text", text: part.data };
+      const file = images.get(part.url);
+      if (!file) throw new Error("\u56FE\u7247\u9644\u4EF6\u4E0D\u53EF\u7528\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9");
+      return { type: "workflow-image", url: "data:" + file.mediaType + ";base64," + file.data };
+    });
+    if (parts.some((p) => p.type === "workflow-image") && !grant.catalog.find((row) => row.id === payload.model.name)?.input?.includes("image")) {
+      throw new Error("\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FE\u7247\uFF0C\u8BF7\u9009\u62E9\u89C6\u89C9\u6A21\u578B\u6216\u79FB\u9664\u56FE\u7247");
+    }
+    return { role, content: parts };
   });
   const parameters = payload.parameters ?? {};
   const stream = prepared.stream({
@@ -2479,6 +2503,15 @@ async function agentLoop(node2, inputs, grant, request2, resource2, signal, chun
 }
 async function debugGraph(local, args, grant, request2, runs, resource2, attachSkills) {
   const inputs = z16.record(z16.string(), z16.json()).parse(args.inputs);
+  const history = z16.array(z16.object({ query: z16.string(), answer: z16.string() })).max(100).parse(args.history ?? []);
+  const uploads = z16.array(z16.object({ name: z16.string().max(200), data: z16.base64(), mediaType: z16.enum(["image/jpeg", "image/png", "image/webp", "image/gif"]) })).max(10).parse(args.files ?? []);
+  if (uploads.reduce((sum, file) => sum + file.data.length, 0) > 14 * 1024 * 1024) throw new Error("\u56FE\u7247\u603B\u5927\u5C0F\u8D85\u8FC7\u9650\u5236");
+  const images = /* @__PURE__ */ new Map();
+  const files = uploads.map((file, index) => {
+    const path = "/preview/" + index;
+    images.set("dsh-file:" + path, file);
+    return { path, name: file.name, type: "image", mime_type: file.mediaType, size: Buffer.byteLength(file.data, "base64") };
+  });
   const source = await attachSkills(local.id, platformWorkflowSource(workflowEngineSource(local.document)));
   const graph = args.node ? workflowNodeGraph(source, args.node, false) : workflowGraph(source, inputs, false);
   const active = [...runs.values()].filter((entry) => entry.result.state === "running");
@@ -2545,13 +2578,14 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
       },
       system: { query: inputs2["sys.query"] ?? "", workflow_id: chain.at(-1), workflow_run_id: id2, user_id: grant.user.id },
       environment: workflow.environment_variables,
-      conversation: { variables: workflow.conversation_variables, history: [] },
+      files: root ? files : [],
+      conversation: { variables: workflow.conversation_variables, history: root && !args.node ? history : [] },
       async call(nodeId, executionId, service, payload, chunk, childSignal) {
         const abort = childSignal ?? signal2;
         if (service === "http") return httpNode(payload, abort, approve, outputBytes);
         if (service === "knowledge") return { result: await searchKnowledge(payload, request2, outputBytes, abort) };
         if (service === "code") return (await request2("/code/execute", "POST", payload, abort)).outputs;
-        if (service === "llm") return model(grant, payload, abort, chunk);
+        if (service === "llm") return model(grant, payload, abort, chunk, images);
         if (service === "agent") {
           const data = agentNodeSchema.parse(graph2.nodes.find((row) => row.id === nodeId).data);
           return previewAgent(data, payload.inputs, grant, request2, resource2, abort, chunk, approve, workspace, nested);

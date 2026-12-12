@@ -4,8 +4,10 @@ import { EventSourceParserStream } from 'eventsource-parser/stream'
 
 function message(input) {
   const text = [], calls = [], reasoning = []
+  const images = []
   for (const part of input.content) {
     if (part.type === 'text') text.push(part.text)
+    else if (part.type === 'workflow-image') images.push({type:'image_url', image_url:{url:part.url}})
     else if (part.type === 'reasoning') reasoning.push(part.text)
     else if (part.type === 'tool-call') calls.push({
       type: 'function', id: part.id, function: { name: part.name, arguments: part.arguments },
@@ -13,7 +15,8 @@ function message(input) {
     else if (part.type !== 'tool-addition') throw new Error('Zhishu does not support ' + part.type + ' input')
   }
   return {
-    role: input.role === 'developer' ? 'user' : input.role, content: text.join('\n'),
+    role: input.role === 'developer' ? 'user' : input.role,
+    content: images.length ? [{ type:'text', text:text.join('\n') }, ...images] : text.join('\n'),
     ...(input.role === 'tool' && { tool_call_id: input.toolCallId }),
     ...(calls.length && { tool_calls: calls }),
     ...(reasoning.length && { reasoning_content: reasoning.join('') }),
