@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Play, Square, Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, Workflow, Blocks, Check, X, Send, SkipForward } from 'lucide-react'
+import { Play, Square, Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, Blocks, Check, X, Send, SkipForward } from 'lucide-react'
 import { MarkdownText } from './controls.jsx'
-import { LocalWorkflows, MarketInstall } from './studio.jsx'
+import { LocalWorkflows, MarketInstall, AppIcon } from './studio.jsx'
 
 export const businessZh = {
   usage: '使用记录', tokens: '输入 / 输出', cost: '实际费用', time: '时间', modelName: '模型', state: '状态',
@@ -56,6 +56,7 @@ export const knowledgeProps = {
 function useData(path, refresh) {
   const [state, set] = useState({})
   useEffect(() => {
+    if (!path) return
     const controller = new AbortController()
     const { signal } = controller
     call('GET', path, null, signal).then(data => {
@@ -158,7 +159,7 @@ function Run({ app, t, setRunning }) {
   }
   const answer = run?.outputs?.answer ?? run?.outputs?.text ?? run?.outputs
   return <div className="zs-page">
-    <div className="zs-row"><h2>{app.name}</h2>
+    <div className="zs-row"><AppIcon value={app.icon}/><h2>{app.name}</h2>
       {/^https?:\/\//.test(app.web_url) && <a href={app.web_url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14}/>{t('open')}</a>}
     </div>
     <p>{app.description}</p>
@@ -209,7 +210,9 @@ export function Business({ tab, t, running, setRunning, editorT }) {
     : tab === 'gallery' ? base + '/catalog' : base
   const { data, error } = useData(path, revision)
   const rows = data?.items?.filter(row => market || [row.name,row.description,row.owner_name].join(' ').toLowerCase().includes(filter.toLowerCase()))
-  const Icon = market ? Blocks : Workflow
+  const {data:catalog} = useData(tab === 'workflow' && !editing && !selected && data?.items?.some(row=>!row.icon)
+    ? '/workflow-apps/catalog' : null,revision)
+  const icons = new Map(catalog?.items?.map(row=>[row.id,row.icon]))
   return <>
     {tab === 'workflow' && <LocalWorkflows t={t} editorT={editorT} setEditing={setEditing}
       published={() => refresh(value => value + 1)}/>}
@@ -234,7 +237,8 @@ export function Business({ tab, t, running, setRunning, editorT }) {
         {data.files?.map(file => <div key={file}>{file}</div>)}<pre>{data.content}</pre></> : <Run app={data} t={t} setRunning={setRunning}/>
       : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : <div className={tab === 'workflow' ? 'zs-list':'zs-grid'}>{rows.map(row =>
         <button className="zs-item" key={row.id} onClick={() => select(row)}>
-          <Icon size={18}/><span><strong>{row.name}</strong><small>{row.description}</small></span>
+          {market ? <Blocks size={18}/> : <AppIcon value={row.icon ?? icons.get(row.id)}/>}
+          <span><strong>{row.name}</strong><small>{row.description}</small></span>
           <small>{[row.owner_name, row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
           <ChevronRight size={15}/></button>)}</div>}
         {market && (page > 1 || data.total > rows.length) && <div className="zs-row">

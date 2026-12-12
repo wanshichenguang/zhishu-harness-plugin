@@ -46,6 +46,7 @@ export interface AgentResources {
   readonly readPrompt: (id: string) => Promise<string>
   /** Absent when not signed in to the platform. */
   readonly knowledge?: KnowledgeChoices | undefined
+  readonly knowledgeStatus?: string
 }
 
 /** What every field of a node panel reads. */

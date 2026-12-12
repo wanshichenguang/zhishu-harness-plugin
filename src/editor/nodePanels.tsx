@@ -235,7 +235,7 @@ function KnowledgeRetrievalPanel() {
         change={(selector) => { set('query_variable_selector', [...selector]) }} />
     </Section>
     <Section title={t('knowledgeDatasets')} field="datasets">
-      {!knowledge && <p className={css.hint}>{t('knowledgeSignIn')}</p>}
+      {!knowledge && <p className={css.hint}>{agent?.knowledgeStatus ?? t('knowledgeSignIn')}</p>}
       {knowledge && !ids.length && <p className={css.hint}>{t('knowledgeEmpty')}</p>}
       {ids.map((id) => {
         const item = knowledge?.datasets.find(choice => choice.id === id)

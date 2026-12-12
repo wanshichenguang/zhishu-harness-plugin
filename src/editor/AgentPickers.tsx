@@ -60,7 +60,7 @@ export function AgentResourcesField() {
     {open && <Dialog title={t('addCapability')} close={() => { setOpen(false) }}>
       <div className={css.segment}>{KINDS.map(category => <button key={category} type="button" aria-pressed={kind === category}
         onClick={() => { setKind(category) }}>{t(`resource.${category}`)}</button>)}</div>
-      {kind === 'knowledge' && <p className={css.hint}>{agent?.knowledge ? t('resourceKnowledgeHint') : t('knowledgeSignIn')}</p>}
+      {kind === 'knowledge' && <p className={css.hint}>{agent?.knowledge ? t('resourceKnowledgeHint') : agent?.knowledgeStatus ?? t('knowledgeSignIn')}</p>}
       <input type="search" className={css.input} aria-label={t('searchResource')} placeholder={t('searchResource')} value={query}
         onChange={(event) => { setQuery(event.target.value) }} />
       <div className={css.dialogList}>

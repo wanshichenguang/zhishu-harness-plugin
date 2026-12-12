@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Download, Upload, Save, Undo2, Redo2, Play, Square, History, CloudUpload, Plus, Trash2, Workflow, ChevronRight, Settings2, Braces, MessageSquare, X } from 'lucide-react'
+import { ArrowLeft, Download, Upload, Save, Undo2, Redo2, Play, Square, History, CloudUpload, Plus, Trash2, ChevronRight, Settings2, Braces, MessageSquare, X } from 'lucide-react'
 import { WorkflowEditor } from './editor/WorkflowEditor.tsx'
 import { EditorStore, documentScope, savedDocument } from './editor/store.ts'
 import { ChecklistButton } from './editor/ChecklistButton.tsx'
@@ -10,6 +10,33 @@ import { ConversationPanel } from './editor/ConversationPanel.tsx'
 import { Modal, MarkdownText } from './controls.jsx'
 import { call } from './business.jsx'
 import './studio.css'
+import { appIcon, ICON_EMOJIS, ICON_BACKGROUNDS } from './app-icon.js'
+
+export function AppIcon({ value, size = 38 }) {
+  const [broken, setBroken] = useState('')
+  const icon = appIcon(value)
+  const style = { width:size, height:size, fontSize:Math.round(size*.55) }
+  if (icon.type === 'image' && broken !== icon.value) return <img className="zs-app-icon" style={style} src={icon.value}
+    alt="" referrerPolicy="no-referrer" loading="lazy" onError={()=>setBroken(icon.value)}/>
+  const shown = icon.type === 'emoji' ? icon : appIcon()
+  return <span aria-hidden="true" className="zs-app-icon" style={{ ...style, backgroundColor:shown.background }}>{shown.value}</span>
+}
+
+function IconPicker({ app, t, close, save }) {
+  const [icon, change] = useState(()=>appIcon(app))
+  const background = icon.background ?? ICON_BACKGROUNDS[0]
+  return <Modal open title={t('avatar')} onClose={close} closeLabel={t('close')}>
+    <div className="zs-icon-picker">
+      <AppIcon value={icon} size={52}/>
+      <div className="zs-swatches">{ICON_EMOJIS.map(value=>
+        <button key={value} title={value} aria-pressed={value===icon.value} onClick={()=>change({ type:'emoji', value, background })}>{value}</button>)}</div>
+      <div className="zs-swatches">{ICON_BACKGROUNDS.map(color=>
+        <button aria-label={color} title={color} key={color} aria-pressed={background===color} disabled={icon.type==='image'}
+          style={{backgroundColor:color}} onClick={()=>change({...icon,background:color})}/>)}</div>
+      <button className="zs-primary" onClick={()=>save(icon)}>{t('confirm')}</button>
+    </div>
+  </Modal>
+}
 
 function Editor({ initial, catalog, et, t, leave, published }) {
   const [store] = useState(() => new EditorStore(initial.document))
@@ -26,6 +53,10 @@ function Editor({ initial, catalog, et, t, leave, published }) {
   const [panel, show] = useState('')
   const [step, choose] = useState(null)
   const [knowledge, setKnowledge] = useState(null)
+  const [knowledgeIssue, setKnowledgeIssue] = useState('')
+  const [attempt, retryKnowledge] = useState(0)
+  const selectedType = doc.workflow.graph.nodes.find(node => node.id === snapshot.selected)?.data.type
+  const needsKnowledge = selectedType === 'knowledge-retrieval' || selectedType === 'dsh-agent'
   const [progress, update] = useState({ events: [] })
   const [run, follow] = useState(null)
   const [query, setQuery] = useState('')
@@ -40,9 +71,9 @@ function Editor({ initial, catalog, et, t, leave, published }) {
       }
       return { id, hash: last.current.hash }
     })
-    queue.current = operation.catch(e => report(e.message))
+    queue.current = operation.catch(e => report(t('saveFailed') + ' · ' + e.message))
     return operation
-  }, [id, store])
+  }, [id, store, t])
   useEffect(() => {
     if (doc === saved) return
     const timer = setTimeout(save, 850)
@@ -51,21 +82,32 @@ function Editor({ initial, catalog, et, t, leave, published }) {
     return () => { clearTimeout(timer); window.removeEventListener('beforeunload', warn) }
   }, [doc, saved, save])
   useEffect(() => {
+    if (!needsKnowledge || knowledge) return
     const controller = new AbortController()
     const get = path => call('GET', path, null, controller.signal)
-    Promise.all([get('/knowledge/collections?page_size=100'), get('/knowledge/config')]).then(([page, config]) => {
-      setKnowledge({ datasets: page.items.map(item => ({ ...item, documents: item.document_count ?? 0,
-        economy: item.indexing_technique === 'economy', shared: item.editable === false })),
-      rerankModels: config.rerank_models ?? [],
-      fields: async ids => (await Promise.all(ids.map(key => get('/knowledge/collections/' + key + '/metadata'))))
-        .flatMap(row => row.fields) })
-    }).catch(e => { if (!controller.signal.aborted) report(e.message) })
+    setKnowledgeIssue('')
+    async function load() {
+      let label = 'collectionsFailed'
+      try {
+        const page = await get('/knowledge/collections?page_size=100')
+        const datasets = page.items.map(item => ({ ...item, documents: item.document_count ?? 0,
+          economy: item.indexing_technique === 'economy', shared: item.editable === false }))
+        label = 'configFailed'
+        const config = await get('/knowledge/config')
+        if (!controller.signal.aborted) setKnowledge({ datasets, rerankModels: config.rerank_models ?? [],
+          fields: async ids => (await Promise.all(ids.map(key => call('GET','/knowledge/collections/' + key + '/metadata'))))
+            .flatMap(row => row.fields) })
+      } catch (error) {
+        if (!controller.signal.aborted) setKnowledgeIssue(error.status === 401 ? t('offline') : t(label) + ' · ' + error.message)
+      }
+    }
+    void load()
     return () => controller.abort()
-  }, [])
+  }, [needsKnowledge, knowledge, attempt, t])
   const models = useMemo(() => ({ groups: [{ id: 'platform', name: t('title'), models: catalog.models }] }), [catalog, t])
-  const agent = useMemo(() => ({ knowledge, choices: catalog.installed.map(row => ({
+  const agent = useMemo(() => ({ knowledge, knowledgeStatus: knowledgeIssue ? '' : t('loadingData'), choices: catalog.installed.map(row => ({
     id: row.local, name: row.name, kind: row.kind, source: 'platform',
-  })), readPrompt: key => studio('resource', { id: key }) }), [catalog, knowledge])
+  })), readPrompt: key => studio('resource', { id: key }) }), [catalog, knowledge, knowledgeIssue, t])
   const action = async fn => {
     report(''); wait(true)
     try { await fn() } catch (e) { report(e.message) } finally { wait(false) }
@@ -127,6 +169,9 @@ function Editor({ initial, catalog, et, t, leave, published }) {
         if (run) await studio('stop', { run })
         await save(); leave()
       })}/>
+      <button type="button" className="zs-edit-avatar" aria-label={t('avatar')} title={t('avatar')} onClick={()=>show('avatar')}>
+        <AppIcon value={doc.app} size={32}/>
+      </button>
       <input aria-label={t('name')} maxLength={120} value={doc.app.name} onChange={event => {
         const name = event.target.value
         store.updateDocument(old => ({ ...old, app: { ...old.app, name } }))
@@ -153,6 +198,9 @@ function Editor({ initial, catalog, et, t, leave, published }) {
       <button className="zs-primary" onClick={() => { setAccess('local'); show('publish') }}><CloudUpload size={15}/>{t('publish')}</button>
     </div>
     {error && <div role="alert">{error}<Icon icon={X} label={t('close')} onClick={() => report('')}/></div>}
+    {needsKnowledge && !knowledge && knowledgeIssue && <div role="alert" className="zs-row">
+      {knowledgeIssue}<button type="button" onClick={() => retryKnowledge(n=>n+1)}>{t('retry')}</button>
+    </div>}
     {publishedVersion && <div className="zs-row" role="status">{t('versionSaved')}
       {publishedVersion.state && <span>{publishedVersion.state}</span>}
       {/^https?:\/\//.test(publishedVersion.url) && <a href={publishedVersion.url} target="_blank" rel="noopener noreferrer">{publishedVersion.url}</a>}
@@ -197,6 +245,10 @@ function Editor({ initial, catalog, et, t, leave, published }) {
         </aside> : null}/>
     {step && <StepRunDialog graph={store.graph} environment={documentScope(doc)} nodeId={step} values={values}
       t={et} close={() => choose(null)} run={pool => launch({ 'sys.query': query }, step, pool)}/>}
+    {panel === 'avatar' && <IconPicker app={doc.app} t={t} close={close} save={icon=>{
+      store.updateDocument(old=>({...old,app:{...old.app,icon_type:icon.type,icon:icon.value,icon_background:icon.background}}))
+      close()
+    }}/>}
     <Modal open={panel === 'publish'} title={t('publish')} onClose={close} closeLabel={t('close')}>
       <div className="zs-fields"><select aria-label={t('publish')} value={access} onChange={e => setAccess(e.target.value)}>
         <option value="local">{t('localVersion')}</option><option value="owner">{t('owner')}</option>
@@ -215,6 +267,8 @@ function Editor({ initial, catalog, et, t, leave, published }) {
 }
 
 export const studioZh = {
+  avatar:'工作流头像',
+  collectionsFailed: '知识库列表加载失败', configFailed: '知识库配置加载失败', saveFailed: '草稿保存失败',
   local: '本地工作流', create: '新建工作流', importFile: '导入 YAML', exportFile: '导出 YAML', name: '工作流名称',
   remove: '删除草稿及其本地版本', undo: '撤销', redo: '重做', close: '关闭', save: '保存', saved: '已保存', dirty: '未保存',
   publish: '发布', localVersion: '保存本地版本', owner: '平台 · 仅本人', publicApp: '平台 · 登录用户可访问',
@@ -224,6 +278,8 @@ export const studioZh = {
   emptyDraft: '还没有本地工作流', importDraft: '导入为草稿', confirmLeave: '有未保存的修改，确定离开？',
 }
 export const studioEn = {
+  avatar:'Workflow icon',
+  collectionsFailed: 'Failed to load knowledge bases', configFailed: 'Failed to load retrieval settings', saveFailed: 'Failed to save draft',
   local: 'Local workflows', create: 'New workflow', importFile: 'Import YAML', exportFile: 'Export YAML', name: 'Workflow name',
   remove: 'Delete draft and local versions', undo: 'Undo', redo: 'Redo', close: 'Close', save: 'Save', saved: 'Saved', dirty: 'Unsaved',
   publish: 'Publish', localVersion: 'Save local version', owner: 'Platform · Only me', publicApp: 'Platform · Signed-in users',
@@ -310,7 +366,7 @@ export function LocalWorkflows({ t, editorT, setEditing, published }) {
     {error && !creating && <p role="alert">{error}</p>}
     {list && !list.drafts.length && <p>{t('emptyDraft')}</p>}
     {list?.drafts.map(row => <div className="zs-draft" key={row.id}>
-      <button className="zs-item" onClick={() => show('open', { id: row.id })}><Workflow size={18}/>
+      <button className="zs-item" onClick={() => show('open', { id: row.id })}><AppIcon value={row.icon}/>
         <strong>{row.name}</strong><small>{new Date(row.updated).toLocaleString()}</small><ChevronRight size={15}/></button>
       <Icon label={t('remove')} icon={Trash2} disabled={busy} onClick={() => {
         if (window.confirm(t('remove') + ' · ' + row.name + '?')) show('remove', { id: row.id, hash: row.hash })

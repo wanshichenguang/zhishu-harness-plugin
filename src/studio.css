@@ -4,6 +4,15 @@
 .zs-bar,.zs-draft { display:flex; align-items:center; gap:6px }
 .zs-bar { flex-wrap:wrap; padding:10px 12px; border-bottom:1px solid var(--zs-line) }
 .zs-bar small { margin-right:auto; opacity:.72 }
+.zs-studio .zs-bar button.zs-edit-avatar { padding:0; border:none; border-radius:8px }
+.zs-icon-picker { display:grid; gap:18px; justify-items:center; padding:10px }
+.zs-swatches { display:grid; grid-template-columns:repeat(8, minmax(0,32px)); gap:6px }
+.zs-studio dialog .zs-swatches button { padding:0; height:32px; font-size:18px; border:none }
+.zs-swatches button[aria-pressed=true] { outline:2px solid var(--zs-accent); outline-offset:1px }
+.zs-icon-picker>.zs-primary { justify-self:stretch }
+.zs-main .zs-app-icon { display:inline-grid; place-items:center; align-self:center; flex:none; border-radius:8px; object-fit:cover; line-height:1; overflow:hidden; font-family:"Segoe UI Emoji","Apple Color Emoji",sans-serif }
+.zs-main .zs-item > .zs-app-icon { grid-column:1; grid-row:1; align-self:start }
+.zs-main .zs-studio .zs-row[role=alert] button { padding:4px 10px; border:1px solid currentColor; border-radius:5px; background:none; color:inherit; cursor:pointer }
 .zs-bar input { width:clamp(120px,20%,320px); font-weight:600 }
 .zs-studio :is(.zs-bar,.zs-debug,dialog) :where(input,button,select,textarea) {
   font:inherit; min-width:0; max-width:100%; color:inherit; background:transparent;

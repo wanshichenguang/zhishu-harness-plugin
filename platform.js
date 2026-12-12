@@ -36,8 +36,8 @@ function displayData(path, data) {
     ({ id, model_id, state, input_tokens, output_tokens, actual_cny, created_at }) =>
       ({ id, model_id, state, input_tokens, output_tokens, actual_cny, created_at })) }
   if (/^\/workflow-apps\/[^/]+$/.test(path) && path !== '/workflow-apps/catalog') {
-    const { id, name, inputs, web_url, description } = data
-    return { id, name, inputs, web_url, description }
+    const { id, name, inputs, web_url, description, icon } = data
+    return { id, name, inputs, web_url, description, icon }
   }
   if (/^\/resources\/\d+$/.test(path)) {
     return { content: data.payload?.content, files: data.skill_files?.map(file => file.path) ?? [] }
@@ -74,16 +74,23 @@ export function platformRoute(capture, expire) {
           signal.throwIfAborted()
           return Response.json(asset, { headers: { 'Cache-Control': 'no-store' } })
         }
-        const result = await response.json()
+        const result = await response.json().catch(() => null)
         signal.throwIfAborted()
         const headers = { 'Cache-Control': 'no-store' }
+        if (!result || typeof result.code !== 'number') {
+          return Response.json({ message: response.ok ? '平台响应格式异常' : '平台接口返回 HTTP ' + response.status },
+            { status:response.ok ? 502 : response.status, headers })
+        }
         if (!response.ok || result.code !== 0) {
           return Response.json({ message: typeof result.message === 'string' ? result.message.slice(0, 400) : '' },
             { status: response.ok ? 422 : response.status, headers })
         }
         return Response.json(displayData(location, result.data), { headers })
-      } catch {
-        return new Response(null, { status: signal.aborted ? 504 : 502 })
+      } catch (error) {
+        const reason = error.cause?.code
+        const suffix = typeof reason === 'string' && /^[A-Z0-9_]+$/.test(reason) ? ' (' + reason + ')' : ''
+        return Response.json({ message: signal.aborted ? '平台请求已取消或超时' : '未能读取平台响应' + suffix },
+          {status:signal.aborted ? 504 : 502})
       }
     },
   }

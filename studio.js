@@ -2578,6 +2578,18 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
   return id2;
 }
 
+// src/app-icon.js
+function appIcon(value) {
+  const icon = typeof value?.icon === "string" ? { type: value.icon_type ?? "emoji", value: value.icon, background: value.icon_background } : value?.icon ?? value;
+  if (icon?.type === "image" && typeof icon.value === "string" && icon.value.length <= 2048 && /^https?:\/\//i.test(icon.value)) {
+    return { type: "image", value: icon.value };
+  }
+  if (icon?.type === "emoji" && typeof icon.value === "string" && icon.value.trim() && icon.value.length <= 32) {
+    return { type: "emoji", value: icon.value, background: /^#[0-9a-f]{6}$/i.test(icon.background) ? icon.background : "#FFEAD5" };
+  }
+  return { type: "emoji", value: "\u{1F916}", background: "#FFEAD5" };
+}
+
 // src/runtime/studio.js
 function fail(message) {
   throw new PlatformError(422, message);
@@ -2780,7 +2792,7 @@ function openStudio(ctx, grant, expire) {
     if (!snapshot) return { version };
     const listing = await request2("/workflow-apps", "GET");
     const existing = listing.items.find((row) => row.workflow_id === local.id);
-    const body = { snapshot: { ...snapshot, local_version_id: version, document_hash: local.hash }, access };
+    const body = { snapshot: { ...snapshot, icon: appIcon(local.document.app), local_version_id: version, document_hash: local.hash }, access };
     const published = existing ? await request2("/workflow-apps/" + id.parse(existing.id) + "/versions", "POST", body) : await request2("/workflow-apps", "POST", { ...body, name: local.name, description: local.document.app.description || "" });
     const url = published.web_url ?? existing?.web_url ?? null;
     db.prepare("UPDATE versions SET url=? WHERE id=?").run(url, version);
@@ -2829,7 +2841,7 @@ function openStudio(ctx, grant, expire) {
       switch (args.action) {
         case "list":
           return {
-            drafts: db.prepare("SELECT id,name,updated,hash FROM drafts ORDER BY updated DESC").all(),
+            drafts: db.prepare("SELECT id,name,updated,hash,json_extract(doc,'$.app') AS app FROM drafts ORDER BY updated DESC").all().map(({ app, ...row }) => ({ ...row, icon: appIcon(JSON.parse(app)) })),
             models: grant.catalog.map(({ id: id2, name }) => ({ id: id2, name })),
             installed: db.prepare("SELECT id,info FROM installed").all().map((row) => {
               const { zip, ...info } = JSON.parse(row.info);

@@ -14,6 +14,7 @@ import { collectWorkflowPublication, platformWorkflowSource } from './workflow-p
 import { workflowGraph } from './workflow-graph.ts'
 import { debugGraph } from './debug.js'
 import { resolveMcp } from './mcp.js'
+import { appIcon } from '../app-icon.js'
 import { searchKnowledge } from './workflow-knowledge.ts'
 
 function fail(message) { throw new PlatformError(422, message) }
@@ -178,7 +179,7 @@ function openStudio(ctx, grant, expire) {
     if (!snapshot) return { version }
     const listing = await request('/workflow-apps', 'GET')
     const existing = listing.items.find(row => row.workflow_id === local.id)
-    const body = { snapshot: { ...snapshot, local_version_id: version, document_hash: local.hash }, access }
+    const body = { snapshot: { ...snapshot, icon:appIcon(local.document.app), local_version_id: version, document_hash: local.hash }, access }
     const published = existing
       ? await request('/workflow-apps/' + id.parse(existing.id) + '/versions', 'POST', body)
       : await request('/workflow-apps', 'POST', { ...body, name: local.name, description: local.document.app.description || '' })
@@ -219,7 +220,8 @@ function openStudio(ctx, grant, expire) {
       check()
       switch (args.action) {
         case 'list': return {
-          drafts: db.prepare('SELECT id,name,updated,hash FROM drafts ORDER BY updated DESC').all(),
+          drafts: db.prepare("SELECT id,name,updated,hash,json_extract(doc,'$.app') AS app FROM drafts ORDER BY updated DESC")
+            .all().map(({app,...row})=>({ ...row, icon:appIcon(JSON.parse(app)) })),
           models: grant.catalog.map(({ id, name }) => ({ id, name })),
           installed: db.prepare('SELECT id,info FROM installed').all().map(row => {
             const { zip, ...info } = JSON.parse(row.info)

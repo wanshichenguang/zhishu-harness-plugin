@@ -17,6 +17,7 @@ const user = { id: '1', email: 'qa@example.test', display_name: 'QA Zhishu' }
 let chats = 0
 let loaded = false
 let cancelled = false
+let collectionRequests = 0
 let interaction = 'approval'
 const content = '---\nname: qa-skill\ndescription: QA description\n---\nQA preview'
 const zip_base64 = Buffer.from(zipSync({ 'SKILL.md': strToU8(content), 'references/help.md': strToU8('QA guide') })).toString('base64')
@@ -36,11 +37,13 @@ const server = createServer(async (req, res) => {
   if (path === '/workflow-apps' && req.method === 'POST') {
     const body = JSON.parse(data)
     assert.equal(body.name, 'QA draft edited')
+    assert.deepEqual(body.snapshot.icon, { type:'emoji', value:'📚', background:'#E0F2FE' })
     assert.equal(body.access, 'owner')
     assert.match(body.snapshot.source, /QA draft edited/)
     return reply({ ...app, review_state: 'private' })
   }
-  if (path === '/workflow-apps' || path === '/workflow-apps/catalog') return reply({ items: [app] })
+  if (path === '/workflow-apps/catalog') return reply({ items: [{...app,icon:{type:'emoji',value:'🔍',background:'#ECE9FE'}}] })
+  if (path === '/workflow-apps') return reply({ items: [app] })
   if (path === '/workflow-apps/' + app.id) return reply(app)
   if (path === '/workflow-apps/' + app.id + '/runs') {
     assert.equal(JSON.parse(data).inputs['sys.query'], 'QA request')
@@ -87,7 +90,11 @@ const server = createServer(async (req, res) => {
     assert.equal(upload.settings.mode, 'semantic')
     return reply({ total: 1, items: [{ position: 0, content: 'Parsed QA chunk' }], asset_previews: {}, preparation_id: 'prepared' })
   }
-  if (path.startsWith('/knowledge/collections?')) return reply({ items: [collection], total: 1 })
+  if (path.startsWith('/knowledge/collections?')) {
+    collectionRequests++
+    if (collectionRequests === 1 && path === '/knowledge/collections?page_size=100') return res.writeHead(502).end('Bad Gateway')
+    return reply({ items: [collection], total: 1 })
+  }
   if (path === '/knowledge/collections/12') return reply(collection)
   if (path.startsWith('/knowledge/documents?')) return reply({ items: [file], total: 1 })
   if (path === '/knowledge/documents/23') return reply(file)
@@ -239,6 +246,10 @@ try {
   await exact('确认').click()
   await studio.locator('.react-flow__node').nth(2).waitFor()
   await studio.getByLabel('工作流名称').fill('QA draft edited')
+  await studio.getByLabel('工作流头像').click()
+  await studio.locator('dialog[open] button[title="📚"]').click()
+  await studio.locator('dialog[open] button[title="#E0F2FE"]').click()
+  await studio.locator('dialog[open]').getByText('确认').click()
   await studio.locator('.react-flow__node[data-id="llm"]').click()
   if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({ path: resolve(process.env.ZHISHU_SCREENSHOTS, 'canvas.png') })
   await studio.getByText('预览', {exact:true}).click()
@@ -246,12 +257,22 @@ try {
   await studio.locator('.zs-debug button.zs-primary').click()
   await studio.locator('.zs-debug').getByText('Sample title', {exact:true}).waitFor()
   assert.equal(await studio.locator('.zs-debug .zs-trace').count(), 3)
+  assert.equal(collectionRequests,0)
   await studio.locator('.zs-bar').getByText('发布').click()
   await studio.locator('dialog[open] select').selectOption('owner')
   await studio.locator('dialog[open]').getByText('确认').click()
   await studio.getByText('版本已保存').waitFor()
+  await studio.getByRole('button',{name:'添加节点',exact:true}).first().click()
+  await page.getByText('知识检索',{exact:true}).last().click()
+  const failure = studio.getByRole('alert').filter({hasText:'知识库列表加载失败'})
+  await failure.filter({hasText:'502'}).waitFor()
+  await failure.getByText('刷新').click()
+  await studio.locator('select option[value="12"]').first().waitFor({state:'attached'})
+  await failure.waitFor({state:'hidden'})
   await studio.locator('.zs-bar button').first().click()
   await exact('QA draft edited').waitFor()
+  await page.locator('.zs-draft').filter({hasText:'QA draft edited'}).filter({hasText:'📚'}).first().waitFor()
+  await page.locator('.zs-list .zs-item').filter({hasText:'Example chatbot'}).filter({hasText:'🔍'}).waitFor()
   if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'workflows.png')})
   await exact('Example chatbot').click()
   await page.locator('.zs-fields textarea').fill('QA request')
