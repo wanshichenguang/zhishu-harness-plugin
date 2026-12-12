@@ -1,0 +1,38 @@
+{
+  "name": "@zhishu/dsh-plugin",
+  "version": "0.1.0-alpha.2",
+  "description": "智枢 · 平台账号、模型、工作流与知识库方案设计",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wanshichenguang/zhishu-harness-plugin.git"
+  },
+  "homepage": "https://github.com/wanshichenguang/zhishu-harness-plugin#readme",
+  "scripts": {
+    "test": "node tests/account-smoke.mjs",
+    "release:github": "node scripts/release.mjs"
+  },
+  "devDependencies": { "playwright": "1.61.1" },
+  "engines": { "dsh": "0.2.2-rc.5 || 0.3.0-alpha.1" },
+  "main": "./host.js",
+  "exports": {
+    ".": "./host.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": ["host.js", "account.js", "model.js", "client.js", "cordis.patch.yml", "skills/zhishu-platform/SKILL.md"],
+  "dependencies": { "eventsource-parser": "^3.0.6" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  }
+}

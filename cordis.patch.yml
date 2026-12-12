@@ -1,0 +1,3 @@
+- insert:
+    - id: zhishu-platform
+      name: '@zhishu/dsh-plugin'
