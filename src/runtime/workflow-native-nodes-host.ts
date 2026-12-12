@@ -1,0 +1,205 @@
+/** Prompt rendering, model and HTTP calls for native workflow nodes. */
+import { createRequire } from 'node:module'
+import { Worker } from 'node:worker_threads'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { NativeNodeContext, NativeNodeResult } from './workflow-native-engine.ts'
+import { WorkflowNodeFailure, WorkflowOutputLimitError } from './workflow-failure.ts'
+import { display, mapped, nodeRecord, nodeRecords, selection, substitute } from './workflow-native-nodes-values.ts'
+import { workflowVision, type WorkflowNodeData } from './workflow-node-registry.ts'
+
+type Fields = Record<string, JsonValue>
+const templateModule = createRequire(import.meta.url).resolve('@huggingface/jinja')
+const render = `
+const {parentPort, workerData} = require('node:worker_threads')
+try {
+  const {Template, Interpreter} = require(workerData.module)
+  const evaluate = Interpreter.prototype.evaluate
+  Interpreter.prototype.evaluate = function(node, env) {
+    if (node?.type === 'BinaryExpression' && node.operator.value === '*') {
+      const left = this.evaluate(node.left, env), right = this.evaluate(node.right, env)
+      const string = typeof left.value === 'string' ? left.value : right.value
+      const count = typeof left.value === 'string' ? right.value : left.value
+      if (typeof string === 'string' && Number.isSafeInteger(count)) {
+        if (Buffer.byteLength(string) * Math.max(count, 0) > workerData.limit) {
+          const error = Error('Template output exceeds limit'); error.overLimit = true; throw error
+        }
+        return evaluate.call(this, {type:'StringLiteral', value:string.repeat(Math.max(count, 0))}, env)
+      }
+      if (typeof left.value === 'number' && typeof right.value === 'number') {
+        const product = left.value * right.value
+        if (!Number.isFinite(product)) throw Error('Non-finite template arithmetic')
+        return evaluate.call(this, {type: Number.isInteger(product) ? 'IntegerLiteral' : 'FloatLiteral', value: product}, env)
+      }
+    }
+    const result = evaluate.call(this, node, env)
+    if (typeof result?.value === 'number' && !Number.isFinite(result.value)) throw Error('Non-finite template arithmetic')
+    return result
+  }
+  const output = new Template(workerData.template).render(workerData.inputs)
+  if (Buffer.byteLength(output) > workerData.limit) parentPort.postMessage({overLimit:true})
+  else parentPort.postMessage({output})
+} catch (error) { parentPort.postMessage({error: error.message, overLimit: error.overLimit === true}) }`
+
+/** Render Jinja with JSON-only variables, output limits and workflow cancellation. */
+export async function renderTemplate(template: string, inputs: Fields, ctx: NativeNodeContext): Promise<string> {
+  ctx.signal.throwIfAborted()
+  const plain = /\{\{\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\}\}/g
+  if (!/\{[%#{]/.test(template.replace(plain, ''))) {
+    let bytes = Buffer.byteLength(template.replace(plain, ''))
+    const output = template.replace(plain, (_marker: string, path: string) => {
+      let value: JsonValue = inputs
+      for (const part of path.split('.')) {
+        if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, part)) throw new Error(`Undefined template variable: ${path}`)
+        value = value[part]!
+      }
+      const rendered = display(value)
+      bytes += Buffer.byteLength(rendered)
+      if (bytes > ctx.outputBytes) throw new WorkflowOutputLimitError('Template output exceeds limit')
+      return rendered
+    })
+    if (Buffer.byteLength(output) > ctx.outputBytes) throw new WorkflowOutputLimitError('Template output exceeds limit')
+    return output
+  }
+  return new Promise<string>((resolve, reject) => {
+    const worker = new Worker(render, { eval: true, env: {}, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 64 },
+      workerData: { module: templateModule, template, inputs, limit: ctx.outputBytes } })
+    const abort = () => { void worker.terminate(); reject(ctx.signal.reason) }
+    worker.once('message', (message: { output?: string; error?: string; overLimit?: boolean }) => {
+      if (message.output !== undefined) resolve(message.output)
+      else if (message.overLimit) reject(new WorkflowOutputLimitError('Template output exceeds limit'))
+      else reject(new Error(message.error))
+    })
+    worker.once('error', reject)
+    worker.once('exit', code => { ctx.signal.removeEventListener('abort', abort); if (code) reject(new Error(`Template worker exited with code ${code}`)) })
+    ctx.signal.addEventListener('abort', abort, { once: true })
+    if (ctx.signal.aborted) abort()
+  })
+}
+
+/** Render LLM prompt variables and deliver streamed fields to the active response node. */
+export async function modelNode(nodeId: string, d: WorkflowNodeData, ctx: NativeNodeContext): Promise<NativeNodeResult> {
+  const model = nodeRecord(d.model), parameters = nodeRecord(model.completion_params ?? {})
+  const promptConfig = nodeRecord(d.prompt_config ?? {}), context = nodeRecord(d.context ?? {})
+  const source = context.enabled ? ctx.read(selection(context.variable_selector)) : null
+  const entries = Array.isArray(source) ? source : []
+  const knowledge = entries.length ? entries.map(item => typeof item === 'object' && item && !Array.isArray(item) ? display(item.content) : display(item)).join('\n') : display(source)
+  if (entries.length) {
+    const resources = entries.flatMap(item => item && typeof item === 'object' && !Array.isArray(item) ? [{ ...nodeRecord(item.metadata ?? {}), content: item.content ?? '', title: item.title ?? '' }] : [])
+    if (resources.length) await ctx.event('RetrieverResources', { node_id: nodeId, resources })
+  }
+  const prompts = nodeRecords(Array.isArray(d.prompt_template) ? d.prompt_template : [d.prompt_template])
+  const messages: Fields[] = []
+  for (const prompt of prompts) {
+    const text = prompt.edition_type === 'jinja2'
+      ? await renderTemplate(String(prompt.jinja2_text || prompt.text || ''), mapped(promptConfig.jinja2_variables, ctx.read), ctx)
+      : substitute(prompt.text, ctx.read).replaceAll('{{#context#}}', () => knowledge)
+    messages.push({ role: prompt.role ?? 'user', content: text })
+  }
+  if (ctx.conversation && d.memory) {
+    const memory = nodeRecord(d.memory), window = nodeRecord(memory.window ?? {})
+    const turns = ctx.conversation.history.slice(-Number(window.size ?? 10))
+    const history = turns.flatMap(turn => [{ role: 'user', content: turn.query }, { role: 'assistant', content: turn.answer }])
+    if (ctx.conversation.summary) history.unshift({ role: 'user', content: 'Summary of the earlier conversation:\n' + ctx.conversation.summary }, { role: 'assistant', content: 'Understood.' })
+    const first = messages.findIndex(m => m.role !== 'system')
+    messages.splice(first < 0 ? messages.length : first, 0, ...history)
+    const query = memory.query_prompt_template ? substitute(memory.query_prompt_template, ctx.read) : display(ctx.read(['sys', 'query']))
+    if (query) messages.push({ role: 'user', content: query })
+  }
+  const vision = workflowVision(d)
+  if (vision) {
+    const referenced = ctx.read(vision), files = Array.isArray(referenced) ? referenced : referenced ? [referenced] : []
+    let user = messages.findLast(message => message.role === 'user')
+    if (!user) { user = { role: 'user', content: '' }; messages.push(user) }
+    user.content = [{ type: 'text', data: display(user.content) }, ...files.map(file => {
+      const upload = nodeRecord(file)
+      return { type: 'image', url: 'dsh-file:' + String(upload.path) }
+    })]
+  }
+  const stop = Array.isArray(parameters.stop) ? parameters.stop : []
+  let response = '', tail = '', thinking = false
+  const separated = d.reasoning_format === 'separated'
+  const fields = { text: { value: '', trailing: '' }, reasoning_content: { value: '', trailing: '' } }
+  function accept(part: string) {
+    const field = thinking ? 'reasoning_content' : 'text'
+    const selected = fields[field]
+    const value = (selected.value ? selected.trailing + part : part.trimStart()).trimEnd()
+    selected.trailing = (selected.trailing + part).match(/\s*$/)?.[0] ?? ''
+    if (value) { selected.value += value; ctx.publicText(value, field) }
+  }
+  function consume(part: string, final = false) {
+    tail += part
+    while (tail) {
+      const tag = thinking ? '</think>' : '<think>', boundary = tail.toLowerCase().indexOf(tag)
+      if (boundary >= 0) {
+        accept(tail.slice(0, boundary)); tail = tail.slice(boundary + tag.length); thinking = !thinking
+      } else {
+        let keep = 0
+        if (!final) for (let n = 1; n < tag.length; n++) if (tail.toLowerCase().endsWith(tag.slice(0, n))) keep = n
+        accept(keep ? tail.slice(0, -keep) : tail)
+        tail = keep ? tail.slice(-keep) : ''
+        break
+      }
+    }
+  }
+  const result = nodeRecord(await ctx.call('llm', { model: { provider: String(model.provider), name: String(model.name) }, messages,
+    parameters, stop, json_schema: d.structured_output_enabled ? nodeRecord(d.structured_output).schema ?? null : null }, text => {
+    if (separated) consume(text)
+    else { response += text; ctx.publicText(text) }
+  }))
+  if (separated) consume('', true)
+  return { inputs: { model_provider: model.provider ?? '', model_name: model.name ?? '' },
+    outputs: { text: separated ? fields.text.value : response, reasoning_content: fields.reasoning_content.value,
+    usage: result.usage ?? {}, ...(result.structured_output ? { structured_output: result.structured_output } : {}) },
+    processData: { model_provider: model.provider ?? '', model_name: model.name ?? '', model_mode: model.mode ?? 'chat',
+      prompts: messages } }
+}
+
+function pairs(value: unknown, ctx: NativeNodeContext): [string, string][] {
+  return String(value ?? '').split(/\r?\n/).filter(line => line.trim()).map(line => {
+    const sep = line.indexOf(':')
+    if (sep < 1) throw new Error('HTTP header or parameter requires a name and value')
+    return [line.slice(0, sep).trim(), substitute(line.slice(sep + 1).trim(), ctx.read)]
+  })
+}
+
+/** Build a validated HTTP request for the Host and project its raw response to workflow fields. */
+export async function httpNode(d: WorkflowNodeData, ctx: NativeNodeContext): Promise<NativeNodeResult> {
+  const url = new URL(substitute(d.url, ctx.read)), headers = new Headers(pairs(d.headers, ctx))
+  for (const [key, value] of pairs(d.params, ctx)) url.searchParams.append(key, value)
+  const auth = nodeRecord(d.authorization ?? {})
+  if (auth.type === 'api-key') {
+    const config = nodeRecord(auth.config), token = substitute(config.api_key, ctx.read)
+    headers.set(String(config.header || 'Authorization'), config.type === 'bearer' ? 'Bearer ' + token : config.type === 'basic' ? 'Basic ' + token : token)
+  }
+  const method = String(d.method).toUpperCase(), bodyConfig = nodeRecord(d.body ?? {})
+  let body = Buffer.alloc(0) as Buffer<ArrayBufferLike>
+  if (bodyConfig.type && bodyConfig.type !== 'none') {
+    const fields = typeof bodyConfig.data === 'string' ? [{ value: bodyConfig.data }] : nodeRecords(bodyConfig.data)
+    if (bodyConfig.type === 'form-data') {
+      const form = new FormData()
+      for (const f of fields) form.append(String(f.key ?? ''), substitute(f.value, ctx.read))
+      const encoded = new Response(form)
+      body = Buffer.from(await encoded.arrayBuffer())
+      headers.set('Content-Type', encoded.headers.get('Content-Type')!)
+    } else if (bodyConfig.type === 'x-www-form-urlencoded') {
+      body = Buffer.from(new URLSearchParams(fields.map(f => [String(f.key ?? ''), substitute(f.value, ctx.read)])).toString())
+      headers.set('Content-Type', 'application/x-www-form-urlencoded')
+    } else {
+      const source = substitute(fields[0]?.value, ctx.read)
+      body = Buffer.from(bodyConfig.type === 'json' ? JSON.stringify(JSON.parse(source)) : source)
+      if (bodyConfig.type === 'json') headers.set('Content-Type', 'application/json')
+    }
+  }
+  const timeouts = Object.values(nodeRecord(d.timeout ?? {})).filter((v): v is number => typeof v === 'number')
+  const result = nodeRecord(await ctx.call('http', { url: url.href, method, headers: [...headers], body: body.toString('base64'),
+    timeout: timeouts.length ? timeouts : null, ssl_verify: d.ssl_verify !== false }))
+  const status = Number(result.status)
+  if (status >= 400) throw new WorkflowNodeFailure(`HTTP request failed with status code ${status}`, status !== 401 && status !== 403 && ['GET', 'HEAD'].includes(method))
+  const safe = [...headers.keys()].map(k => `${k.replace(/(^|-)[a-z]/g, c => c.toUpperCase())}: ******`).join('\r\n')
+  const privateQuery = [...url.searchParams.keys()].some(key => /authorization|api[-_]?key|token|secret|password/i.test(key))
+  const target = String(d.url).includes('{{#env.') || String(d.params ?? '').includes('{{#env.') || privateQuery
+    ? '[redacted]' : url.pathname + url.search
+  return { outputs: { status_code: status, body: Buffer.from(String(result.body), 'base64').toString('utf8'),
+    headers: Object.fromEntries(result.headers as [string, string][]), files: [] },
+    processData: { request: `${method} ${target} HTTP/1.1\r\n${safe}\r\n` } }
+}

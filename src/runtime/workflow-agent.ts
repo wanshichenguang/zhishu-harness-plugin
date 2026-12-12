@@ -1,0 +1,22 @@
+import { z } from 'zod'
+import { workflowContextSchema } from './workflow-context.ts'
+export const agentNodeSchema = z.object({
+  context: workflowContextSchema,
+  instructions: z.string().max(64000).optional(),
+  task: z.string().trim().min(1).max(64000),
+  model: z.object({ provider: z.string().min(1), name: z.string().min(1) }),
+  max_steps: z.number().int().min(1).max(100),
+  timeout_seconds: z.number().int().min(1).max(3600),
+  approval: z.enum(['ask', 'allow']),
+  ask_user: z.boolean().optional(),
+  execution: z.object({ environment: z.enum(['sandbox', 'local']), sandbox: z.enum(['platform', 'configured']).optional() }),
+  resources: z.object({ skill: z.array(z.string()).max(100), tool: z.array(z.string()).max(100),
+    mcp: z.array(z.string()).max(100), prompt: z.array(z.string()).max(0), workflow: z.array(z.string()).max(100),
+    // Platform knowledge bases searched with each one's own settings, through the knowledge_search tool.
+    knowledge: z.array(z.string().regex(/^\d{1,18}$/)).max(50).optional() }),
+  skill_assets: z.record(z.string(), z.object({ id: z.uuid(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    workflow_id: z.uuid() })).optional(),
+}).loose().superRefine((node, ctx) => {
+  if (node.mode) ctx.addIssue({ code: 'custom', message: 'Workflow Agents do not use chat modes; remove mode' })
+  if (node.execution.environment === 'sandbox' && node.execution.sandbox !== 'platform') ctx.addIssue({ code: 'custom', message: 'Only platform sandbox is available' })
+})

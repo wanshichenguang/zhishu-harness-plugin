@@ -1,0 +1,2961 @@
+// src/runtime/studio.js
+import { DatabaseSync } from "node:sqlite";
+import { createHash as createHash2, randomUUID as randomUUID4 } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { parseDocument as parseDocument4 } from "yaml";
+import { z as z17 } from "zod";
+import { unzipSync } from "fflate";
+
+// src/runtime/errors.ts
+var PlatformError = class extends Error {
+  constructor(status, message, code) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+  status;
+  code;
+};
+
+// src/runtime/workflow-dsl.ts
+import { createHash } from "node:crypto";
+import { parseDocument, stringify } from "yaml";
+import { z } from "zod";
+var WORKFLOW_DSL_VERSION = "0.7.0";
+var WorkflowDslError = class extends Error {
+  constructor(reason, message) {
+    super(message);
+    this.reason = reason;
+  }
+  reason;
+};
+var record = z.record(z.string(), z.unknown());
+var environmentVariable = z.object({
+  name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(255),
+  value_type: z.enum(["string", "number", "secret"]),
+  value: z.union([z.string(), z.number()]).optional()
+}).loose();
+var documentSchema = z.object({
+  version: z.literal(WORKFLOW_DSL_VERSION),
+  kind: z.literal("app"),
+  app: z.object({ name: z.string().max(255).default(""), mode: z.string(), description: z.string().max(2e3).optional() }).loose(),
+  workflow: z.object({
+    graph: z.object({
+      nodes: z.array(z.object({ id: z.string().min(1), data: record }).loose()).default([]),
+      edges: z.array(record).default([])
+    }).loose(),
+    features: record.default({}),
+    environment_variables: z.array(environmentVariable).default([]),
+    conversation_variables: z.array(record).default([])
+  }).loose(),
+  dependencies: z.array(z.unknown()).optional(),
+  dsh: z.object({ dependencies: z.unknown().optional() }).loose().optional()
+}).loose();
+function normalizeWorkflowDocument(input) {
+  const parsed = documentSchema.safeParse(input);
+  if (!parsed.success) throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "The workflow DSL structure is invalid");
+  const document = parsed.data;
+  if (document.app.mode !== "workflow" && document.app.mode !== "advanced-chat") {
+    throw new WorkflowDslError("WORKFLOW_DSL_UNSUPPORTED_MODE", `App mode ${document.app.mode} is not a workflow`);
+  }
+  if ("public_dependencies" in document.workflow) throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "Use dsh.dependencies for workflow dependencies");
+  for (const { data } of document.workflow.graph.nodes) {
+    if (data.type === "code" && "execution" in data) throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "Use data.dsh.execution for code placement");
+    if (data.type === "code" && !z.object({ execution: z.enum(["local", "sandbox"]).optional() }).loose().optional().safeParse(data.dsh).success) {
+      throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "Code data.dsh.execution must be local or sandbox");
+    }
+    if (data.type === "start" && Array.isArray(data.variables) && data.variables.some((field) => typeof field === "object" && field !== null && "document_parser" in field)) {
+      throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "Use variable.dsh.document_parser for file inputs");
+    }
+  }
+  return document;
+}
+function readWorkflowDsl(text) {
+  const parsed = parseDocument(text, { uniqueKeys: true });
+  if (parsed.errors.length) throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "The workflow DSL is not valid YAML");
+  const raw = record.safeParse(parsed.toJS({ maxAliasCount: 0 }));
+  if (!raw.success) throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "The workflow DSL must be a mapping");
+  if (raw.data.version !== WORKFLOW_DSL_VERSION) throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "Expected workflow DSL version " + WORKFLOW_DSL_VERSION);
+  return { raw: raw.data, version: raw.data.version };
+}
+function blankWorkflowDocument(mode, name) {
+  const node2 = (id2, type, title2, x, data) => ({ id: id2, type: "custom", position: { x, y: 280 }, data: { type, title: title2, ...data } });
+  const nodes = [node2("start", "start", "Start", 80, { variables: [] })];
+  const edges = [];
+  if (mode === "advanced-chat") {
+    nodes.push(node2("llm", "llm", "LLM", 400, {
+      model: { provider: "", name: "", mode: "chat", completion_params: { temperature: 0.7 } },
+      prompt_template: [{ role: "user", text: "{{#sys.query#}}" }],
+      context: { enabled: false, variable_selector: [] },
+      vision: { enabled: false }
+    }));
+    nodes.push(node2("answer", "answer", "Answer", 720, { answer: "{{#llm.text#}}", variables: [] }));
+    const edge = (source, target) => ({
+      id: `${source}-source-${target}-target`,
+      source,
+      sourceHandle: "source",
+      target,
+      targetHandle: "target",
+      type: "custom",
+      data: { sourceType: source, targetType: target }
+    });
+    edges.push(edge("start", "llm"), edge("llm", "answer"));
+  }
+  const graph = { nodes, edges, viewport: { x: 0, y: 0, zoom: 1 } };
+  return normalizeWorkflowDocument({
+    version: WORKFLOW_DSL_VERSION,
+    kind: "app",
+    app: { name, mode },
+    workflow: { graph, features: {}, environment_variables: [], conversation_variables: [] }
+  });
+}
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== void 0).sort(([a], [b]) => a < b ? -1 : 1).map(([key, item]) => [key, canonical(item)]));
+  }
+  return value;
+}
+function workflowDocumentHash(document) {
+  return createHash("sha256").update(JSON.stringify(canonical(document))).digest("hex");
+}
+function extractWorkflowSecrets(document) {
+  const secrets = /* @__PURE__ */ new Map();
+  const stored = structuredClone(document);
+  for (const variable of stored.workflow.environment_variables) {
+    if (variable.value_type !== "secret") continue;
+    if (typeof variable.value === "string" && variable.value) secrets.set(variable.name, variable.value);
+    variable.value = "";
+  }
+  return { document: stored, secrets };
+}
+function exportWorkflowDsl(document, secrets) {
+  const exported = structuredClone(document);
+  for (const variable of exported.workflow.environment_variables) {
+    if (variable.value_type === "secret") variable.value = secrets?.get(variable.name) ?? "";
+  }
+  return stringify(exported, { aliasDuplicateObjects: false });
+}
+function workflowEngineSource(document) {
+  if (document.app.mode !== "advanced-chat") return stringify(document, { aliasDuplicateObjects: false });
+  const engine = structuredClone(document);
+  for (const node2 of engine.workflow.graph.nodes) {
+    const data = node2.data;
+    const memory = record.safeParse(data.memory);
+    if (data.type === "llm" && memory.success && typeof memory.data.query_prompt_template === "string" && memory.data.query_prompt_template.trim() === "{{#sys.query#}}") {
+      if (Array.isArray(data.prompt_template)) {
+        data.prompt_template = data.prompt_template.filter((value) => {
+          const prompt = record.safeParse(value);
+          return !prompt.success || prompt.data.role !== "user" || prompt.data.edition_type === "jinja2" || typeof prompt.data.text !== "string" || prompt.data.text.trim() !== "{{#sys.query#}}";
+        });
+      }
+    }
+  }
+  return stringify(engine, { aliasDuplicateObjects: false });
+}
+
+// src/runtime/workflow-publication.ts
+import { parseDocument as parseDocument2 } from "yaml";
+import { z as z2 } from "zod";
+var toolboxId = z2.uuid();
+var graphSchema = z2.object({ app: z2.object({ name: z2.string().min(1) }), workflow: z2.object({ graph: z2.object({
+  nodes: z2.array(z2.object({ data: z2.object({ type: z2.string() }).loose() }))
+}) }) });
+var workflowAppSchema = z2.object({
+  id: z2.uuid().transform((value) => value),
+  name: z2.string(),
+  description: z2.string(),
+  workflow_id: toolboxId,
+  current_version_id: z2.uuid().transform((value) => value),
+  version: z2.object({ id: z2.uuid().transform((value) => value), number: z2.number().int().positive() }),
+  web_url: z2.url().nullable()
+});
+function platformWorkflowSource(source) {
+  const document = parseDocument2(source, { uniqueKeys: true });
+  const graph = graphSchema.parse(document.toJS({ maxAliasCount: 0 }));
+  for (const [index, node2] of graph.workflow.graph.nodes.entries()) {
+    if (node2.data.type === "code") {
+      document.setIn(["workflow", "graph", "nodes", index, "data", "dsh", "execution"], "sandbox");
+    } else if (node2.data.type === "dsh-agent") {
+      document.setIn(["workflow", "graph", "nodes", index, "data", "execution"], { environment: "sandbox", sandbox: "platform" });
+    }
+  }
+  return document.toString();
+}
+async function collectWorkflowPublication(id2, source, load, prepare, platform = true) {
+  const resources = /* @__PURE__ */ new Map();
+  const skills = /* @__PURE__ */ new Map();
+  const active = /* @__PURE__ */ new Set();
+  const visit = async (workflowId, content) => {
+    if (active.has(workflowId)) {
+      throw new PlatformError(422, "Published workflows cannot recursively reference themselves", "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
+    }
+    active.add(workflowId);
+    try {
+      const prepared2 = await prepare(workflowId, platform ? platformWorkflowSource(content) : content);
+      const graph = graphSchema.parse(parseDocument2(prepared2).toJS({ maxAliasCount: 0 }));
+      for (const { data } of graph.workflow.graph.nodes) {
+        if (data.type !== "dsh-agent") continue;
+        const selected = z2.object({
+          resources: z2.object({
+            skill: z2.array(z2.string()),
+            tool: z2.array(toolboxId),
+            mcp: z2.array(toolboxId),
+            workflow: z2.array(toolboxId),
+            prompt: z2.array(toolboxId)
+          }),
+          skill_assets: z2.record(z2.string(), z2.object({
+            id: z2.uuid(),
+            workflow_id: toolboxId,
+            source_version_id: z2.number().int().positive().nullable().optional(),
+            sha256: z2.string().regex(/^[a-f0-9]{64}$/)
+          })).default({})
+        }).parse(data);
+        for (const key of selected.resources.skill) {
+          const asset = selected.skill_assets[key];
+          if (!asset || asset.workflow_id !== workflowId) {
+            throw new PlatformError(
+              422,
+              "Upload each selected skill into its workflow before publishing",
+              "WORKFLOW_PUBLIC_RESOURCE_REQUIRED"
+            );
+          }
+          if (!asset.source_version_id) {
+            throw new PlatformError(
+              422,
+              `Skill ${key} is private; select an approved public version before publishing`,
+              "WORKFLOW_PUBLIC_RESOURCE_REQUIRED"
+            );
+          }
+          skills.set(asset.id, {
+            key,
+            workflow_id: workflowId,
+            asset_id: asset.id,
+            sha256: asset.sha256,
+            source_version_id: asset.source_version_id
+          });
+        }
+        for (const kind of ["tool", "mcp", "workflow", "prompt"]) for (const resourceId of kind === "prompt" ? [...selected.resources.prompt, ...z2.array(toolboxId).parse(data.prompt_sources ?? [])] : selected.resources[kind]) {
+          if (active.has(resourceId)) {
+            throw new PlatformError(422, "Published workflows cannot recursively reference themselves", "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
+          }
+          if (resources.has(resourceId)) continue;
+          const record2 = await load(resourceId);
+          if (record2.kind !== kind) {
+            throw new PlatformError(422, `Selected ${kind} resource is unavailable`, "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
+          }
+          if (!record2.resource || record2.resource.state !== "published" || record2.modified) {
+            throw new PlatformError(
+              422,
+              `Resource ${record2.name} is private or modified; select an approved public version before publishing`,
+              "WORKFLOW_PUBLIC_RESOURCE_REQUIRED"
+            );
+          }
+          if (record2.settings?.credentialRef) {
+            throw new PlatformError(422, `Resource ${record2.name} uses a personal credential`, "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
+          }
+          let body = record2.content;
+          if (kind === "workflow") body = await visit(resourceId, body);
+          const settings = record2.settings;
+          if (kind === "mcp" && !settings) {
+            throw new PlatformError(422, "Configure each selected MCP before publishing", "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
+          }
+          resources.set(resourceId, {
+            source_version_id: Number(record2.resource.id),
+            source_sha256: record2.resource.sha256,
+            id: resourceId,
+            kind,
+            name: record2.name,
+            content: body,
+            ...settings ? { settings } : {}
+          });
+        }
+      }
+      return prepared2;
+    } finally {
+      active.delete(workflowId);
+    }
+  };
+  const prepared = await visit(id2, source);
+  return { workflow_id: id2, source: prepared, resources: [...resources.values()], skills: [...skills.values()] };
+}
+
+// src/runtime/workflow-graph.ts
+import { parseDocument as parseDocument3 } from "yaml";
+import { Script } from "node:vm";
+import { z as z8 } from "zod";
+
+// src/runtime/workflow-failure.ts
+import { z as z3 } from "zod";
+var workflowRetrySchema = z3.object({
+  retry_enabled: z3.boolean(),
+  max_retries: z3.number().int().min(0).max(10),
+  retry_interval: z3.number().int().min(0).max(6e4)
+}).strict().refine(
+  (value) => !value.retry_enabled || value.max_retries > 0,
+  "Enabled retries require at least one retry"
+);
+var WorkflowNodeFailure = class extends Error {
+  /**
+   * @param message - recorded failure explanation.
+   * @param retryable - whether explicit node retry settings may repeat this operation.
+   */
+  constructor(message, retryable) {
+    super(message);
+    this.retryable = retryable;
+    this.name = "WorkflowNodeFailure";
+  }
+  retryable;
+};
+var WorkflowOutputLimitError = class extends Error {
+};
+
+// src/runtime/workflow-agent.ts
+import { z as z5 } from "zod";
+
+// src/runtime/workflow-context.ts
+import { z as z4 } from "zod";
+var workflowContextSchema = z4.object({
+  safetyRatio: z4.number().min(0).max(0.25).default(0.05),
+  turns: z4.number().int().min(1).max(500).optional(),
+  enabled: z4.boolean().default(false),
+  thresholdRatio: z4.number().min(0.1).max(0.95).default(0.8),
+  retainRatio: z4.number().min(0.01).max(0.5).default(0.16),
+  maxSummaryTokens: z4.number().int().min(128).max(32768).default(4096),
+  thresholdTokens: z4.number().int().positive().optional(),
+  outputReserveTokens: z4.number().int().positive().optional()
+}).strict().prefault({});
+
+// src/runtime/workflow-agent.ts
+var agentNodeSchema = z5.object({
+  context: workflowContextSchema,
+  instructions: z5.string().max(64e3).optional(),
+  task: z5.string().trim().min(1).max(64e3),
+  model: z5.object({ provider: z5.string().min(1), name: z5.string().min(1) }),
+  max_steps: z5.number().int().min(1).max(100),
+  timeout_seconds: z5.number().int().min(1).max(3600),
+  approval: z5.enum(["ask", "allow"]),
+  ask_user: z5.boolean().optional(),
+  execution: z5.object({ environment: z5.enum(["sandbox", "local"]), sandbox: z5.enum(["platform", "configured"]).optional() }),
+  resources: z5.object({
+    skill: z5.array(z5.string()).max(100),
+    tool: z5.array(z5.string()).max(100),
+    mcp: z5.array(z5.string()).max(100),
+    prompt: z5.array(z5.string()).max(0),
+    workflow: z5.array(z5.string()).max(100),
+    // Platform knowledge bases searched with each one's own settings, through the knowledge_search tool.
+    knowledge: z5.array(z5.string().regex(/^\d{1,18}$/)).max(50).optional()
+  }),
+  skill_assets: z5.record(z5.string(), z5.object({
+    id: z5.uuid(),
+    sha256: z5.string().regex(/^[a-f0-9]{64}$/),
+    workflow_id: z5.uuid()
+  })).optional()
+}).loose().superRefine((node2, ctx) => {
+  if (node2.mode) ctx.addIssue({ code: "custom", message: "Workflow Agents do not use chat modes; remove mode" });
+  if (node2.execution.environment === "sandbox" && node2.execution.sandbox !== "platform") ctx.addIssue({ code: "custom", message: "Only platform sandbox is available" });
+});
+
+// src/runtime/workflow-node-registry.ts
+import { z as z6 } from "zod";
+var fields = (names) => () => names;
+var none = () => [];
+var selector = z6.array(z6.string()).min(2);
+var mappings = (value) => z6.array(z6.object({ value_selector: selector }).loose()).parse(value ?? []).map((item) => item.value_selector);
+var REFERENCE = /\{\{#([A-Za-z0-9_-]{1,50}(?:\.[A-Za-z0-9_]{1,30}){1,10})#\}\}/g;
+function workflowTextReferences(...texts) {
+  return texts.filter((text) => typeof text === "string").flatMap((text) => [...text.matchAll(REFERENCE)].map((match) => match[1].split(".")));
+}
+function declaredWorkflowOutputs(data) {
+  return z6.array(z6.object({ variable: z6.string() })).parse(data.variables).map((field) => field.variable);
+}
+var anywhere = () => "any";
+var environment = (data) => z6.object({ environment: z6.enum(["local", "sandbox"]) }).loose().parse(data.execution).environment === "local" ? "local" : "platform";
+function workflowCodeEnvironment(data) {
+  if ("execution" in data) throw new Error("Use data.dsh.execution for code placement");
+  return z6.object({ execution: z6.enum(["local", "sandbox"]).default("local") }).loose().parse(data.dsh ?? {}).execution;
+}
+var conditions = (value) => z6.array(z6.object({ variable_selector: selector }).loose()).parse(value ?? []).map((item) => item.variable_selector);
+var native = (outputs, references = none) => ({ services: [], recoverable: false, outputs, references, placement: anywhere });
+function workflowVision(data) {
+  const vision = z6.object({
+    enabled: z6.boolean(),
+    configs: z6.object({ variable_selector: z6.array(z6.string()).nullish() }).loose().nullish()
+  }).loose().optional().parse(data.vision);
+  return vision?.enabled ? vision.configs?.variable_selector ?? [] : void 0;
+}
+var workflowNodes = {
+  "start": native(declaredWorkflowOutputs),
+  "end": native(none, (data) => mappings(data.outputs)),
+  // Dify's Answer node of chatflows: a template whose text is the reply.
+  "answer": native(fields(["answer", "files"]), (data) => workflowTextReferences(data.answer)),
+  "template-transform": native(fields(["output"]), (data) => mappings(data.variables)),
+  "if-else": native(fields(["result", "selected_case_id"]), (data) => z6.array(z6.object({ conditions: z6.unknown() }).loose()).parse(data.cases).flatMap((item) => conditions(item.conditions))),
+  "iteration": native(fields(["output"]), (data) => [z6.array(z6.string()).parse(data.iterator_selector)]),
+  "iteration-start": native(none),
+  "loop": native((data) => z6.array(z6.object({ label: z6.string() }).loose()).parse(data.loop_variables ?? []).map((item) => item.label), (data) => [
+    ...z6.array(z6.object({ value_type: z6.string(), value: z6.unknown() }).loose()).parse(data.loop_variables ?? []).flatMap((item) => item.value_type === "variable" ? [selector.parse(item.value)] : []),
+    ...conditions(data.break_conditions)
+  ]),
+  "loop-start": native(none),
+  "loop-end": native(none),
+  "variable-aggregator": native((data) => {
+    const advanced = z6.object({ group_enabled: z6.boolean(), groups: z6.array(z6.object({ group_name: z6.string() }).loose()) }).loose().optional().parse(data.advanced_settings);
+    return advanced?.group_enabled ? advanced.groups.map((group) => group.group_name) : ["output"];
+  }, (data) => {
+    const advanced = z6.object({ group_enabled: z6.boolean(), groups: z6.array(z6.object({ variables: z6.array(selector) }).loose()) }).loose().optional().parse(data.advanced_settings);
+    return advanced?.group_enabled ? advanced.groups.flatMap((group) => group.variables) : z6.array(selector).parse(data.variables ?? []);
+  }),
+  "assigner": native(none, (data) => z6.array(z6.object({ variable_selector: selector, input_type: z6.string(), value: z6.unknown() }).loose()).parse(data.items).flatMap((item) => [item.variable_selector, ...item.input_type === "variable" ? [selector.parse(item.value)] : []])),
+  "code": {
+    services: ["code"],
+    recoverable: true,
+    placement: (data) => workflowCodeEnvironment(data) === "sandbox" ? "platform" : "local",
+    outputs: (data) => Object.keys(z6.record(z6.string(), z6.unknown()).parse(data.outputs)),
+    references: (data) => mappings(data.variables)
+  },
+  "llm": {
+    services: ["llm"],
+    recoverable: true,
+    placement: anywhere,
+    outputs: (data) => ["text", "reasoning_content", "usage", ...data.structured_output_enabled === true ? ["structured_output"] : []],
+    references: (data) => {
+      const prompts = z6.union([
+        z6.array(z6.object({ text: z6.string().optional(), jinja2_text: z6.string().nullish() }).loose()),
+        z6.object({ text: z6.string().optional() }).loose()
+      ]).parse(data.prompt_template);
+      const context = z6.object({ enabled: z6.boolean(), variable_selector: z6.array(z6.string()).nullish() }).loose().optional().parse(data.context);
+      const memory = z6.object({ query_prompt_template: z6.string().nullish() }).loose().nullish().parse(data.memory);
+      return [
+        ...workflowTextReferences(...[prompts].flat().map((prompt) => prompt.text), memory?.query_prompt_template),
+        ...mappings(z6.object({ jinja2_variables: z6.unknown() }).loose().optional().parse(data.prompt_config)?.jinja2_variables),
+        ...context?.enabled && context.variable_selector?.length ? [context.variable_selector] : [],
+        ...workflowVision(data)?.length ? [workflowVision(data)] : []
+      ];
+    }
+  },
+  // Dify's document extractor; the Host extracts text the way pre-V36 trial runs parsed documents.
+  "document-extractor": {
+    services: ["document"],
+    recoverable: true,
+    placement: anywhere,
+    outputs: fields(["text"]),
+    references: (data) => [selector.parse(data.variable_selector)]
+  },
+  // Dify's knowledge retrieval over the run account's platform knowledge bases; manual metadata values may reference variables.
+  "knowledge-retrieval": {
+    services: ["knowledge"],
+    recoverable: true,
+    placement: anywhere,
+    outputs: fields(["result"]),
+    references: (data) => {
+      const query = z6.array(z6.string()).optional().parse(data.query_variable_selector) ?? [];
+      const values = z6.object({ conditions: z6.array(z6.object({ value: z6.unknown() }).loose()).nullish() }).loose().nullish().parse(data.metadata_filtering_conditions)?.conditions?.flatMap((item) => [item.value].flat()) ?? [];
+      return [...query.length ? [selector.parse(query)] : [], ...workflowTextReferences(...values.filter((value) => typeof value === "string"))];
+    }
+  },
+  "http-request": {
+    services: ["http"],
+    recoverable: true,
+    placement: anywhere,
+    outputs: fields(["body", "status_code", "headers", "files"]),
+    references: (data) => {
+      const field = z6.object({ value: z6.string().optional(), file: z6.array(z6.string()).optional() }).loose();
+      const body = z6.object({ data: z6.union([z6.string(), z6.array(field)]) }).loose().optional().parse(data.body);
+      const items = typeof body?.data === "string" ? [{ value: body.data }] : body?.data ?? [];
+      const key = z6.object({ config: z6.object({ api_key: z6.string() }).loose().nullish() }).loose().optional().parse(data.authorization)?.config?.api_key;
+      return [
+        ...workflowTextReferences(data.url, data.headers, data.params, key, ...items.map((item) => item.value)),
+        ...items.flatMap((item) => item.file?.length ? [item.file] : [])
+      ];
+    }
+  },
+  "dsh-agent": {
+    services: ["agent"],
+    recoverable: true,
+    outputs: fields(["text"]),
+    references: (data) => mappings(data.variables),
+    // An Agent without skills runs only model calls, which need no execution environment.
+    placement: (data) => z6.object({ skill: z6.array(z6.string()) }).loose().parse(data.resources).skill.length ? environment(data) : "any"
+  }
+};
+function workflowNode(type) {
+  return Object.hasOwn(workflowNodes, type) ? workflowNodes[type] : void 0;
+}
+
+// src/runtime/workflow-files.ts
+import { extname } from "node:path";
+import { z as z7 } from "zod";
+var WORKFLOW_FILE_KINDS = {
+  image: ["jpg", "jpeg", "png", "gif", "webp", "svg"],
+  document: ["txt", "md", "mdx", "markdown", "pdf", "html", "xlsx", "xls", "doc", "docx", "csv", "eml", "msg", "pptx", "ppt", "xml", "epub"],
+  audio: ["mp3", "m4a", "wav", "amr", "mpga"],
+  video: ["mp4", "mov", "mpeg", "webm"]
+};
+function workflowFileExtension(name) {
+  return extname(name).slice(1).toLowerCase();
+}
+function workflowFileKind(name) {
+  const extension = workflowFileExtension(name);
+  for (const [kind, extensions] of Object.entries(WORKFLOW_FILE_KINDS)) {
+    if (extensions.includes(extension)) return kind;
+  }
+  return "custom";
+}
+var workflowFileSettings = z7.object({
+  type: z7.enum(["file", "file-list"]),
+  allowed_file_types: z7.array(z7.enum(["image", "document", "audio", "video", "custom"])).optional(),
+  allowed_file_extensions: z7.array(z7.string()).optional(),
+  max_length: z7.number().int().positive().optional()
+}).loose();
+function checkWorkflowFiles(settings, names) {
+  const limit = settings.type === "file" ? 1 : settings.max_length ?? Number.POSITIVE_INFINITY;
+  if (names.length > limit) throw new Error(`At most ${limit} file${limit === 1 ? "" : "s"} can be given here`);
+  const kinds = settings.allowed_file_types;
+  if (!kinds?.length) return;
+  const extensions = (settings.allowed_file_extensions ?? []).map((item) => item.replace(/^\./, "").toLowerCase());
+  for (const name of names) {
+    const kind = workflowFileKind(name);
+    if (kinds.includes(kind) && kind !== "custom") continue;
+    if (kinds.includes("custom") && extensions.includes(workflowFileExtension(name))) continue;
+    throw new Error(`This input does not accept ${name}`);
+  }
+}
+
+// src/runtime/workflow-graph.ts
+var node = z8.object({
+  id: z8.string().min(1),
+  data: z8.object({ type: z8.string(), title: z8.string().max(200).optional() }).loose()
+}).loose();
+var VALUE_TYPES = ["string", "number", "boolean", "object", "array[string]", "array[number]", "array[object]", "array[boolean]"];
+var conversationVariable = z8.object({
+  name: z8.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(255),
+  value_type: z8.enum(VALUE_TYPES),
+  value: z8.json().optional()
+}).loose();
+var schema = z8.object({
+  kind: z8.literal("app"),
+  version: z8.literal("0.7.0"),
+  app: z8.object({ mode: z8.enum(["workflow", "advanced-chat"]) }),
+  workflow: z8.object({
+    conversation_variables: z8.array(conversationVariable).max(100).optional(),
+    graph: z8.object({
+      nodes: z8.array(node).min(2).max(100),
+      edges: z8.array(z8.object({ source: z8.string(), target: z8.string(), sourceHandle: z8.string().nullish() }).loose()).max(100)
+    })
+  })
+});
+function bindAgentText(item) {
+  const data = item.data;
+  if (data.type !== "dsh-agent") return;
+  const bindings = z8.array(z8.object({ variable: z8.string(), value_selector: z8.array(z8.string()) }).loose()).parse(data.variables ?? []);
+  const selectors = new Set(bindings.map((binding) => binding.value_selector.join(".")));
+  for (const selector2 of workflowTextReferences(data.task, data.instructions)) {
+    const path = selector2.join(".");
+    if (selectors.has(path)) continue;
+    bindings.push({ variable: path, value_selector: [...selector2] });
+    selectors.add(path);
+  }
+  data.variables = bindings;
+}
+function outputFields(producer) {
+  if (!producer) throw new Error("Unknown output node");
+  return workflowNode(producer.type)?.outputs(producer) ?? declaredWorkflowOutputs(producer);
+}
+function ownerOf(item) {
+  const owner2 = item?.data.iteration_id ?? item?.data.loop_id;
+  return typeof owner2 === "string" ? owner2 : void 0;
+}
+var CONTAINERS = { "iteration": "iteration-start", "loop": "loop-start" };
+var COMPARISONS = z8.enum([
+  "contains",
+  "not contains",
+  "start with",
+  "end with",
+  "is",
+  "is not",
+  "empty",
+  "not empty",
+  "in",
+  "not in",
+  "all of",
+  "=",
+  "\u2260",
+  ">",
+  "<",
+  "\u2265",
+  "\u2264",
+  "null",
+  "not null",
+  "exists",
+  "not exists"
+]);
+var conditionSchema = z8.array(z8.object({
+  variable_selector: z8.array(z8.string()).min(2),
+  comparison_operator: COMPARISONS,
+  value: z8.union([z8.string(), z8.array(z8.string()), z8.boolean(), z8.number(), z8.null()]).optional()
+}).loose());
+var WRITE_MODES = z8.enum(["over-write", "clear", "append", "extend", "set", "+=", "-=", "*=", "/=", "remove-first", "remove-last"]);
+var HTTP_METHODS = z8.enum(["get", "post", "put", "patch", "delete", "head"]);
+function activationProof(routes) {
+  const interned = /* @__PURE__ */ new Map();
+  const intern = (key, value) => {
+    let result = interned.get(key);
+    if (!result) {
+      result = { ...value, id: interned.size };
+      interned.set(key, result);
+    }
+    return result;
+  };
+  const always = intern("always", { kind: "always", terms: [] });
+  const combine = (kind, inputs) => {
+    let terms = [...new Map(inputs.flatMap((input) => input.kind === kind ? input.terms : [input]).map((term) => [term.id, term])).values()];
+    if (kind === "all") terms = terms.filter((term) => term !== always);
+    else if (terms.includes(always)) return always;
+    if (!terms.length) return always;
+    if (kind === "any") {
+      const groups = /* @__PURE__ */ new Map();
+      for (const term of terms) {
+        const factors = term.kind === "all" ? term.terms : [term];
+        for (const factor of factors) if (factor.kind === "route") {
+          const base = factors.filter((item) => item !== factor);
+          const key = JSON.stringify([factor.decision, base.map((item) => item.id).sort((a, b) => a - b)]);
+          const group = groups.get(key) ?? { base, decision: factor.decision, members: /* @__PURE__ */ new Map() };
+          group.members.set(factor.route, term);
+          groups.set(key, group);
+        }
+      }
+      for (const group of groups.values()) if (routes.get(group.decision)?.every((route) => group.members.has(route))) {
+        const members = new Set(group.members.values());
+        return combine("any", [...terms.filter((term) => !members.has(term)), combine("all", group.base)]);
+      }
+    }
+    if (terms.length === 1) return terms[0];
+    terms.sort((a, b) => a.id - b.id);
+    return intern(`${kind}:${terms.map((term) => term.id).join(",")}`, { kind, terms });
+  };
+  const proofs = /* @__PURE__ */ new Map();
+  const implies = (source, target) => {
+    if (source === target || target === always) return true;
+    const key = `${source.id}:${target.id}`, known = proofs.get(key);
+    if (known !== void 0) return known;
+    const result = source.kind === "any" ? source.terms.every((term) => implies(term, target)) : target.kind === "all" ? target.terms.every((term) => implies(source, term)) : source.kind === "all" && source.terms.some((term) => implies(term, target)) || target.kind === "any" && target.terms.some((term) => implies(source, term));
+    proofs.set(key, result);
+    return result;
+  };
+  return {
+    always,
+    implies,
+    merge: (terms) => combine("any", terms),
+    branch: (source, decision, route) => combine("all", [
+      source,
+      intern(JSON.stringify([decision, route]), { kind: "route", terms: [], decision, route })
+    ])
+  };
+}
+function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { iterationItems: 1e3, iterationDepth: 3, parallelism: 4 }) {
+  const document = parseDocument3(z8.string().max(2 * 1024 * 1024).parse(content), { uniqueKeys: true });
+  if (document.errors.length) throw new Error("Invalid workflow YAML");
+  const parsed = schema.parse(document.toJS({ maxAliasCount: 0 }));
+  const saved = parsed.workflow.graph, chat = parsed.app.mode === "advanced-chat";
+  const savedIds = new Set(saved.nodes.map((item) => item.id));
+  if (savedIds.size !== saved.nodes.length) throw new Error("Duplicate node identifiers");
+  if (saved.edges.some((edge) => !savedIds.has(edge.source) || !savedIds.has(edge.target))) {
+    throw new Error("Connection references a missing node");
+  }
+  const active = new Set(saved.nodes.filter((item) => item.data.type === "start" && !ownerOf(item)).map((item) => item.id));
+  for (const id2 of active) {
+    for (const edge of saved.edges) if (edge.source === id2) active.add(edge.target);
+    for (const child of saved.nodes) if (ownerOf(child) === id2 && Object.values(CONTAINERS).includes(child.data.type)) active.add(child.id);
+  }
+  const graph = {
+    nodes: saved.nodes.filter((item) => active.has(item.id)),
+    edges: saved.edges.filter((edge) => active.has(edge.source) && active.has(edge.target))
+  };
+  const conversation = new Set((parsed.workflow.conversation_variables ?? []).map((item) => item.name));
+  const errors = [];
+  if (conversation.size !== (parsed.workflow.conversation_variables ?? []).length) errors.push("Duplicate conversation variable names");
+  const byId = new Map(graph.nodes.map((item) => [item.id, item]));
+  const nested = graph.nodes.filter((item) => ownerOf(item) !== void 0);
+  const topLevel = graph.nodes.filter((item) => ownerOf(item) === void 0 && !Object.values(CONTAINERS).includes(item.data.type));
+  const starts = topLevel.filter((item) => item.data.type === "start"), ends = topLevel.filter((item) => item.data.type === "end");
+  if (chat) {
+    if (starts.length !== 1 || !graph.nodes.some((item) => item.data.type === "answer")) errors.push("A chatflow requires one start and at least one answer");
+  } else if (starts.length !== 1 || ends.length !== 1) errors.push("Exactly one start and one end are required");
+  if (new Set(graph.edges.map((edge) => JSON.stringify([edge.source, edge.sourceHandle ?? "source", edge.target]))).size !== graph.edges.length) errors.push("Duplicate connections");
+  const incoming = (id2) => graph.edges.filter((edge) => edge.target === id2);
+  const outgoing = (id2) => graph.edges.filter((edge) => edge.source === id2);
+  const guaranteed = /* @__PURE__ */ new Map();
+  const upstream = /* @__PURE__ */ new Map();
+  const fieldRoutes = /* @__PURE__ */ new Map();
+  const validateScope = (nodes, entry, ancestors, inheritedFields = /* @__PURE__ */ new Map(), single = true) => {
+    const localIds = new Set(nodes.map((item) => item.id));
+    const localIncoming = (id2) => incoming(id2).filter((edge) => localIds.has(edge.source));
+    const localOutgoing = (id2) => outgoing(id2).filter((edge) => localIds.has(edge.target));
+    const pending = nodes.filter((item) => !localIncoming(item.id).length).map((item) => item.id);
+    const degrees = new Map(nodes.map((item) => [item.id, localIncoming(item.id).length]));
+    const order = [];
+    const routeChoices = new Map(nodes.filter((item) => item.data.type === "if-else" || item.data.error_strategy === "fail-branch").map((item) => {
+      const cases = z8.array(z8.object({ case_id: z8.string() })).safeParse(item.data.cases);
+      return [item.id, item.data.error_strategy === "fail-branch" ? ["source", "fail-branch"] : cases.success ? [...cases.data.map((value) => value.case_id), "false"] : []];
+    }));
+    const proof = activationProof(routeChoices);
+    const activations = /* @__PURE__ */ new Map();
+    const predecessors = /* @__PURE__ */ new Map();
+    while (pending.length) {
+      const id2 = pending.shift();
+      order.push(id2);
+      const edges = localIncoming(id2);
+      const before = new Set(edges.flatMap((edge) => [...predecessors.get(edge.source) ?? [], edge.source]));
+      const activation = edges.length ? proof.merge(edges.map((edge) => {
+        const source = activations.get(edge.source) ?? proof.always;
+        return routeChoices.has(edge.source) ? proof.branch(source, edge.source, edge.sourceHandle ?? "source") : source;
+      })) : proof.always;
+      activations.set(id2, activation);
+      predecessors.set(id2, before);
+      upstream.set(id2, /* @__PURE__ */ new Set([...ancestors, ...before]));
+      guaranteed.set(id2, /* @__PURE__ */ new Set([...ancestors, id2, ...[...before].filter((source) => proof.implies(activation, activations.get(source) ?? proof.always))]));
+      const available = new Map(inheritedFields);
+      for (const producer of nodes.filter((item) => item.data.error_strategy === "fail-branch")) {
+        const active2 = activations.get(producer.id);
+        if (!active2) continue;
+        available.set(producer.id, new Set(["source", "fail-branch"].filter((route) => proof.implies(activation, proof.branch(active2, producer.id, route)))));
+      }
+      fieldRoutes.set(id2, available);
+      for (const edge of localOutgoing(id2)) {
+        const remaining = (degrees.get(edge.target) ?? 0) - 1;
+        degrees.set(edge.target, remaining);
+        if (!remaining) pending.push(edge.target);
+      }
+    }
+    if (order.length !== nodes.length) errors.push("Graph contains a cycle");
+    const terminals = nodes.filter((item) => !localOutgoing(item.id).length);
+    if (single && terminals.length !== 1) errors.push("Each graph requires one common output node");
+    for (const item of nodes) {
+      if (item.id === entry ? localIncoming(item.id).length : !localIncoming(item.id).length) errors.push(`${item.id}: invalid incoming connections`);
+      const edges = localOutgoing(item.id);
+      if (item.data.type === "if-else") {
+        const cases = z8.array(z8.object({ case_id: z8.string() })).safeParse(item.data.cases);
+        const handles = cases.success ? [...cases.data.map((value) => value.case_id), "false"] : [];
+        if (new Set(handles).size !== handles.length || edges.length !== handles.length || handles.some((handle) => edges.filter((edge) => edge.sourceHandle === handle).length !== 1)) {
+          errors.push(`${item.id}: each condition case and false route requires exactly one connection`);
+        }
+      } else if (item.data.error_strategy === "fail-branch") {
+        if (!["source", "fail-branch"].every((handle) => edges.some((edge) => (edge.sourceHandle ?? "source") === handle)) || edges.some((edge) => !["source", "fail-branch"].includes(edge.sourceHandle ?? "source"))) {
+          errors.push(`${item.id}: connect both success and failure routes`);
+        }
+      } else if (edges.some((edge) => (edge.sourceHandle ?? "source") !== "source")) {
+        errors.push(`${item.id}: remove connections for disabled error routes`);
+      } else if ((item.data.type === "end" || item.data.type === "loop-end") && edges.length) {
+        errors.push(`${item.id}: ${item.data.type === "end" ? "end" : "loop end"} nodes cannot have outgoing connections`);
+      }
+    }
+    return terminals.length === 1 ? terminals[0] : void 0;
+  };
+  validateScope(topLevel, starts[0]?.id, /* @__PURE__ */ new Set(), /* @__PURE__ */ new Map(), !chat);
+  for (const edge of graph.edges) {
+    if (ownerOf(byId.get(edge.source)) !== ownerOf(byId.get(edge.target))) errors.push("Connections cannot cross a container boundary");
+  }
+  const owners = /* @__PURE__ */ new Map();
+  for (const item of graph.nodes) {
+    const chain = /* @__PURE__ */ new Set();
+    let owner2 = ownerOf(item);
+    while (owner2 !== void 0) {
+      if (chain.has(owner2) || owner2 === item.id) {
+        errors.push(`${item.id}: cyclic container ownership`);
+        break;
+      }
+      chain.add(owner2);
+      const parent = byId.get(owner2);
+      if (!parent || !(parent.data.type in CONTAINERS)) {
+        errors.push(`${item.id}: unknown container owner`);
+        break;
+      }
+      owner2 = ownerOf(parent);
+    }
+    owners.set(item.id, chain);
+    if (chain.size + (item.data.type in CONTAINERS ? 1 : 0) > limits.iterationDepth) errors.push(`${item.id}: container nesting exceeds limit`);
+  }
+  const loopLabels = (id2) => z8.array(z8.object({ label: z8.string() }).loose()).catch([]).parse(byId.get(id2)?.data.loop_variables ?? []).map((item) => item.label);
+  const containerFields = (id2) => byId.get(id2)?.data.type === "iteration" ? ["item", "index", "total"] : loopLabels(id2);
+  const containers = graph.nodes.filter((item) => item.data.type in CONTAINERS).sort((a, b) => (owners.get(a.id)?.size ?? 0) - (owners.get(b.id)?.size ?? 0));
+  for (const container of containers) {
+    const children = nested.filter((item) => ownerOf(item) === container.id);
+    for (const child of children) if (["start", "end"].includes(child.data.type)) errors.push(`${child.id}: unsupported container child`);
+    const iteration = container.data.type === "iteration";
+    const terminal = validateScope(
+      children,
+      typeof container.data.start_node_id === "string" ? container.data.start_node_id : void 0,
+      new Set(guaranteed.get(container.id)),
+      fieldRoutes.get(container.id),
+      iteration
+    );
+    const output = z8.array(z8.string()).safeParse(container.data.output_selector);
+    if (iteration && terminal && output.success) {
+      const producer = output.data[0];
+      if (!guaranteed.get(terminal.id)?.has(producer)) errors.push(`${container.id}: iteration output must run on every branch`);
+      if (byId.get(producer)?.data.error_strategy === "fail-branch" && !fieldRoutes.get(terminal.id)?.get(producer)?.has("source")) errors.push(`${container.id}: iteration output requires a guaranteed success route`);
+    }
+  }
+  const reference2 = (item, selector2) => {
+    const [source = "", field = ""] = selector2;
+    if (source === "conversation") {
+      if (!chat) throw new Error("Conversation variables are available in chatflows");
+      if (!conversation.has(field)) throw new Error(`Unknown conversation variable: ${field}`);
+      return;
+    }
+    if (source === "sys" || source === "env") return;
+    if (owners.get(item.id)?.has(source) && containerFields(source).includes(field)) return;
+    const producer = byId.get(source);
+    if (item.data.type === "loop" && (source === item.id ? loopLabels(item.id).includes(field) : ownerOf(producer) === item.id && outputFields(producer?.data).includes(field))) return;
+    const reachable = item.data.type === "variable-aggregator" ? upstream : guaranteed;
+    if (source === item.id || !reachable.get(item.id)?.has(source)) throw new Error(`Reference ${selector2.join(".")} must point to an upstream node`);
+    const routes = fieldRoutes.get(item.id)?.get(source);
+    const fields2 = producer?.data.error_strategy === "fail-branch" ? [...routes?.has("source") ? outputFields(producer.data) : [], ...routes?.has("fail-branch") ? ["error_message", "error_type"] : []] : outputFields(producer?.data);
+    if (!fields2.includes(field)) throw new Error(`Unknown upstream output: ${selector2.join(".")}`);
+  };
+  const namedMappings = (value) => {
+    const mappings2 = z8.array(z8.object({ variable: z8.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/) }).loose()).parse(value ?? []);
+    if (new Set(mappings2.map((item) => item.variable)).size !== mappings2.length) throw new Error("Duplicate variable names");
+    return mappings2;
+  };
+  const childStart = (item, container) => {
+    const label = container === "loop" ? "Loop" : "Iteration";
+    const owner2 = byId.get(ownerOf(item) ?? "");
+    if (owner2?.data.type !== container || owner2.data.start_node_id !== item.id) throw new Error(`${label} start must belong to its ${container}`);
+    if (incoming(item.id).length || outgoing(item.id).length !== 1) throw new Error(`${label} start requires one child successor`);
+  };
+  for (const item of graph.nodes) {
+    try {
+      const data = item.data;
+      const definition2 = workflowNode(data.type);
+      if (purpose === "run" && !definition2) throw new Error(`Unsupported node type: ${data.type}`);
+      if (data.retry_config !== void 0) workflowRetrySchema.parse(data.retry_config);
+      const strategy = data.error_strategy === "none" ? void 0 : data.error_strategy ?? void 0;
+      if (strategy !== void 0) {
+        z8.enum(["fail-branch", "default-value"]).parse(strategy);
+        if (strategy === "default-value") z8.array(z8.object({ key: z8.string(), type: z8.string(), value: z8.unknown() })).min(1).parse(data.default_value);
+      }
+      if ((data.retry_config || strategy) && !definition2?.recoverable) throw new Error("Retry and error routes require a code, HTTP, LLM or Agent node");
+      if (["dsh-agent", "llm"].includes(data.type) && !agentNodeSchema.shape.model.safeParse(data.model).success) {
+        throw new Error("Select a model for this node before saving or running");
+      }
+      switch (data.type) {
+        case "start": {
+          const fields2 = z8.array(z8.object({
+            variable: z8.string().min(1),
+            type: z8.enum(["text-input", "paragraph", "select", "number", "checkbox", "array", "file", "file-list", "json_object"]),
+            required: z8.boolean().optional(),
+            document_parser: z8.never().optional(),
+            dsh: z8.object({ document_parser: z8.enum(["anydoc", "mineru", "none"]).optional() }).loose().optional()
+          }).loose()).parse(data.variables);
+          if (new Set(fields2.map((field) => field.variable)).size !== fields2.length) throw new Error("Duplicate input names");
+          for (const field of fields2) {
+            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(field.variable)) throw new Error("Invalid input name");
+            if (purpose === "save") continue;
+            const value = inputs[field.variable];
+            if ((value === void 0 || value === null) && !field.required) continue;
+            if (field.type === "file-list" || field.type === "file") {
+              const file = z8.object({ name: z8.string(), size: z8.number().int().min(0), path: z8.string().startsWith("attachments/") }).loose();
+              const files = field.type === "file" ? value === void 0 || value === null ? [] : [file.parse(value)] : z8.array(file).parse(value ?? []);
+              if (field.required && !files.length) throw new Error(`Files are required: ${field.variable}`);
+              checkWorkflowFiles(workflowFileSettings.parse(field), files.map((item2) => item2.name));
+            } else if (field.type === "json_object") z8.record(z8.string(), z8.json()).parse(value);
+            else if (field.type === "number") z8.number().parse(value);
+            else if (field.type === "checkbox") z8.boolean().parse(value);
+            else if (field.type === "array") z8.array(z8.json()).max(limits.iterationItems).parse(value);
+            else z8.string().parse(value);
+          }
+          continue;
+        }
+        case "iteration-start":
+          childStart(item, "iteration");
+          continue;
+        case "loop-start":
+          childStart(item, "loop");
+          continue;
+        case "iteration": {
+          const config = z8.object({
+            start_node_id: z8.string().min(1),
+            iterator_selector: z8.array(z8.string()).min(2),
+            output_selector: z8.array(z8.string()).min(2),
+            is_parallel: z8.boolean().optional(),
+            parallel_nums: z8.number().int().positive().optional(),
+            flatten_output: z8.boolean().optional(),
+            error_handle_mode: z8.enum(["terminated", "remove-abnormal-output"]).optional()
+          }).parse(data);
+          if (config.is_parallel && (config.parallel_nums === void 0 || config.parallel_nums > limits.parallelism)) {
+            throw new Error("Parallel iteration concurrency must be explicit and within the configured limit");
+          }
+          const [inputId = "", inputField = ""] = config.iterator_selector;
+          if (config.iterator_selector.length !== 2 || inputId === item.id || !guaranteed.get(item.id)?.has(inputId)) throw new Error("Iteration input must reference an upstream node");
+          const child = byId.get(config.start_node_id);
+          if (child?.data.type !== "iteration-start" || child.data.iteration_id !== item.id) throw new Error("Iteration start node is missing");
+          const output = byId.get(config.output_selector[0]);
+          if (output?.data.iteration_id !== item.id) throw new Error("Iteration output must reference a child node");
+          if (!outputFields(output.data).includes(config.output_selector[1])) throw new Error("Unknown iteration output");
+          const input = byId.get(inputId);
+          if (input?.data.error_strategy === "fail-branch" && !fieldRoutes.get(item.id)?.get(input.id)?.has("source")) {
+            throw new Error("Iteration input requires a guaranteed success route");
+          }
+          if (!(owners.get(item.id)?.has(inputId) ? containerFields(inputId) : outputFields(input?.data)).includes(inputField)) throw new Error("Unknown iteration input");
+          if (config.output_selector.length !== 2) throw new Error("Iteration output selector must name one field");
+          continue;
+        }
+        case "loop": {
+          const config = z8.object({
+            start_node_id: z8.string().min(1),
+            loop_count: z8.number().int().min(1).max(limits.iterationItems),
+            logical_operator: z8.enum(["and", "or"]).optional(),
+            break_conditions: conditionSchema.optional(),
+            error_handle_mode: z8.enum(["terminated", "continue-on-error"]).optional(),
+            loop_variables: z8.array(z8.object({
+              label: z8.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+              var_type: z8.enum(VALUE_TYPES),
+              value_type: z8.enum(["variable", "constant"]),
+              value: z8.unknown()
+            }).loose()).optional()
+          }).parse(data);
+          const child = byId.get(config.start_node_id);
+          if (child?.data.type !== "loop-start" || child.data.loop_id !== item.id) throw new Error("Loop start node is missing");
+          const labels = (config.loop_variables ?? []).map((variable) => variable.label);
+          if (new Set(labels).size !== labels.length) throw new Error("Duplicate loop variable names");
+          break;
+        }
+        case "loop-end":
+          if (![...owners.get(item.id) ?? []].some((owner2) => byId.get(owner2)?.data.type === "loop")) throw new Error("Loop end must be inside a loop");
+          break;
+        case "if-else":
+          z8.array(z8.object({ case_id: z8.string().min(1), logical_operator: z8.enum(["and", "or"]), conditions: conditionSchema })).min(1).parse(data.cases);
+          break;
+        case "variable-aggregator": {
+          const config = z8.object({
+            output_type: z8.string(),
+            variables: z8.array(z8.array(z8.string()).min(2)),
+            advanced_settings: z8.object({ group_enabled: z8.boolean(), groups: z8.array(z8.object({
+              group_name: z8.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+              output_type: z8.string(),
+              variables: z8.array(z8.array(z8.string()).min(2)).min(1)
+            }).loose()) }).loose().nullish()
+          }).loose().parse(data);
+          if (config.advanced_settings?.group_enabled) {
+            const names = config.advanced_settings.groups.map((group) => group.group_name);
+            if (!names.length || new Set(names).size !== names.length) throw new Error("Variable groups need distinct names");
+          } else if (!config.variables.length) throw new Error("Choose at least one variable to aggregate");
+          break;
+        }
+        case "assigner":
+          for (const assignment of z8.array(z8.object({
+            variable_selector: z8.array(z8.string()).min(2),
+            input_type: z8.enum(["variable", "constant"]),
+            operation: WRITE_MODES,
+            value: z8.unknown()
+          }).loose()).min(1).parse(data.items)) {
+            const [target = "", label = ""] = assignment.variable_selector;
+            if (chat && target === "conversation") continue;
+            if (!owners.get(item.id)?.has(target) || byId.get(target)?.data.type !== "loop" || !loopLabels(target).includes(label)) {
+              throw new Error(chat ? "Variable assigners write conversation variables or the variables of an enclosing loop" : "Variable assigners write the variables of an enclosing loop");
+            }
+          }
+          break;
+        case "end":
+          if (chat) throw new Error("End nodes belong to workflows; a chatflow replies through Answer nodes");
+          if (!namedMappings(data.outputs).length) throw new Error("Declare at least one output");
+          break;
+        case "answer":
+          if (!chat) throw new Error("Answer nodes belong to chatflows");
+          if (!z8.string().parse(data.answer).trim()) throw new Error("Write the answer");
+          break;
+        case "template-transform":
+          z8.string().min(1).parse(data.template);
+          namedMappings(data.variables);
+          break;
+        case "code": {
+          z8.enum(["python3", "javascript"]).parse(data.code_language);
+          const code = z8.string().min(1).parse(data.code);
+          if (data.code_language === "javascript") new Script(code);
+          namedMappings(data.variables);
+          if (workflowCodeEnvironment(data) === "local" && purpose === "run" && !allowLocal) throw new Error("Local code requires explicit confirmation");
+          if (!Object.keys(z8.record(z8.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z8.unknown()).parse(data.outputs)).length) throw new Error("Declare at least one code output");
+          z8.record(z8.string(), z8.object({ type: z8.enum(VALUE_TYPES) }).loose()).parse(data.outputs);
+          break;
+        }
+        case "llm":
+          z8.union([z8.array(z8.object({
+            role: z8.enum(["system", "user", "assistant"]),
+            text: z8.string(),
+            edition_type: z8.enum(["basic", "jinja2"]).optional()
+          }).loose()).min(1), z8.object({ text: z8.string() }).loose()]).parse(data.prompt_template);
+          if (data.memory && !chat) throw new Error("Conversation memory is available in chatflows");
+          z8.object({
+            window: z8.object({ enabled: z8.boolean(), size: z8.number().int().min(1).max(500).nullish() }).loose(),
+            query_prompt_template: z8.string().nullish()
+          }).loose().nullish().parse(data.memory);
+          {
+            const vision = workflowVision(data);
+            if (vision && vision.length < 2) throw new Error("Choose the file variable the model sees");
+          }
+          if (data.structured_output_enabled === true) {
+            z8.object({ schema: z8.object({ type: z8.literal("object"), properties: z8.record(z8.string(), z8.unknown()) }).loose() }).loose().parse(data.structured_output);
+          }
+          break;
+        case "http-request": {
+          z8.string().transform((method) => method.toLowerCase()).pipe(HTTP_METHODS).parse(data.method);
+          z8.string().min(1).parse(data.url);
+          const body = z8.object({
+            type: z8.enum(["none", "form-data", "x-www-form-urlencoded", "raw-text", "json", "binary"]),
+            data: z8.union([z8.string(), z8.array(z8.object({ type: z8.enum(["text", "file"]).optional() }).loose())]).optional()
+          }).loose().optional().parse(data.body);
+          if (body?.type === "binary" || Array.isArray(body?.data) && body.data.some((field) => field.type === "file")) {
+            throw new Error("Sending files arrives with workflow files");
+          }
+          const authorization = z8.object({ type: z8.enum(["no-auth", "api-key"]), config: z8.object({
+            type: z8.enum(["basic", "bearer", "custom"]),
+            api_key: z8.string(),
+            header: z8.string().nullish()
+          }).loose().nullish() }).loose().optional().parse(data.authorization);
+          if (authorization?.type === "api-key" && !authorization.config?.api_key) throw new Error("Enter the API key, preferably as a secret environment variable");
+          if (data.ssl_verify === false) throw new Error("Certificate verification cannot be disabled");
+          break;
+        }
+        case "document-extractor":
+          z8.array(z8.string()).min(2).parse(data.variable_selector);
+          break;
+        case "knowledge-retrieval":
+          if (purpose === "run") {
+            z8.array(z8.string()).min(2, "Knowledge retrieval needs a query variable").parse(data.query_variable_selector ?? []);
+            z8.array(z8.string().regex(/^\d{1,18}$/, "Choose platform knowledge bases for knowledge retrieval")).min(1, "Choose platform knowledge bases for knowledge retrieval").max(50).parse(data.dataset_ids ?? []);
+          }
+          break;
+        case "dsh-agent": {
+          namedMappings(data.variables);
+          if (purpose === "save") {
+            agentNodeSchema.shape.task.parse(data.task);
+            agentNodeSchema.shape.model.parse(data.model);
+            agentNodeSchema.shape.max_steps.parse(data.max_steps);
+            agentNodeSchema.shape.timeout_seconds.parse(data.timeout_seconds);
+            agentNodeSchema.shape.approval.parse(data.approval);
+          }
+          const agent = purpose === "run" ? agentNodeSchema.parse(data) : void 0;
+          if (agent && agent.execution.environment === "local" && agent.resources.skill.length > 0 && !allowLocal) throw new Error("Local Agent requires explicit confirmation");
+          if (agent && agent.execution.environment === "sandbox" && agent.resources.skill.some((key) => !agent.skill_assets?.[key])) throw new Error("Upload selected remote skills before running");
+          break;
+        }
+      }
+      if (data.type === "dsh-agent") bindAgentText(item);
+      for (const selector2 of definition2?.references(data) ?? []) reference2(item, selector2);
+    } catch (error) {
+      errors.push(`${item.data.title || item.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (errors.length) throw new PlatformError(422, errors.join("\n"), "WORKFLOW_INVALID");
+  return graph;
+}
+var NOT_SINGLE_STEP = /* @__PURE__ */ new Set(["start", "end", "answer", "iteration", "iteration-start", "loop", "loop-start", "loop-end"]);
+function workflowNodeGraph(content, nodeId, allowLocal) {
+  const document = parseDocument3(z8.string().max(2 * 1024 * 1024).parse(content), { uniqueKeys: true });
+  if (document.errors.length) throw new Error("Invalid workflow YAML");
+  const item = schema.parse(document.toJS({ maxAliasCount: 0 })).workflow.graph.nodes.find((candidate) => candidate.id === nodeId);
+  if (!item) throw new PlatformError(404, "The node is not in this workflow", "WORKFLOW_INVALID");
+  const definition2 = workflowNode(item.data.type);
+  if (!definition2 || NOT_SINGLE_STEP.has(item.data.type)) {
+    throw new PlatformError(422, `${item.data.type} nodes run only as part of the whole workflow`, "WORKFLOW_INVALID");
+  }
+  if (definition2.placement(item.data) === "local" && !allowLocal) throw new PlatformError(422, "Local execution requires explicit confirmation", "WORKFLOW_INVALID");
+  bindAgentText(item);
+  return { nodes: [item], edges: [] };
+}
+
+// src/runtime/debug.js
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { z as z16 } from "zod";
+
+// src/runtime/http.js
+import Ajv from "ajv";
+import { z as z9 } from "zod";
+var strings = z9.record(z9.string(), z9.string()).default({});
+var definition = z9.strictObject({
+  name: z9.string().min(1).max(120),
+  description: z9.string().max(4e3),
+  input_schema: z9.object({ type: z9.literal("object") }).loose(),
+  request: z9.strictObject({
+    url: z9.url(),
+    method: z9.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
+    headers: strings,
+    query: strings,
+    body: z9.json().optional()
+  })
+});
+var placeholder = /\{\{([a-zA-Z_]\w*)\}\}/g;
+function destination(value) {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || url.hash) throw new Error("\u9884\u89C8\u4EC5\u652F\u6301\u4E0D\u542B\u767B\u5F55\u4FE1\u606F\u7684 HTTPS \u5730\u5740");
+  return url;
+}
+async function request(url, method, headers, body, signal, timeoutMs, limit) {
+  for (const [key, value] of headers) {
+    if (/auth|cookie|token|secret|credential|api[-_]key|^(host|content-length|connection|transfer-encoding)$/i.test(key) || value.includes("${")) throw new Error("\u8BE5\u8BF7\u6C42\u5934\u4E0D\u80FD\u7528\u4E8E\u5DE5\u4F5C\u6D41\u9884\u89C8\uFF1A" + key);
+  }
+  const response = await fetch(url, {
+    method,
+    headers,
+    body,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+    redirect: "error",
+    credentials: "omit"
+  });
+  const chunks = [];
+  let size = 0;
+  if (response.body) for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > limit) throw new Error("HTTP \u54CD\u5E94\u8FC7\u957F");
+    chunks.push(chunk);
+  }
+  return {
+    status: response.status,
+    bytes: Buffer.concat(chunks),
+    headers: [...response.headers].filter(([name]) => name !== "set-cookie")
+  };
+}
+async function httpNode(payload, signal, approve, limit) {
+  const url = destination(payload.url);
+  const headers = new Headers(payload.headers);
+  if (!payload.ssl_verify) throw new Error("\u9884\u89C8\u9700\u8981\u542F\u7528\u8BC1\u4E66\u6821\u9A8C");
+  if (!await approve(payload.method + " " + url.origin, { path: url.pathname, query: [...url.searchParams.keys()] }, signal)) {
+    throw new Error("\u5DF2\u62D2\u7EDD HTTP \u8BF7\u6C42");
+  }
+  const timeout = payload.timeout?.length ? Math.min(9e4, Math.max(1, ...payload.timeout) * 1e3) : 3e4;
+  const body = payload.body ? Buffer.from(payload.body, "base64") : void 0;
+  const result = await request(url, payload.method, headers, body, signal, timeout, limit);
+  return { status: result.status, headers: result.headers, body: result.bytes.toString("base64") };
+}
+function bindHttp(record2, name, signal, limit) {
+  if (record2.kind !== "tool") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684 HTTP \u5DE5\u5177");
+  const spec = definition.parse(JSON.parse(record2.content));
+  const options = spec.request;
+  const base = destination(options.url);
+  if (base.search || base.origin.includes("{{")) throw new Error("HTTP \u6A21\u677F\u4E0D\u80FD\u4FEE\u6539\u670D\u52A1\u5730\u5740\uFF0C\u67E5\u8BE2\u53C2\u6570\u8BF7\u4F7F\u7528 query");
+  const validate = new Ajv({ strict: false, ownProperties: true }).compile(spec.input_schema);
+  return {
+    definition: { name, description: spec.name + ": " + spec.description, parameters: spec.input_schema },
+    label: spec.name + " \xB7 " + options.method + " " + base.origin,
+    async call(args) {
+      if (!validate(args)) throw new Error("HTTP \u5DE5\u5177\u53C2\u6570\u4E0D\u5339\u914D\uFF1A" + validate.errors[0].message);
+      function get(key) {
+        if (!Object.hasOwn(args, key)) throw new Error("\u7F3A\u5C11\u53C2\u6570\uFF1A" + key);
+        return args[key];
+      }
+      function render2(text, path = false) {
+        return text.replace(placeholder, (_, key) => {
+          const value = get(key);
+          if (value !== null && typeof value === "object") throw new Error("\u8BF7\u4F20\u5165\u6807\u91CF\u53C2\u6570\uFF1A" + key);
+          if (path && (value === "." || value === "..")) throw new Error("\u65E0\u6548\u8DEF\u5F84\u53C2\u6570");
+          return path ? encodeURIComponent(String(value)) : String(value);
+        });
+      }
+      function substitute2(value) {
+        if (typeof value === "string") {
+          const match = /^\{\{([a-zA-Z_]\w*)\}\}$/.exec(value);
+          return match ? get(match[1]) : render2(value);
+        }
+        if (Array.isArray(value)) return value.map(substitute2);
+        if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, substitute2(v)]));
+        return value;
+      }
+      const url = destination(render2(options.url, true));
+      if (url.origin !== base.origin) throw new Error("HTTP \u8BF7\u6C42\u5730\u5740\u53D1\u751F\u53D8\u5316");
+      for (const [k, v] of Object.entries(options.query)) url.searchParams.set(k, render2(v));
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(options.headers)) headers.set(k, render2(v));
+      const body = JSON.stringify(substitute2(options.body));
+      if (body && !headers.has("content-type")) headers.set("Content-Type", "application/json");
+      const result = await request(url, options.method, headers, body, signal, 3e4, limit);
+      return { structuredContent: { status: result.status, body: result.bytes.toString("utf8") } };
+    }
+  };
+}
+
+// src/runtime/workflow-native-engine.ts
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+
+// src/runtime/workflow-native-nodes.ts
+import { isDeepStrictEqual } from "node:util";
+import { z as z11 } from "zod";
+
+// src/runtime/workflow-native-nodes-host.ts
+import { createRequire } from "node:module";
+import { Worker } from "node:worker_threads";
+
+// src/runtime/workflow-native-nodes-values.ts
+import { z as z10 } from "zod";
+var recordSchema = z10.record(z10.string(), z10.json());
+function nodeRecord(value) {
+  return recordSchema.parse(value);
+}
+function nodeRecords(value) {
+  return recordSchema.array().parse(value ?? []);
+}
+function selection(value) {
+  return z10.array(z10.string()).parse(value);
+}
+function display(value) {
+  return value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
+}
+var reference = /\{\{#([\w-]+(?:\.[\w-]+)+)#\}\}/g;
+function substitute(value, read) {
+  return String(value ?? "").replace(reference, (_token, path) => {
+    const selected = read(path.split("."));
+    return path === "sys.files" && Array.isArray(selected) && !selected.length ? "" : display(selected);
+  });
+}
+function dynamic(value, read) {
+  if (Array.isArray(value)) return value.map((v) => dynamic(v, read));
+  if (typeof value !== "string") return value;
+  const m = /^\{\{#([\w-]+(?:\.[\w-]+)+)#\}\}$/.exec(value.trim());
+  return m ? read(m[1].split(".")) ?? null : substitute(value, read);
+}
+function mapped(value, read) {
+  return Object.fromEntries(nodeRecords(value).map((item) => [String(item.variable), read(selection(item.value_selector)) ?? null]));
+}
+
+// src/runtime/workflow-native-nodes-host.ts
+var templateModule = createRequire(import.meta.url).resolve("@huggingface/jinja");
+var render = `
+const {parentPort, workerData} = require('node:worker_threads')
+try {
+  const {Template, Interpreter} = require(workerData.module)
+  const evaluate = Interpreter.prototype.evaluate
+  Interpreter.prototype.evaluate = function(node, env) {
+    if (node?.type === 'BinaryExpression' && node.operator.value === '*') {
+      const left = this.evaluate(node.left, env), right = this.evaluate(node.right, env)
+      const string = typeof left.value === 'string' ? left.value : right.value
+      const count = typeof left.value === 'string' ? right.value : left.value
+      if (typeof string === 'string' && Number.isSafeInteger(count)) {
+        if (Buffer.byteLength(string) * Math.max(count, 0) > workerData.limit) {
+          const error = Error('Template output exceeds limit'); error.overLimit = true; throw error
+        }
+        return evaluate.call(this, {type:'StringLiteral', value:string.repeat(Math.max(count, 0))}, env)
+      }
+      if (typeof left.value === 'number' && typeof right.value === 'number') {
+        const product = left.value * right.value
+        if (!Number.isFinite(product)) throw Error('Non-finite template arithmetic')
+        return evaluate.call(this, {type: Number.isInteger(product) ? 'IntegerLiteral' : 'FloatLiteral', value: product}, env)
+      }
+    }
+    const result = evaluate.call(this, node, env)
+    if (typeof result?.value === 'number' && !Number.isFinite(result.value)) throw Error('Non-finite template arithmetic')
+    return result
+  }
+  const output = new Template(workerData.template).render(workerData.inputs)
+  if (Buffer.byteLength(output) > workerData.limit) parentPort.postMessage({overLimit:true})
+  else parentPort.postMessage({output})
+} catch (error) { parentPort.postMessage({error: error.message, overLimit: error.overLimit === true}) }`;
+async function renderTemplate(template, inputs, ctx) {
+  ctx.signal.throwIfAborted();
+  const plain = /\{\{\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\}\}/g;
+  if (!/\{[%#{]/.test(template.replace(plain, ""))) {
+    let bytes = Buffer.byteLength(template.replace(plain, ""));
+    const output = template.replace(plain, (_marker, path) => {
+      let value = inputs;
+      for (const part of path.split(".")) {
+        if (!value || typeof value !== "object" || Array.isArray(value) || !Object.hasOwn(value, part)) throw new Error(`Undefined template variable: ${path}`);
+        value = value[part];
+      }
+      const rendered = display(value);
+      bytes += Buffer.byteLength(rendered);
+      if (bytes > ctx.outputBytes) throw new WorkflowOutputLimitError("Template output exceeds limit");
+      return rendered;
+    });
+    if (Buffer.byteLength(output) > ctx.outputBytes) throw new WorkflowOutputLimitError("Template output exceeds limit");
+    return output;
+  }
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(render, {
+      eval: true,
+      env: {},
+      execArgv: [],
+      resourceLimits: { maxOldGenerationSizeMb: 64 },
+      workerData: { module: templateModule, template, inputs, limit: ctx.outputBytes }
+    });
+    const abort = () => {
+      void worker.terminate();
+      reject(ctx.signal.reason);
+    };
+    worker.once("message", (message) => {
+      if (message.output !== void 0) resolve(message.output);
+      else if (message.overLimit) reject(new WorkflowOutputLimitError("Template output exceeds limit"));
+      else reject(new Error(message.error));
+    });
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      ctx.signal.removeEventListener("abort", abort);
+      if (code) reject(new Error(`Template worker exited with code ${code}`));
+    });
+    ctx.signal.addEventListener("abort", abort, { once: true });
+    if (ctx.signal.aborted) abort();
+  });
+}
+async function modelNode(nodeId, d, ctx) {
+  const model2 = nodeRecord(d.model), parameters = nodeRecord(model2.completion_params ?? {});
+  const promptConfig = nodeRecord(d.prompt_config ?? {}), context = nodeRecord(d.context ?? {});
+  const source = context.enabled ? ctx.read(selection(context.variable_selector)) : null;
+  const entries = Array.isArray(source) ? source : [];
+  const knowledge = entries.length ? entries.map((item) => typeof item === "object" && item && !Array.isArray(item) ? display(item.content) : display(item)).join("\n") : display(source);
+  if (entries.length) {
+    const resources = entries.flatMap((item) => item && typeof item === "object" && !Array.isArray(item) ? [{ ...nodeRecord(item.metadata ?? {}), content: item.content ?? "", title: item.title ?? "" }] : []);
+    if (resources.length) await ctx.event("RetrieverResources", { node_id: nodeId, resources });
+  }
+  const prompts = nodeRecords(Array.isArray(d.prompt_template) ? d.prompt_template : [d.prompt_template]);
+  const messages = [];
+  for (const prompt of prompts) {
+    const text = prompt.edition_type === "jinja2" ? await renderTemplate(String(prompt.jinja2_text || prompt.text || ""), mapped(promptConfig.jinja2_variables, ctx.read), ctx) : substitute(prompt.text, ctx.read).replaceAll("{{#context#}}", () => knowledge);
+    messages.push({ role: prompt.role ?? "user", content: text });
+  }
+  if (ctx.conversation && d.memory) {
+    const memory = nodeRecord(d.memory), window = nodeRecord(memory.window ?? {});
+    const turns = ctx.conversation.history.slice(-Number(window.size ?? 10));
+    const history = turns.flatMap((turn) => [{ role: "user", content: turn.query }, { role: "assistant", content: turn.answer }]);
+    if (ctx.conversation.summary) history.unshift({ role: "user", content: "Summary of the earlier conversation:\n" + ctx.conversation.summary }, { role: "assistant", content: "Understood." });
+    const first = messages.findIndex((m) => m.role !== "system");
+    messages.splice(first < 0 ? messages.length : first, 0, ...history);
+    const query = memory.query_prompt_template ? substitute(memory.query_prompt_template, ctx.read) : display(ctx.read(["sys", "query"]));
+    if (query) messages.push({ role: "user", content: query });
+  }
+  const vision = workflowVision(d);
+  if (vision) {
+    const referenced = ctx.read(vision), files = Array.isArray(referenced) ? referenced : referenced ? [referenced] : [];
+    let user = messages.findLast((message) => message.role === "user");
+    if (!user) {
+      user = { role: "user", content: "" };
+      messages.push(user);
+    }
+    user.content = [{ type: "text", data: display(user.content) }, ...files.map((file) => {
+      const upload = nodeRecord(file);
+      return { type: "image", url: "dsh-file:" + String(upload.path) };
+    })];
+  }
+  const stop = Array.isArray(parameters.stop) ? parameters.stop : [];
+  let response = "", tail = "", thinking = false;
+  const separated = d.reasoning_format === "separated";
+  const fields2 = { text: { value: "", trailing: "" }, reasoning_content: { value: "", trailing: "" } };
+  function accept(part) {
+    const field = thinking ? "reasoning_content" : "text";
+    const selected = fields2[field];
+    const value = (selected.value ? selected.trailing + part : part.trimStart()).trimEnd();
+    selected.trailing = (selected.trailing + part).match(/\s*$/)?.[0] ?? "";
+    if (value) {
+      selected.value += value;
+      ctx.publicText(value, field);
+    }
+  }
+  function consume(part, final = false) {
+    tail += part;
+    while (tail) {
+      const tag = thinking ? "</think>" : "<think>", boundary = tail.toLowerCase().indexOf(tag);
+      if (boundary >= 0) {
+        accept(tail.slice(0, boundary));
+        tail = tail.slice(boundary + tag.length);
+        thinking = !thinking;
+      } else {
+        let keep = 0;
+        if (!final) {
+          for (let n = 1; n < tag.length; n++) if (tail.toLowerCase().endsWith(tag.slice(0, n))) keep = n;
+        }
+        accept(keep ? tail.slice(0, -keep) : tail);
+        tail = keep ? tail.slice(-keep) : "";
+        break;
+      }
+    }
+  }
+  const result = nodeRecord(await ctx.call("llm", {
+    model: { provider: String(model2.provider), name: String(model2.name) },
+    messages,
+    parameters,
+    stop,
+    json_schema: d.structured_output_enabled ? nodeRecord(d.structured_output).schema ?? null : null
+  }, (text) => {
+    if (separated) consume(text);
+    else {
+      response += text;
+      ctx.publicText(text);
+    }
+  }));
+  if (separated) consume("", true);
+  return {
+    inputs: { model_provider: model2.provider ?? "", model_name: model2.name ?? "" },
+    outputs: {
+      text: separated ? fields2.text.value : response,
+      reasoning_content: fields2.reasoning_content.value,
+      usage: result.usage ?? {},
+      ...result.structured_output ? { structured_output: result.structured_output } : {}
+    },
+    processData: {
+      model_provider: model2.provider ?? "",
+      model_name: model2.name ?? "",
+      model_mode: model2.mode ?? "chat",
+      prompts: messages
+    }
+  };
+}
+function pairs(value, ctx) {
+  return String(value ?? "").split(/\r?\n/).filter((line) => line.trim()).map((line) => {
+    const sep = line.indexOf(":");
+    if (sep < 1) throw new Error("HTTP header or parameter requires a name and value");
+    return [line.slice(0, sep).trim(), substitute(line.slice(sep + 1).trim(), ctx.read)];
+  });
+}
+async function httpNode2(d, ctx) {
+  const url = new URL(substitute(d.url, ctx.read)), headers = new Headers(pairs(d.headers, ctx));
+  for (const [key, value] of pairs(d.params, ctx)) url.searchParams.append(key, value);
+  const auth = nodeRecord(d.authorization ?? {});
+  if (auth.type === "api-key") {
+    const config = nodeRecord(auth.config), token = substitute(config.api_key, ctx.read);
+    headers.set(String(config.header || "Authorization"), config.type === "bearer" ? "Bearer " + token : config.type === "basic" ? "Basic " + token : token);
+  }
+  const method = String(d.method).toUpperCase(), bodyConfig = nodeRecord(d.body ?? {});
+  let body = Buffer.alloc(0);
+  if (bodyConfig.type && bodyConfig.type !== "none") {
+    const fields2 = typeof bodyConfig.data === "string" ? [{ value: bodyConfig.data }] : nodeRecords(bodyConfig.data);
+    if (bodyConfig.type === "form-data") {
+      const form = new FormData();
+      for (const f of fields2) form.append(String(f.key ?? ""), substitute(f.value, ctx.read));
+      const encoded = new Response(form);
+      body = Buffer.from(await encoded.arrayBuffer());
+      headers.set("Content-Type", encoded.headers.get("Content-Type"));
+    } else if (bodyConfig.type === "x-www-form-urlencoded") {
+      body = Buffer.from(new URLSearchParams(fields2.map((f) => [String(f.key ?? ""), substitute(f.value, ctx.read)])).toString());
+      headers.set("Content-Type", "application/x-www-form-urlencoded");
+    } else {
+      const source = substitute(fields2[0]?.value, ctx.read);
+      body = Buffer.from(bodyConfig.type === "json" ? JSON.stringify(JSON.parse(source)) : source);
+      if (bodyConfig.type === "json") headers.set("Content-Type", "application/json");
+    }
+  }
+  const timeouts = Object.values(nodeRecord(d.timeout ?? {})).filter((v) => typeof v === "number");
+  const result = nodeRecord(await ctx.call("http", {
+    url: url.href,
+    method,
+    headers: [...headers],
+    body: body.toString("base64"),
+    timeout: timeouts.length ? timeouts : null,
+    ssl_verify: d.ssl_verify !== false
+  }));
+  const status = Number(result.status);
+  if (status >= 400) throw new WorkflowNodeFailure(`HTTP request failed with status code ${status}`, status !== 401 && status !== 403 && ["GET", "HEAD"].includes(method));
+  const safe = [...headers.keys()].map((k) => `${k.replace(/(^|-)[a-z]/g, (c) => c.toUpperCase())}: ******`).join("\r\n");
+  const privateQuery = [...url.searchParams.keys()].some((key) => /authorization|api[-_]?key|token|secret|password/i.test(key));
+  const target = String(d.url).includes("{{#env.") || String(d.params ?? "").includes("{{#env.") || privateQuery ? "[redacted]" : url.pathname + url.search;
+  return {
+    outputs: {
+      status_code: status,
+      body: Buffer.from(String(result.body), "base64").toString("utf8"),
+      headers: Object.fromEntries(result.headers),
+      files: []
+    },
+    processData: { request: `${method} ${target} HTTP/1.1\r
+${safe}\r
+` }
+  };
+}
+
+// src/runtime/workflow-native-nodes.ts
+function contains(haystack, needle) {
+  return typeof haystack === "string" ? haystack.includes(display(needle)) : Array.isArray(haystack) ? haystack.some((item) => isDeepStrictEqual(item, needle)) : haystack !== null && typeof haystack === "object" && Object.hasOwn(haystack, String(needle));
+}
+function matches(item, read) {
+  const actual = read(selection(item.variable_selector));
+  let expected = dynamic(item.value ?? null, read);
+  if (typeof actual === "boolean" && typeof expected === "string") {
+    const parsed = JSON.parse(expected);
+    if (typeof parsed !== "boolean" && typeof parsed !== "number") throw new Error("Invalid boolean condition value");
+    expected = Boolean(parsed);
+  }
+  const empty = !actual || typeof actual === "object" && Object.keys(actual).length === 0;
+  switch (item.comparison_operator) {
+    case "empty":
+      return empty;
+    case "not empty":
+      return !empty;
+    case "null":
+      return actual == null;
+    case "not null":
+      return actual != null;
+    case "exists":
+      return actual != null;
+    case "not exists":
+      return actual == null;
+    case "contains":
+      return contains(actual, expected);
+    case "not contains":
+      return !contains(actual, expected);
+    case "in":
+      return contains(expected, actual);
+    case "not in":
+      return !contains(expected, actual);
+    case "all of":
+      return Array.isArray(expected) && expected.every((value) => contains(actual, value));
+    case "start with":
+      return typeof actual === "string" && actual.startsWith(display(expected));
+    case "end with":
+      return typeof actual === "string" && actual.endsWith(display(expected));
+    case "is":
+      return isDeepStrictEqual(actual, expected);
+    case "is not":
+      return actual != null && !isDeepStrictEqual(actual, expected);
+    case "=":
+      return Number(actual) === Number(expected);
+    case "\u2260":
+      return Number(actual) !== Number(expected);
+    case ">":
+      return Number(actual) > Number(expected);
+    case "\u2265":
+      return Number(actual) >= Number(expected);
+    case "<":
+      return Number(actual) < Number(expected);
+    case "\u2264":
+      return Number(actual) <= Number(expected);
+    default:
+      throw new Error("Unsupported workflow comparison");
+  }
+}
+function nativeConditions(conditions2, logic, read) {
+  const group = nodeRecords(conditions2);
+  return logic === "or" ? group.some((item) => matches(item, read)) : group.every((item) => matches(item, read));
+}
+function assign(item, ctx) {
+  const selector2 = selection(item.variable_selector), old = ctx.read(selector2);
+  const value = item.input_type === "variable" ? ctx.read(selection(item.value)) : item.value;
+  const array = () => {
+    if (!Array.isArray(old)) throw new Error("Expected an array assignment target");
+    return old;
+  };
+  let next;
+  switch (item.operation) {
+    case "clear":
+      next = Array.isArray(old) ? [] : typeof old === "number" ? 0 : typeof old === "boolean" ? false : typeof old === "string" ? "" : {};
+      break;
+    case "append":
+      next = [...array(), value ?? null];
+      break;
+    case "extend":
+      if (!Array.isArray(value)) throw new Error("Expected an array to extend");
+      next = [...array(), ...value];
+      break;
+    case "remove-first":
+      next = array().slice(1);
+      break;
+    case "remove-last":
+      next = array().slice(0, -1);
+      break;
+    case "set":
+    case "over-write":
+      next = typeof old === "number" ? Number(value) : typeof old === "boolean" && typeof value === "string" ? value === "true" : (Array.isArray(old) || old !== null && typeof old === "object") && typeof value === "string" ? z11.json().parse(JSON.parse(value)) : value ?? null;
+      break;
+    case "+=":
+      next = Number(old) + Number(value);
+      break;
+    case "-=":
+      next = Number(old) - Number(value);
+      break;
+    case "*=":
+      next = Number(old) * Number(value);
+      break;
+    case "/=":
+      next = Number(old) / Number(value);
+      break;
+    default:
+      throw new Error("Unsupported variable assignment");
+  }
+  if (typeof next === "number" && !Number.isFinite(next)) throw new Error("Invalid numeric assignment");
+  ctx.write(selector2, next);
+}
+async function executeNativeNode(node2, ctx) {
+  ctx.signal.throwIfAborted();
+  const d = node2.data, read = ctx.read;
+  switch (d.type) {
+    case "start": {
+      const defaults = nodeRecords(d.variables).map((f) => [String(f.variable), f.type === "array" || f.type === "file-list" ? [] : f.type === "number" || f.type === "file" ? null : ""]);
+      return { outputs: { ...Object.fromEntries(defaults), ...ctx.inputs } };
+    }
+    case "loop-start":
+    case "iteration-start":
+    case "loop-end":
+      return { outputs: {} };
+    case "end":
+      return { outputs: mapped(d.outputs, read) };
+    case "answer": {
+      const files = [];
+      const answer = String(d.answer).replace(reference, (_token, path) => {
+        const value = read(path.split(".")), candidates = Array.isArray(value) ? value : [value];
+        const uploads = candidates.filter((file) => !!file && typeof file === "object" && !Array.isArray(file) && typeof file.name === "string" && typeof file.path === "string" && typeof file.size === "number" && file.path.startsWith("attachments/"));
+        if (uploads.length || path === "sys.files") {
+          files.push(...uploads);
+          return uploads.map((file) => `${String(file.mime_type ?? "").startsWith("image/") ? "!" : ""}[${String(file.name)}](dsh-file:${String(file.path)})`).join("\n");
+        }
+        if (Array.isArray(value)) return value.map((item) => "- " + display(item)).join("\n");
+        return display(value);
+      });
+      return { outputs: { answer, files } };
+    }
+    case "template-transform": {
+      const inputs = mapped(d.variables, read);
+      return { inputs, outputs: { output: await renderTemplate(String(d.template), inputs, ctx) } };
+    }
+    case "if-else": {
+      const found = nodeRecords(d.cases).find((c) => nativeConditions(c.conditions, c.logical_operator, read));
+      const route = found ? String(found.case_id) : "false";
+      return { outputs: { result: !!found, selected_case_id: found?.case_id ?? null }, route };
+    }
+    case "assigner":
+      for (const i of nodeRecords(d.items)) assign(i, ctx);
+      return { outputs: {} };
+    case "variable-aggregator": {
+      const first = (selectors) => z11.array(z11.array(z11.string())).parse(selectors).map((s) => read(s)).find((v) => v != null);
+      const advanced = nodeRecord(d.advanced_settings ?? {});
+      if (advanced.group_enabled) return { outputs: Object.fromEntries(nodeRecords(advanced.groups).map((g) => [String(g.group_name), { output: first(g.variables) ?? null }])) };
+      return { outputs: { output: first(d.variables) ?? null } };
+    }
+    case "llm":
+      return modelNode(node2.id, d, ctx);
+    case "http-request":
+      return httpNode2(d, ctx);
+    case "code": {
+      const inputs = mapped(d.variables, read);
+      const outputs = nodeRecord(await ctx.call("code", { language: String(d.code_language), code: String(d.code), inputs }));
+      for (const [key, rule] of Object.entries(nodeRecord(d.outputs))) {
+        const type = String(nodeRecord(rule).type), value = outputs[key];
+        const valid = (v, t) => t === "object" ? v !== null && typeof v === "object" && !Array.isArray(v) : typeof v === t;
+        const array = /^array\[(\w+)\]$/.exec(type);
+        if (!(array ? Array.isArray(value) && value.every((v) => valid(v, array[1])) : valid(value, type))) {
+          throw new WorkflowNodeFailure(`Invalid code output: ${key}`, true);
+        }
+      }
+      return { inputs, outputs };
+    }
+    case "dsh-agent": {
+      const inputs = mapped(d.variables, read);
+      return { inputs, outputs: nodeRecord(await ctx.call("agent", { inputs }, (text) => ctx.publicText(text))) };
+    }
+    case "document-extractor": {
+      const raw = read(selection(d.variable_selector)), files = Array.isArray(raw) ? raw : [raw];
+      const result = nodeRecord(await ctx.call("document", { files: files.map((v) => nodeRecord(v)), parser: String(d.parser ?? "anydoc") }));
+      const texts = z11.array(z11.string()).parse(result.texts);
+      return { inputs: { variable_selector: raw ?? null }, outputs: { text: Array.isArray(raw) ? texts : texts[0] ?? "" } };
+    }
+    case "knowledge-retrieval": {
+      const query = display(read(selection(d.query_variable_selector)));
+      if (!query.trim()) throw new Error("The query is empty");
+      const filter = nodeRecord(d.metadata_filtering_conditions ?? {});
+      const result = nodeRecord(await ctx.call("knowledge", {
+        query,
+        dataset_ids: z11.array(z11.string()).parse(d.dataset_ids ?? []),
+        config: nodeRecord(d.multiple_retrieval_config ?? {}),
+        metadata_filtering_mode: String(d.metadata_filtering_mode ?? "disabled"),
+        metadata_filtering_conditions: { logical_operator: filter.logical_operator ?? "and", conditions: nodeRecords(filter.conditions).map((i) => ({ ...i, value: dynamic(i.value ?? null, read) })) },
+        metadata_model: nodeRecord(d.metadata_model_config ?? {}).name ?? null
+      }));
+      return { inputs: { query }, outputs: { result: result.result ?? [] } };
+    }
+    default:
+      throw new Error(`Unsupported workflow node: ${d.type}`);
+  }
+}
+
+// src/runtime/workflow-native-engine.ts
+var owner = (node2) => node2.data.iteration_id ?? node2.data.loop_id;
+var dict = () => /* @__PURE__ */ Object.create(null);
+var Variables = class {
+  constructor(parent) {
+    this.parent = parent;
+  }
+  parent;
+  values = /* @__PURE__ */ new Map();
+  set(id2, fields2) {
+    this.values.set(id2, fields2);
+  }
+  get(id2) {
+    return this.values.get(id2) ?? this.parent?.get(id2);
+  }
+  read([id2, ...path]) {
+    if (id2 === void 0) return;
+    let value = this.get(id2);
+    for (const key of path) {
+      if (value === null || typeof value !== "object" || !Object.hasOwn(value, key)) return;
+      value = value[key];
+    }
+    return value;
+  }
+  write([id2, key], value) {
+    if (!id2 || !key) throw new Error("A variable selector requires a node and field");
+    const fields2 = this.get(id2) ?? dict();
+    Object.defineProperty(fields2, key, { value, configurable: true, enumerable: true, writable: true });
+    if (!this.get(id2)) this.set(id2, fields2);
+  }
+};
+var Slots = class {
+  constructor(free) {
+    this.free = free;
+  }
+  free;
+  waiting = [];
+  async enter() {
+    if (this.free > 0) {
+      this.free--;
+      return;
+    }
+    await new Promise((resolve) => this.waiting.push(resolve));
+  }
+  leave() {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.free++;
+  }
+};
+async function runNativeGraph(graph, options) {
+  options.signal.throwIfAborted();
+  const root = new Variables();
+  root.set("env", Object.fromEntries((options.environment ?? []).map((v) => [v.name, v.value])));
+  root.set("sys", { files: options.files ?? [], ...options.system });
+  root.set("conversation", Object.fromEntries((options.conversation?.variables ?? []).map((v) => [v.name, v.value])));
+  for (const { selector: selector2, value } of options.pool ?? []) root.write(selector2, value);
+  const slots = new Slots(options.parallelism);
+  const byId = new Map(graph.nodes.map((node2) => [node2.id, node2]));
+  const groups = /* @__PURE__ */ new Map();
+  const incoming = /* @__PURE__ */ new Map();
+  const outgoing = /* @__PURE__ */ new Map();
+  for (const node2 of graph.nodes) {
+    const parent = options.node ? void 0 : owner(node2);
+    if (!groups.has(parent)) groups.set(parent, []);
+    groups.get(parent).push(node2);
+  }
+  for (const edge of graph.edges) {
+    if (!byId.has(edge.source) || !byId.has(edge.target)) throw new Error("Connection references a missing node");
+    if (!incoming.has(edge.target)) incoming.set(edge.target, []);
+    if (!outgoing.has(edge.source)) outgoing.set(edge.source, []);
+    incoming.get(edge.target).push(edge);
+    outgoing.get(edge.source).push(edge);
+  }
+  let outputs = {};
+  let totalTextBytes = 0;
+  const streamed = /* @__PURE__ */ new Map();
+  const responses = (groups.get(void 0) ?? []).filter((n) => ["answer", "end"].includes(n.data.type));
+  const render2 = (node2, text) => {
+    if (!text) return;
+    totalTextBytes += Buffer.byteLength(text);
+    if (totalTextBytes > options.outputBytes) throw new WorkflowOutputLimitError("Workflow run exceeds the configured output budget");
+    options.publicText?.(text);
+    if (node2.data.type === "answer") return event("AnswerChunk", { text });
+  };
+  const streamTarget = (node2, field) => {
+    const edges = outgoing.get(node2.id);
+    if (owner(node2) || !edges || edges.length !== 1 || node2.data.error_strategy && node2.data.error_strategy !== "none") return;
+    const response = byId.get(edges[0].target);
+    if (!response || owner(response) || incoming.get(response.id)?.length !== 1) return;
+    if (response.data.type === "answer") {
+      const marker = "{{#" + node2.id + "." + field + "#}}";
+      const template = String(response.data.answer);
+      const index = template.indexOf(marker);
+      if (index >= 0) {
+        const prefix = template.slice(0, index);
+        if (!prefix.includes("{{#")) return { response, prefix };
+      }
+    } else if (response.data.type === "end" && responses.length === 1) {
+      const selected = response.data.outputs;
+      if (selected.length === 1 && selected[0]?.value_selector.join(".") === node2.id + "." + field) return { response, prefix: "" };
+    }
+  };
+  const rootAbort = new AbortController();
+  const signal = AbortSignal.any([options.signal, rootAbort.signal]);
+  let eventTail = Promise.resolve();
+  const event = (name, data) => {
+    eventTail = eventTail.then(() => options.event(name, data));
+    return eventTail;
+  };
+  const execution = async (node2, vars, path, nodeSignal) => {
+    if (node2.data.type === "iteration-start" || node2.data.type === "loop-start") return "source";
+    const executionId = randomUUID();
+    const last = path.at(-1);
+    const identity = {
+      id: executionId,
+      node_id: node2.id,
+      node_title: node2.data.title ?? node2.id,
+      ...last ? { iteration: { ...last, path } } : {}
+    };
+    const isContainer = node2.data.type === "iteration" || node2.data.type === "loop";
+    if (!isContainer) await slots.enter();
+    try {
+      nodeSignal.throwIfAborted();
+      await event("NodeRunStartedEvent", identity);
+      const retry = node2.data.retry_config ? workflowRetrySchema.parse(node2.data.retry_config) : void 0;
+      for (let attempt = 0; ; attempt++) {
+        let exposed = false;
+        const ctx = {
+          inputs: options.inputs,
+          executionId,
+          attempt,
+          signal: nodeSignal,
+          outputBytes: options.outputBytes,
+          ...options.workspace !== void 0 ? { workspace: options.workspace } : {},
+          ...options.files ? { files: options.files } : {},
+          ...options.conversation ? { conversation: options.conversation } : {},
+          read: (selector2) => vars.read(selector2),
+          write: (selector2, value) => {
+            vars.write(selector2, value);
+            if (selector2[0] === "conversation" && selector2[1]) {
+              options.conversation?.update?.(selector2[1], value);
+              void event("ConversationVariableUpdated", { name: selector2[1], value });
+            }
+          },
+          call: async (service, payload, onChunk) => {
+            try {
+              return await options.call(node2.id, executionId, service, payload, onChunk, nodeSignal);
+            } catch (error) {
+              if (!(error instanceof WorkflowNodeFailure)) rootAbort.abort(error);
+              throw error;
+            }
+          },
+          publicText: (text, field = "text") => {
+            const target = streamTarget(node2, field);
+            if (!target || !text) return;
+            exposed = true;
+            const previous = streamed.get(target.response.id);
+            const fragment = previous === void 0 ? target.prefix + text : text;
+            streamed.set(target.response.id, (previous ?? "") + fragment);
+            void render2(target.response, fragment)?.catch(() => {
+            });
+          },
+          event
+        };
+        let result;
+        try {
+          result = isContainer ? await container(node2, vars, path, nodeSignal) : await executeNativeNode(node2, ctx);
+        } catch (error) {
+          if (error instanceof WorkflowOutputLimitError) rootAbort.abort(error);
+          nodeSignal.throwIfAborted();
+          const message = error instanceof Error ? error.message : String(error);
+          const failure = { ...identity, error: message, node_run_result: { outputs: {} } };
+          if (error instanceof WorkflowNodeFailure && error.retryable && !exposed && retry?.retry_enabled && attempt < retry.max_retries) {
+            await event("NodeRunRetryEvent", { ...failure, retry_index: attempt + 1 });
+            await delay(retry.retry_interval, void 0, { signal: nodeSignal });
+            continue;
+          }
+          if (error instanceof WorkflowNodeFailure && ["fail-branch", "default-value"].includes(String(node2.data.error_strategy))) {
+            const fallback = node2.data.error_strategy === "fail-branch" ? { error_message: message, error_type: error.name } : Object.fromEntries(node2.data.default_value.map((v) => [v.key, v.value]));
+            vars.set(node2.id, fallback);
+            await event("NodeRunExceptionEvent", { ...failure, node_run_result: { outputs: fallback } });
+            return node2.data.error_strategy === "fail-branch" ? "fail-branch" : "source";
+          }
+          await event("NodeRunFailedEvent", failure);
+          throw error;
+        }
+        nodeSignal.throwIfAborted();
+        vars.set(node2.id, result.outputs);
+        if (options.node) outputs = result.outputs;
+        if (node2.data.type === "end" || node2.data.type === "answer") {
+          if (node2.data.type === "end") outputs = result.outputs;
+          const response = node2.data.type === "answer" ? result.outputs.answer : Object.values(result.outputs).map((v) => typeof v === "string" ? v : JSON.stringify(v)).join("\n");
+          if (typeof response === "string") {
+            const seen = streamed.get(node2.id) ?? "";
+            if (response.startsWith(seen)) await render2(node2, response.slice(seen.length));
+            else if (seen.includes("<think>")) {
+              const visibleText = seen.replace(/<think>[\s\S]*?<\/think>\n?/g, "");
+              if (response.startsWith(visibleText)) await render2(node2, response.slice(visibleText.length));
+            }
+            if (node2.data.type === "answer") outputs = { answer: String(outputs.answer ?? "") + response };
+          }
+        }
+        await event("NodeRunSucceededEvent", { ...identity, node_run_result: {
+          outputs: result.outputs,
+          ...result.inputs ? { inputs: result.inputs } : {},
+          ...result.processData ? { process_data: result.processData } : {}
+        } });
+        return result.route ?? "source";
+      }
+    } finally {
+      if (!isContainer) slots.leave();
+    }
+  };
+  async function scope(parent, vars, path, runSignal) {
+    const nodes = groups.get(parent) ?? [];
+    const member = new Set(nodes.map((n) => n.id));
+    const abort = new AbortController();
+    const localSignal = AbortSignal.any([runSignal, abort.signal]);
+    const decisions = /* @__PURE__ */ new Map();
+    const visiting = /* @__PURE__ */ new Set();
+    const reached = /* @__PURE__ */ new Set();
+    const schedule = (node2) => {
+      const previous = decisions.get(node2.id);
+      if (previous) return previous;
+      if (visiting.has(node2.id)) throw new Error("Workflow contains a cycle");
+      visiting.add(node2.id);
+      const edges = (incoming.get(node2.id) ?? []).filter((e) => member.has(e.source));
+      const upstream = edges.map((edge) => schedule(byId.get(edge.source)));
+      visiting.delete(node2.id);
+      const running = Promise.all(upstream).then(async (routes) => {
+        if (edges.length && !edges.some((edge, i) => routes[i] === (edge.sourceHandle ?? "source"))) return null;
+        localSignal.throwIfAborted();
+        reached.add(node2.id);
+        return execution(node2, vars, path, localSignal);
+      }).catch((error) => {
+        abort.abort(error);
+        throw error;
+      });
+      decisions.set(node2.id, running);
+      return running;
+    };
+    await Promise.allSettled(nodes.map(schedule));
+    localSignal.throwIfAborted();
+    return reached;
+  }
+  async function container(node2, parent, path, runSignal) {
+    const data = node2.data;
+    if (data.type === "iteration") {
+      const items = parent.read(data.iterator_selector);
+      if (!Array.isArray(items) || items.length > options.iterationItems) throw new Error("Iteration input exceeds the item limit or is not an array");
+      const result = /* @__PURE__ */ new Map();
+      const abort = new AbortController();
+      const itemSignal = AbortSignal.any([runSignal, abort.signal]);
+      let next = 0;
+      const work = async () => {
+        while (next < items.length) {
+          itemSignal.throwIfAborted();
+          const index = next++;
+          const vars = new Variables(parent);
+          vars.set(node2.id, { index, item: items[index], total: items.length, length: items.length });
+          try {
+            await scope(node2.id, vars, [...path, { nodeId: node2.id, index }], itemSignal);
+            result.set(index, vars.read(data.output_selector) ?? null);
+          } catch (error) {
+            itemSignal.throwIfAborted();
+            if (data.error_handle_mode !== "remove-abnormal-output") {
+              abort.abort(error);
+              throw error;
+            }
+          }
+        }
+      };
+      const count = Math.min(items.length, data.is_parallel ? Number(data.parallel_nums) : 1);
+      await Promise.allSettled(Array.from({ length: count }, work));
+      itemSignal.throwIfAborted();
+      const values = Array.from({ length: items.length }, (_, i) => i).filter((i) => result.has(i)).map((i) => result.get(i));
+      return { outputs: { output: data.flatten_output !== false && values.every(Array.isArray) ? values.flat(1) : values } };
+    }
+    const variables = new Variables(parent);
+    const fields2 = dict();
+    for (const v of data.loop_variables ?? []) {
+      fields2[v.label] = v.value_type === "constant" ? v.value : parent.read(v.value) ?? null;
+    }
+    variables.set(node2.id, fields2);
+    const conditions2 = data.break_conditions ?? [];
+    for (let index = 0; index < Number(data.loop_count); index++) {
+      const round = new Variables(variables);
+      try {
+        const reached = await scope(node2.id, round, [...path, { nodeId: node2.id, index }], runSignal);
+        if ([...reached].some((id2) => byId.get(id2)?.data.type === "loop-end")) break;
+        if (conditions2.length && nativeConditions(conditions2, data.logical_operator, (selector2) => round.read(selector2))) break;
+      } catch (error) {
+        runSignal.throwIfAborted();
+        if (data.error_handle_mode !== "continue-on-error") throw error;
+      }
+    }
+    return { outputs: fields2 };
+  }
+  try {
+    await scope(void 0, root, [], signal);
+    await event("GraphRunSucceededEvent", { outputs });
+    return outputs;
+  } finally {
+    rootAbort.abort();
+  }
+}
+
+// src/runtime/workflow-knowledge.ts
+import { z as z12 } from "zod";
+var multipleConfig = z12.object({
+  top_k: z12.number().int().min(1).max(20).nullish(),
+  score_threshold: z12.number().min(0).max(1).nullish(),
+  reranking_enable: z12.boolean().nullish(),
+  reranking_mode: z12.enum(["reranking_model", "weighted_score"]).nullish(),
+  reranking_model: z12.object({ provider: z12.string().nullish(), model: z12.string().max(200).nullish() }).loose().nullish(),
+  weights: z12.object({ vector_setting: z12.object({ vector_weight: z12.number().min(0).max(1) }).loose().nullish() }).loose().nullish()
+}).loose();
+var condition = z12.object({
+  name: z12.string().min(1).max(60),
+  comparison_operator: z12.string().min(1).max(20),
+  value: z12.union([z12.string().max(1e3), z12.number(), z12.array(z12.union([z12.string().max(1e3), z12.number()])).max(50), z12.null()]).optional()
+});
+var knowledgeCallSchema = z12.object({
+  query: z12.string().min(1).max(2e3),
+  dataset_ids: z12.array(z12.string()).max(50),
+  config: multipleConfig.default({}),
+  metadata_filtering_mode: z12.enum(["disabled", "automatic", "manual"]).default("disabled"),
+  metadata_filtering_conditions: z12.object({
+    logical_operator: z12.enum(["and", "or"]).default("and"),
+    conditions: z12.array(condition).max(20).default([])
+  }).nullish(),
+  metadata_model: z12.string().max(200).nullish(),
+  source: z12.enum(["workflow", "agent"]).default("workflow")
+});
+function knowledgeSearchBody(input) {
+  const parsed = knowledgeCallSchema.safeParse(input);
+  if (!parsed.success) throw new WorkflowNodeFailure(`Invalid knowledge retrieval settings: ${z12.prettifyError(parsed.error)}`, false);
+  const call = parsed.data;
+  const ids = call.dataset_ids.filter((id2) => /^\d{1,18}$/.test(id2)).map(Number);
+  if (!ids.length) throw new WorkflowNodeFailure("Choose platform knowledge bases for knowledge retrieval", false);
+  const config = call.config;
+  const rerank = config.reranking_enable === true && config.reranking_mode !== "weighted_score";
+  const weight = config.weights?.vector_setting?.vector_weight;
+  const conditions2 = call.metadata_filtering_conditions?.conditions ?? [];
+  return {
+    query: call.query,
+    collection_ids: [...new Set(ids)],
+    source: call.source,
+    ...config.top_k ? { top_k: config.top_k } : {},
+    ...typeof config.score_threshold === "number" ? { score_threshold: config.score_threshold } : {},
+    ...typeof config.reranking_enable === "boolean" || config.reranking_mode ? { rerank } : {},
+    ...rerank && config.reranking_model?.model ? { rerank_model: config.reranking_model.model } : {},
+    ...!rerank && config.reranking_mode === "weighted_score" && weight !== void 0 ? { vector_weight: weight } : {},
+    metadata_filtering_mode: call.metadata_filtering_mode === "manual" && !conditions2.length ? "disabled" : call.metadata_filtering_mode,
+    ...call.metadata_filtering_mode === "manual" && conditions2.length ? { metadata_filtering_conditions: {
+      logical_operator: call.metadata_filtering_conditions?.logical_operator ?? "and",
+      conditions: conditions2.map((item) => ({ ...item, value: item.value ?? null }))
+    } } : {},
+    ...call.metadata_filtering_mode === "automatic" && call.metadata_model ? { metadata_model: call.metadata_model } : {}
+  };
+}
+async function searchKnowledge(input, request2, outputBytes2, signal) {
+  const body = knowledgeSearchBody(input);
+  if (!request2) throw new WorkflowNodeFailure("Sign in to the platform to retrieve knowledge", false);
+  let response;
+  try {
+    response = await request2("/knowledge/search", "POST", body, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    throw new WorkflowNodeFailure(`Knowledge retrieval failed: ${error instanceof Error ? error.message : String(error)}`, true);
+  }
+  const items = z12.object({ items: z12.array(z12.json()) }).loose().parse(response).items;
+  if (Buffer.byteLength(JSON.stringify(items)) > outputBytes2) throw new WorkflowNodeFailure("Retrieved chunks exceed the workflow output limit; lower Top K", false);
+  return items;
+}
+var resource = z12.object({
+  dataset_id: z12.coerce.string().nullish(),
+  dataset_name: z12.string().nullish(),
+  document_id: z12.coerce.string().nullish(),
+  document_name: z12.string().nullish(),
+  segment_id: z12.coerce.string().nullish(),
+  segment_position: z12.number().nullish(),
+  score: z12.number().nullish(),
+  content: z12.string().nullish()
+}).loose();
+
+// src/runtime/mcp.js
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { z as z13 } from "zod";
+async function resolveMcp(record2, grant, request2, signal) {
+  if (record2.kind !== "mcp") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684 MCP");
+  const entries = Object.entries(JSON.parse(record2.content).mcpServers);
+  if (entries.length !== 1) throw new Error("\u6BCF\u4E2A MCP \u8D44\u6E90\u9700\u8981\u6307\u5B9A\u4E00\u4E2A\u670D\u52A1");
+  const [serverName, server] = entries[0];
+  if (Object.keys(server.headers ?? {}).length) throw new Error("\u5DE5\u4F5C\u6D41\u4E0D\u652F\u6301\u5E26\u4E2A\u4EBA\u51ED\u636E\u7684 MCP");
+  const settings = { serverName, headerName: "", credentialRef: "", timeoutMs: 3e4 };
+  if (server.authentication === "platform") {
+    const id2 = z13.string().regex(/^platform:\/\/[a-z][a-z0-9-]*$/).parse(server.url).slice(11);
+    const registry = await request2("/mcp", "GET", null, signal);
+    if (!registry.some((item) => item.id === id2)) throw new Error("\u8BE5 MCP \u672A\u5728\u5F53\u524D\u5E73\u53F0\u767B\u8BB0");
+    return { ...settings, url: grant.base + "/" + id2 + "/mcp/", platformIdentity: true };
+  }
+  const url = new URL(server.url);
+  if (server.authentication || url.protocol !== "https:" || url.username || url.password) throw new Error("\u4E0D\u652F\u6301\u8BE5 MCP \u8FDE\u63A5\u65B9\u5F0F");
+  return { ...settings, url: server.url, platformIdentity: false };
+}
+async function withMcp(keys, load, grant, request2, signal, invoke) {
+  const clients = [], tools = /* @__PURE__ */ new Map();
+  try {
+    for (const key of new Set(keys)) {
+      const config = await resolveMcp(load(key), grant, request2, signal);
+      if (!config.platformIdentity) throw new Error("\u5916\u90E8 MCP \u9700\u8981\u901A\u8FC7\u5E73\u53F0\u6258\u7BA1\u8FD0\u884C");
+      const client = new Client({ name: "zhishu", version: "1.0.0" });
+      clients.push(client);
+      const transport = new StreamableHTTPClientTransport(new URL(config.url), {
+        fetch: (url, init) => {
+          if (String(url) !== config.url) throw new Error("\u5E73\u53F0 MCP \u5730\u5740\u4E0D\u5339\u914D");
+          const headers = new Headers(init?.headers);
+          headers.set("Authorization", "Bearer " + grant.token);
+          const combined = [signal, init?.signal, AbortSignal.timeout(config.timeoutMs)].filter(Boolean);
+          return fetch(url, { ...init, headers, redirect: "error", signal: AbortSignal.any(combined) });
+        }
+      });
+      await client.connect(transport, { signal, timeout: config.timeoutMs });
+      const options = { signal, timeout: config.timeoutMs };
+      let cursor;
+      do {
+        const page = await client.listTools(cursor ? { cursor } : {}, options);
+        for (const tool of page.tools) {
+          const name = "mcp_" + clients.length + "_" + tool.name;
+          if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name) || tools.has(name)) throw new Error("\u5E73\u53F0 MCP \u5DE5\u5177\u540D\u79F0\u65E0\u6548\u6216\u91CD\u590D");
+          tools.set(name, {
+            definition: { name, description: tool.description ?? tool.name, parameters: tool.inputSchema },
+            label: config.serverName + " \xB7 " + tool.name,
+            call: (args) => client.callTool({ name: tool.name, arguments: args }, void 0, options)
+          });
+        }
+        cursor = page.nextCursor;
+        signal.throwIfAborted();
+      } while (cursor);
+    }
+    return await invoke(tools);
+  } finally {
+    await Promise.allSettled(clients.map((client) => client.close()));
+  }
+}
+
+// src/runtime/workspace.js
+import { z as z15 } from "zod";
+
+// src/runtime/sandbox-transport.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { setTimeout as delay2 } from "node:timers/promises";
+import { z as z14 } from "zod";
+var contextSchema = z14.object({
+  id: z14.uuid(),
+  revision: z14.number().int(),
+  pending: z14.boolean(),
+  desired_state: z14.string(),
+  observed_state: z14.string(),
+  policy: z14.object({ command_seconds: z14.number().int().positive() })
+});
+var taskSchema = z14.object({
+  id: z14.uuid(),
+  state: z14.enum(["queued", "running", "finished", "cancelled", "unknown"]),
+  uncertain: z14.boolean(),
+  result: z14.unknown()
+});
+var SandboxUncertainError = class extends Error {
+};
+var SandboxTransport = class {
+  /**
+   * @param call - captured account HTTP operation.
+   * @param conversation - durable Agent conversation identity for filesystem and subprocess operations.
+   * @param pollMs - configured polling interval.
+   * @param cleanupMs - bound for cancellation confirmation after caller cancellation.
+   */
+  constructor(call, conversation, pollMs, cleanupMs) {
+    this.call = call;
+    this.conversation = conversation;
+    this.pollMs = pollMs;
+    this.cleanupMs = cleanupMs;
+  }
+  call;
+  conversation;
+  pollMs;
+  cleanupMs;
+  context;
+  tail = Promise.resolve();
+  /**
+   * Serialize one file or command operation with the conversation's existing tasks.
+   * @param body - validated provider operation, without a request key.
+   * @param signal - caller/account lifetime.
+   * @returns confirmed task result; unknown outcomes reject and are never replayed.
+   */
+  execute(body, signal) {
+    const pending = this.tail.then(() => this.perform(body, signal));
+    this.tail = pending.catch(() => {
+    });
+    return pending;
+  }
+  /** Remove the workspace owned exclusively by this preview. */
+  async release() {
+    await this.tail;
+    if (!this.context) return;
+    await this.call(
+      `/sandboxes/${this.context.id}/state`,
+      AbortSignal.timeout(this.cleanupMs),
+      { revision: this.context.revision, desired_state: "deleted" }
+    );
+    this.context = void 0;
+  }
+  async acquire(signal) {
+    if (this.context?.observed_state === "running" && !this.context.pending && this.context.desired_state === "running") return this.context;
+    while (true) {
+      const context = contextSchema.parse(await this.call("/sandboxes/acquire", signal, { conversation_id: this.conversation }));
+      this.context = context;
+      if (context.observed_state === "error" || context.desired_state === "deleted") throw new Error("Sandbox allocation failed");
+      if (!context.pending) {
+        if (context.desired_state === "running" && context.observed_state === "running") return context;
+        if (context.desired_state === "stopped" && context.observed_state === "stopped") {
+          try {
+            await this.call(`/sandboxes/${context.id}/state`, signal, { revision: context.revision, desired_state: "running" });
+          } catch (error) {
+            if (!(error instanceof PlatformError) || !["SANDBOX_REVISION", "SANDBOX_BUSY"].includes(error.code ?? "")) throw error;
+          }
+        }
+      }
+      await delay2(this.pollMs, void 0, { signal });
+    }
+  }
+  async perform(body, signal) {
+    signal.throwIfAborted();
+    const context = await this.acquire(signal);
+    const base = `/sandboxes/${context.id}/tasks`;
+    const requestKey = randomUUID2();
+    const payload = {
+      ...body,
+      request_key: requestKey,
+      ...body.kind === "command" ? { timeout_seconds: context.policy.command_seconds } : {}
+    };
+    let task;
+    try {
+      task = taskSchema.parse(await this.call(base, signal, payload));
+      while (task.state === "queued" || task.state === "running") {
+        await delay2(this.pollMs, void 0, { signal });
+        task = taskSchema.parse(await this.call(`${base}/${task.id}`, signal));
+      }
+    } catch (error) {
+      const cleanup = AbortSignal.timeout(this.cleanupMs);
+      try {
+        if (!task) {
+          const found = await this.call(`${base}?request_key=${requestKey}`, cleanup);
+          if (found !== null) task = taskSchema.parse(found);
+        }
+        if (task && (task.state === "queued" || task.state === "running")) {
+          await this.call(`${base}/${task.id}/cancel`, cleanup, {});
+          do {
+            await delay2(this.pollMs, void 0, { signal: cleanup });
+            task = taskSchema.parse(await this.call(`${base}/${task.id}`, cleanup));
+          } while (task.state === "queued" || task.state === "running");
+        }
+      } catch (cleanupError) {
+        throw new SandboxUncertainError(
+          `Sandbox result is uncertain (${context.id}, ${requestKey}); execution was not retried`,
+          { cause: new AggregateError([error, cleanupError]) }
+        );
+      }
+      if (!task && !(error instanceof PlatformError)) {
+        throw new SandboxUncertainError(`Sandbox submission is uncertain (${context.id}, ${requestKey}); execution was not retried`, { cause: error });
+      }
+      if (signal.aborted && body.kind === "command" && task && !task.uncertain) {
+        if (task.state === "finished") return task.result;
+        if (task.state === "cancelled") return {
+          exit_code: null,
+          timed_out: false,
+          cancelled: true,
+          truncated: false,
+          stdout: "",
+          stderr: ""
+        };
+      }
+      throw error;
+    }
+    if (task.uncertain || task.state === "unknown") throw new SandboxUncertainError(`Sandbox result is uncertain (${context.id}, ${requestKey}); execution was not retried`);
+    if (task.state === "cancelled") throw new Error("Sandbox task cancelled");
+    return task.result;
+  }
+};
+function fileResult(value) {
+  const result = z14.object({ file: z14.record(z14.string(), z14.unknown()) }).parse(value).file;
+  if (typeof result.error === "string") throw new PlatformError(409, String(result.message), `SANDBOX_FILE_${result.error}`);
+  return result;
+}
+var commandResultSchema = z14.object({
+  exit_code: z14.number().int().nullable(),
+  timed_out: z14.boolean(),
+  cancelled: z14.boolean(),
+  truncated: z14.boolean(),
+  stdout: z14.base64(),
+  stderr: z14.base64()
+});
+
+// src/runtime/workspace.js
+var assetSchema = z15.object({
+  id: z15.uuid(),
+  workflow_id: z15.uuid(),
+  sha256: z15.string(),
+  files: z15.array(z15.object({ path: z15.string().min(1).max(240), data: z15.base64() })).max(100)
+});
+function previewWorkspace(request2, runId) {
+  const transport = new SandboxTransport((path, signal, body) => request2(path, body ? "POST" : "GET", body, signal), "zhishu-preview:" + runId, 150, 1e4);
+  const staged = /* @__PURE__ */ new Map();
+  function stage(ref, signal) {
+    if (!staged.has(ref.id)) staged.set(ref.id, upload(ref, signal));
+    return staged.get(ref.id);
+  }
+  async function upload(ref, signal) {
+    const path = "/workflows/" + z15.uuid().parse(ref.workflow_id) + "/skills/" + z15.uuid().parse(ref.id);
+    const asset = assetSchema.parse(await request2(path, "GET", null, signal));
+    if (asset.id !== ref.id || asset.workflow_id !== ref.workflow_id || asset.sha256 !== ref.sha256) {
+      throw new Error("\u6280\u80FD\u5FEB\u7167\u4E0E\u5DE5\u4F5C\u6D41\u7248\u672C\u4E0D\u4E00\u81F4");
+    }
+    for (const file of asset.files) {
+      if (file.path.includes("\\") || file.path.split("/").some((part) => !part || part === "." || part === "..")) {
+        throw new Error("\u6280\u80FD\u6587\u4EF6\u8DEF\u5F84\u65E0\u6548");
+      }
+      fileResult(await transport.execute({
+        kind: "file",
+        action: "write",
+        path: "/workspace/skills/" + ref.id + "/" + file.path,
+        data: file.data,
+        max_bytes: 2097152,
+        expected_sha256: null
+      }, signal));
+    }
+  }
+  return {
+    release: () => transport.release(),
+    bind(refs, tools, signal) {
+      if (!refs.length) return;
+      function add(name, description, key, execute) {
+        const parameters = { type: "object", properties: { [key]: { type: "string" } }, required: [key], additionalProperties: false };
+        tools.set(name, { definition: { name, description, parameters }, label: name, async call(args) {
+          const value = z15.string().trim().min(1).max(16e3).parse(args[key]);
+          for (const ref of refs) await stage(ref, signal);
+          return { structuredContent: await execute(value) };
+        } });
+      }
+      add("read_file", "Read a UTF-8 file in the platform task workspace.", "path", async (value) => {
+        const path = value.startsWith("/") ? value : "/workspace/" + value;
+        if (!path.startsWith("/workspace/") || path.split("/").includes("..")) throw new Error("\u6587\u4EF6\u8D85\u51FA\u5DE5\u4F5C\u76EE\u5F55");
+        const file = fileResult(await transport.execute({ kind: "file", action: "read", path, max_bytes: 2097152 }, signal));
+        return { text: Buffer.from(z15.base64().parse(file.data), "base64").toString("utf8") };
+      });
+      add("run_command", "Run one foreground command in the remote platform sandbox, cwd /workspace.", "command", async (command) => {
+        const result = commandResultSchema.parse(await transport.execute({
+          kind: "command",
+          argv: ["bash", "-c", command],
+          cwd: "/workspace"
+        }, signal));
+        if (result.cancelled || result.timed_out || result.truncated) throw new Error("\u6C99\u76D2\u6267\u884C\u88AB\u53D6\u6D88\u3001\u8D85\u65F6\u6216\u7ED3\u679C\u8FC7\u957F");
+        return {
+          exitCode: result.exit_code,
+          stdout: Buffer.from(result.stdout, "base64").toString("utf8"),
+          stderr: Buffer.from(result.stderr, "base64").toString("utf8")
+        };
+      });
+    }
+  };
+}
+
+// src/runtime/debug.js
+var outputBytes = 2 * 1024 * 1024;
+async function model(grant, payload, signal, chunk) {
+  if (payload.model.provider !== "platform") throw new Error("\u8BF7\u9009\u62E9\u667A\u67A2\u5E73\u53F0\u6A21\u578B");
+  const prepared = await grant.adapter.prepareCall("zhishu", payload.model.name, signal);
+  const messages = payload.messages.map(({ role, content }) => {
+    if (typeof content !== "string") throw new Error("\u5F53\u524D\u9884\u89C8\u4EC5\u652F\u6301\u6587\u672C\u8F93\u5165");
+    return { role, content: [{ type: "text", text: content }] };
+  });
+  const parameters = payload.parameters ?? {};
+  const stream = prepared.stream({
+    model: payload.model.name,
+    messages,
+    signal,
+    temperature: parameters.temperature,
+    maxTokens: parameters.max_tokens,
+    reasoningEffort: parameters.reasoning_effort,
+    stop: payload.stop?.length ? payload.stop : void 0
+  });
+  let text = "", usage = {};
+  for await (const item of stream) {
+    if (item.type === "text-delta") {
+      text += item.text;
+      if (text.length > outputBytes) throw new Error("\u6A21\u578B\u8F93\u51FA\u8FC7\u957F");
+      chunk?.(item.text);
+    }
+    if (item.type === "usage") usage = item.usage;
+  }
+  return { text, usage, ...payload.json_schema ? { structured_output: JSON.parse(text) } : {} };
+}
+async function previewAgent(node2, inputs, grant, request2, resource2, abort, chunk, approve, workspace, nested) {
+  const { tool, mcp, workflow } = node2.resources;
+  if (node2.model.provider !== "platform") throw new Error("\u8BF7\u9009\u62E9\u667A\u67A2\u5E73\u53F0\u6A21\u578B");
+  const signal = AbortSignal.any([abort, AbortSignal.timeout(node2.timeout_seconds * 1e3)]);
+  return withMcp(mcp, resource2, grant, request2, signal, (available) => {
+    for (const [i, key] of tool.entries()) {
+      const name = "http_tool_" + (i + 1);
+      available.set(name, bindHttp(resource2(key), name, signal, outputBytes));
+    }
+    for (const [i, key] of workflow.entries()) {
+      const record2 = resource2(key);
+      if (record2.kind !== "workflow") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684\u5B50\u5DE5\u4F5C\u6D41");
+      const doc = normalizeWorkflowDocument(readWorkflowDsl(record2.content).raw);
+      const fields2 = doc.workflow.graph.nodes.find((n) => n.data.type === "start")?.data.variables ?? [];
+      const properties = Object.fromEntries(fields2.map((field) => [field.variable, {
+        type: field.type === "number" ? "number" : field.type === "checkbox" ? "boolean" : "string",
+        description: field.label ?? field.variable,
+        ...field.type === "select" ? { enum: field.options } : {}
+      }]));
+      const required = fields2.filter((field) => field.required).map((field) => field.variable);
+      if (doc.app.mode === "advanced-chat") {
+        properties["sys.query"] = { type: "string", description: "User question" };
+        required.push("sys.query");
+      }
+      const name = "workflow_" + (i + 1);
+      available.set(name, {
+        label: record2.name,
+        definition: {
+          name,
+          description: record2.name + ": " + (doc.app.description ?? ""),
+          parameters: { type: "object", properties, required, additionalProperties: false }
+        },
+        call: async (args) => ({ structuredContent: await nested(key, doc, args, signal) })
+      });
+    }
+    workspace.bind(node2.resources.skill.map((key) => node2.skill_assets[key]), available, signal);
+    return agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, approve, available);
+  });
+}
+async function agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, approve, available) {
+  const { skill, knowledge = [] } = node2.resources;
+  const render2 = (text) => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference2) => {
+    const mapping = node2.variables?.find((item) => item.value_selector.join(".") === reference2);
+    if (!mapping || inputs[mapping.variable] === void 0) throw new Error("\u7F3A\u5C11\u8F93\u5165\u53D8\u91CF\uFF1A" + reference2);
+    const value = inputs[mapping.variable];
+    return typeof value === "string" ? value : JSON.stringify(value);
+  });
+  const tools = [...available.values()].map((tool) => tool.definition);
+  if (knowledge.length) tools.push({
+    name: "knowledge_search",
+    description: "Search the selected knowledge bases.",
+    parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
+  });
+  const instructions = skill.map((key) => {
+    const item = resource2(key);
+    if (item.kind !== "skill") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684\u6280\u80FD");
+    return "Skill directory: /workspace/skills/" + node2.skill_assets[key].id + "\n" + item.content;
+  });
+  const system = [render2(node2.instructions ?? ""), ...instructions].filter(Boolean).join("\n\n");
+  const messages = [{ role: "user", content: [{ type: "text", text: render2(node2.task) + "\n" + JSON.stringify(inputs) }] }];
+  const prepared = await grant.adapter.prepareCall("zhishu", node2.model.name, signal);
+  const steps = [];
+  for (let step = 0; step < node2.max_steps; step++) {
+    signal.throwIfAborted();
+    let text = "", reasoning = "";
+    const calls = [];
+    for await (const item of prepared.stream({ model: node2.model.name, system, messages, tools, signal })) {
+      if (item.type === "text-delta") text += item.text;
+      if (item.type === "reasoning-delta") reasoning += item.text;
+      if (item.type === "tool-call-delta") calls.push({ type: "tool-call", name: item.name, id: item.id, arguments: item.argumentsDelta });
+      if (text.length + reasoning.length > outputBytes || calls.length > 16) throw new Error("Agent \u8F93\u51FA\u8FC7\u957F");
+    }
+    if (!calls.length) {
+      chunk?.(text);
+      return { text, steps };
+    }
+    messages.push({ role: "assistant", content: [
+      ...reasoning ? [{ type: "reasoning", text: reasoning }] : [],
+      { type: "text", text },
+      ...calls
+    ] });
+    for (const call of calls) {
+      let result;
+      try {
+        const args = z16.record(z16.string(), z16.json()).parse(JSON.parse(call.arguments));
+        const target = available.get(call.name);
+        if (target) {
+          const allowed = node2.approval === "allow" || await approve(target.label, args, signal);
+          signal.throwIfAborted();
+          if (!allowed) throw new Error("\u7528\u6237\u62D2\u7EDD\u4E86\u672C\u6B21\u8C03\u7528");
+          const reply = await target.call(args);
+          result = reply.isError ? { error: reply.content } : reply.structuredContent ?? reply.content;
+          if (Buffer.byteLength(JSON.stringify(result)) > outputBytes) throw new Error("\u5DE5\u5177\u7ED3\u679C\u8FC7\u957F");
+        } else if (knowledge.length && call.name === "knowledge_search") {
+          const { query } = z16.strictObject({ query: z16.string().trim().min(1).max(2e3) }).parse(args);
+          result = await searchKnowledge({ query, dataset_ids: knowledge, source: "agent" }, request2, outputBytes, signal);
+        } else throw new Error("Agent \u8BF7\u6C42\u4E86\u672A\u914D\u7F6E\u7684\u5DE5\u5177");
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof SandboxUncertainError) throw error;
+        result = { error: String(error.message).slice(0, 350) };
+      }
+      steps.push({ name: call.name, arguments: call.arguments, result });
+      messages.push({ role: "tool", toolCallId: call.id, content: [{ type: "text", text: JSON.stringify(result) }] });
+      if (Buffer.byteLength(JSON.stringify(messages)) > outputBytes) throw new Error("Agent \u4E0A\u4E0B\u6587\u8FC7\u957F");
+    }
+  }
+  throw new Error("Agent \u8FBE\u5230\u6700\u5927\u6B65\u6570");
+}
+async function debugGraph(local, args, grant, request2, runs, resource2, attachSkills) {
+  const inputs = z16.record(z16.string(), z16.json()).parse(args.inputs);
+  const source = await attachSkills(local.id, platformWorkflowSource(workflowEngineSource(local.document)));
+  const graph = args.node ? workflowNodeGraph(source, args.node, false) : workflowGraph(source, inputs, false);
+  const active = [...runs.values()].filter((entry) => entry.result.state === "running");
+  if (active.length >= 4) throw new Error("\u5DF2\u6709\u56DB\u4E2A\u9884\u89C8\u4EFB\u52A1\u8FD0\u884C\u4E2D");
+  for (const [id3, entry] of runs) {
+    if (runs.size < 8) break;
+    if (entry.result.state !== "running") runs.delete(id3);
+  }
+  const pool = z16.array(z16.object({ selector: z16.array(z16.string()).min(2), value: z16.json() })).parse(args.pool ?? []);
+  const id2 = randomUUID3();
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(3e5)]);
+  const events = [];
+  const result = { state: "running" };
+  const workspace = previewWorkspace(request2, id2);
+  const approvals = /* @__PURE__ */ new Map();
+  runs.set(id2, { controller, result, events, approvals });
+  function approve(label, args2, lifetime) {
+    lifetime.throwIfAborted();
+    const key = randomUUID3();
+    return new Promise((resolve, reject) => {
+      const cancel = () => {
+        approvals.delete(key);
+        reject(lifetime.reason);
+      };
+      lifetime.addEventListener("abort", cancel, { once: true });
+      approvals.set(key, { id: key, command: label + "\n" + JSON.stringify(args2, null, 2), decide(allowed) {
+        lifetime.removeEventListener("abort", cancel);
+        approvals.delete(key);
+        resolve(allowed);
+      } });
+    });
+  }
+  let size = 0;
+  const event = (name, data) => {
+    size += Buffer.byteLength(JSON.stringify(data));
+    if (size > 8 * 1024 * 1024 || events.length >= 12e3) {
+      controller.abort();
+      throw new Error("\u8FD0\u884C\u8BB0\u5F55\u8D85\u8FC7\u9650\u5236");
+    }
+    events.push({ name, data, time: Date.now() });
+  };
+  let children = 0;
+  function execute(graph2, workflow, inputs2, chain, signal2) {
+    const root = chain.length === 1;
+    const nested = async (key, doc, values, lifetime) => {
+      lifetime.throwIfAborted();
+      if (chain.includes(key)) throw new Error("\u5B50\u5DE5\u4F5C\u6D41\u5B58\u5728\u5FAA\u73AF\u5F15\u7528");
+      if (chain.length >= 5 || ++children > 32) throw new Error("\u5B50\u5DE5\u4F5C\u6D41\u8D85\u8FC7\u9884\u89C8\u9650\u5236");
+      const yaml = await attachSkills(key, platformWorkflowSource(workflowEngineSource(doc)));
+      lifetime.throwIfAborted();
+      return execute(workflowGraph(yaml, values, false), doc.workflow, values, [...chain, key], lifetime);
+    };
+    return runNativeGraph(graph2, {
+      inputs: inputs2,
+      signal: signal2,
+      node: root ? args.node : void 0,
+      pool: root ? pool : [],
+      outputBytes,
+      parallelism: 4,
+      iterationItems: 1e3,
+      event: root ? event : (name, data) => {
+        if (name.startsWith("NodeRun")) event(name, { ...data, node_id: chain.slice(1).join("/") + "/" + data.node_id });
+      },
+      system: { query: inputs2["sys.query"] ?? "", workflow_id: chain.at(-1), workflow_run_id: id2, user_id: grant.user.id },
+      environment: workflow.environment_variables,
+      conversation: { variables: workflow.conversation_variables, history: [] },
+      async call(nodeId, executionId, service, payload, chunk, childSignal) {
+        const abort = childSignal ?? signal2;
+        if (service === "http") return httpNode(payload, abort, approve, outputBytes);
+        if (service === "knowledge") return { result: await searchKnowledge(payload, request2, outputBytes, abort) };
+        if (service === "code") return (await request2("/code/execute", "POST", payload, abort)).outputs;
+        if (service === "llm") return model(grant, payload, abort, chunk);
+        if (service === "agent") {
+          const data = agentNodeSchema.parse(graph2.nodes.find((row) => row.id === nodeId).data);
+          return previewAgent(data, payload.inputs, grant, request2, resource2, abort, chunk, approve, workspace, nested);
+        }
+        throw new Error("\u8BF7\u4F7F\u7528\u5E73\u53F0\u8FD0\u884C\u6B64\u8282\u70B9\uFF1A" + service);
+      }
+    });
+  }
+  void execute(graph, local.document.workflow, inputs, [local.id], signal).finally(async () => {
+    try {
+      await workspace.release();
+    } catch {
+      result.warning = "\u672A\u80FD\u786E\u8BA4\u6C99\u76D2\u91CA\u653E\uFF0C\u8BF7\u67E5\u770B\u5E73\u53F0\u6C99\u76D2\u72B6\u6001";
+    }
+  }).then((outputs) => {
+    signal.throwIfAborted();
+    Object.assign(result, { state: "succeeded", outputs });
+  }).catch((error) => {
+    Object.assign(result, {
+      state: controller.signal.aborted ? "cancelled" : "failed",
+      error: signal.aborted ? controller.signal.aborted ? "" : "\u8FD0\u884C\u8D85\u65F6" : String(error.message).slice(0, 500)
+    });
+  });
+  return id2;
+}
+
+// src/runtime/studio.js
+function fail(message) {
+  throw new PlatformError(422, message);
+}
+var id = z17.uuid();
+var title = z17.string().trim().min(1).max(120);
+var decimal = z17.string().regex(/^[1-9]\d{0,17}$/);
+var cleanDocument = (value) => {
+  const { document, secrets } = extractWorkflowSecrets(normalizeWorkflowDocument(value));
+  if (secrets.size) fail("\u8BF7\u79FB\u9664\u660E\u6587\u5BC6\u94A5\u540E\u518D\u4FDD\u5B58\u6216\u5BFC\u5165");
+  return document;
+};
+function verifiedPayload(record2) {
+  const payload = z17.strictObject({ content: z17.string().max(8e6), zip_base64: z17.string().max(28e5).optional() }).parse(record2.payload);
+  const canonical2 = "{" + Object.keys(payload).sort().map((k) => JSON.stringify(k) + ": " + JSON.stringify(payload[k])).join(", ") + "}";
+  if (createHash2("sha256").update(canonical2).digest("hex") !== record2.sha256) fail("\u8D44\u6E90\u6458\u8981\u6821\u9A8C\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
+  if (record2.kind === "skill" !== Boolean(payload.zip_base64)) fail("\u8D44\u6E90\u7C7B\u578B\u4E0E\u6587\u4EF6\u683C\u5F0F\u4E0D\u5339\u914D");
+  return payload;
+}
+function unpackSkill(location, info, content) {
+  const seen = /* @__PURE__ */ new Set();
+  let total = 0;
+  const files = unzipSync(Buffer.from(info.zip, "base64"), { filter(entry) {
+    const name = entry.name.replace(/\/$/, "");
+    const key = name.toLowerCase();
+    total += entry.originalSize;
+    if (seen.size >= 100 || total > 10485760 || entry.originalSize > 2097152 || name.length > 240 || seen.has(key) || name.split("/").some((p) => !p || /[. ]$|[\\:\0]|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p))) fail("\u6280\u80FD\u538B\u7F29\u5305\u683C\u5F0F\u65E0\u6548");
+    seen.add(key);
+    return !entry.name.endsWith("/");
+  } });
+  const roots = Object.keys(files).filter((name) => /(^|\/)skill\.md$/i.test(name));
+  if (roots.length !== 1) fail("\u672A\u627E\u5230\u552F\u4E00\u7684 SKILL.md");
+  const prefix = roots[0].slice(0, -8);
+  if (prefix && prefix !== info.slug + "/" || Object.keys(files).some((name) => !name.startsWith(prefix)) || new TextDecoder("utf-8", { fatal: true }).decode(files[roots[0]]).replaceAll("\r\n", "\n") !== content) fail("\u6280\u80FD\u5305\u5185\u5BB9\u4E0D\u5339\u914D");
+  const root = mkdtempSync(join(location, "skill-"));
+  const dispose = () => rmSync(root, { recursive: true, force: true });
+  try {
+    for (const [name, bytes] of Object.entries(files)) {
+      const path = join(root, name.slice(prefix.length));
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, bytes, { flag: "wx" });
+    }
+    return { root, path: join(root, roots[0].slice(prefix.length)), dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+function openStudio(ctx, grant, expire) {
+  const account = createHash2("sha256").update(grant.base + ":" + grant.user.id).digest("hex");
+  const location = join(process.env.DSH_HOME?.trim() || join(homedir(), ".dsh"), "zhishu", account);
+  mkdirSync(location, { recursive: true, mode: 448 });
+  const db = new DatabaseSync(join(location, "studio.sqlite"));
+  db.exec(`PRAGMA busy_timeout=3000;
+    CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, name TEXT, hash TEXT, doc TEXT, updated INTEGER);
+    CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, draft TEXT, hash TEXT, doc TEXT, created INTEGER, url TEXT);
+    CREATE TABLE IF NOT EXISTS installed(id TEXT PRIMARY KEY, family TEXT UNIQUE, info TEXT, content TEXT);
+  `);
+  const runs = /* @__PURE__ */ new Map(), skills = /* @__PURE__ */ new Map();
+  const check = () => grant.controller.signal.throwIfAborted();
+  function draft(key) {
+    const row = db.prepare("SELECT * FROM drafts WHERE id=?").get(id.parse(key));
+    if (!row) fail("\u8349\u7A3F\u4E0D\u5B58\u5728");
+    return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name };
+  }
+  function create(document) {
+    const key = randomUUID4();
+    db.prepare("INSERT INTO drafts VALUES(?,?,?,?,?)").run(
+      key,
+      title.parse(document.app.name),
+      workflowDocumentHash(document),
+      JSON.stringify(document),
+      Date.now()
+    );
+    return draft(key);
+  }
+  function resource2(key) {
+    const row = db.prepare("SELECT * FROM installed WHERE id=?").get(id.parse(key));
+    if (!row) fail("\u8D44\u6E90\u5C1A\u672A\u5B89\u88C5");
+    const info = JSON.parse(row.info);
+    return { id: row.id, kind: info.kind, name: info.name, resource: info, content: row.content };
+  }
+  function bindSkill(key, info, content) {
+    if (info.kind !== "skill") return;
+    const name = "zs-" + info.slug.replaceAll("_", "-");
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || name.length > 64) fail("\u6280\u80FD\u540D\u79F0\u4E0D\u7B26\u5408 Harness \u89C4\u8303");
+    const files = unpackSkill(location, info, content);
+    try {
+      skills.get(key)?.();
+      const unregister = ctx.skills.register({
+        name,
+        description: info.description || info.name,
+        path: files.path,
+        resourceBase: { kind: "directory", path: files.root },
+        content: content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, ""),
+        source: "runtime"
+      });
+      skills.set(key, () => {
+        unregister();
+        files.dispose();
+      });
+    } catch (error) {
+      files.dispose();
+      throw error;
+    }
+  }
+  const loadIssues = /* @__PURE__ */ new Map();
+  for (const row of db.prepare("SELECT * FROM installed").all()) {
+    try {
+      bindSkill(row.id, JSON.parse(row.info), row.content);
+    } catch (error) {
+      loadIssues.set(row.id, error.message);
+    }
+  }
+  async function request2(path, method, body, signal = grant.controller.signal) {
+    const result = await fetch(grant.base + path, {
+      method,
+      redirect: "error",
+      signal: AbortSignal.any([signal, grant.controller.signal, AbortSignal.timeout(9e4)]),
+      headers: { Authorization: "Bearer " + grant.token, "Content-Type": "application/json" },
+      body: body == null ? void 0 : JSON.stringify(body)
+    });
+    if (result.status === 401) {
+      await expire(grant);
+      throw new PlatformError(401, "\u8BF7\u91CD\u65B0\u767B\u5F55");
+    }
+    const data = await result.json();
+    check();
+    if (!result.ok || data.code !== 0) throw new PlatformError(
+      result.ok ? 422 : result.status,
+      String(data.message || "\u5E73\u53F0\u8BF7\u6C42\u5931\u8D25").slice(0, 300),
+      data.data?.reason
+    );
+    return data.data;
+  }
+  async function install(key) {
+    const record2 = await request2("/resources/" + decimal.parse(key) + "/pull", "POST", {});
+    const info = z17.object({
+      id: decimal,
+      resource_id: decimal,
+      slug: z17.string(),
+      name: title,
+      kind: z17.enum(["workflow", "tool", "mcp", "prompt", "skill"]),
+      state: z17.literal("published"),
+      description: z17.string(),
+      sha256: z17.string().regex(/^[a-f0-9]{64}$/),
+      version: z17.string()
+    }).parse(record2);
+    if (info.id !== key) fail("\u5E73\u53F0\u8FD4\u56DE\u7684\u7248\u672C\u4E0D\u5339\u914D");
+    const { content, zip_base64 } = verifiedPayload(record2);
+    if (zip_base64) info.zip = zip_base64;
+    const local = db.prepare("SELECT id FROM installed WHERE family=?").get(info.resource_id)?.id ?? randomUUID4();
+    bindSkill(local, info, content);
+    loadIssues.delete(local);
+    db.prepare("INSERT OR REPLACE INTO installed VALUES(?,?,?,?)").run(local, info.resource_id, JSON.stringify(info), content);
+    return local;
+  }
+  async function attachSkills(workflowId, source) {
+    const doc = parseDocument4(source);
+    const { workflow } = doc.toJS({ maxAliasCount: 0 });
+    const bound = /* @__PURE__ */ new Map();
+    for (const [i, { data }] of workflow.graph.nodes.entries()) {
+      if (data.type !== "dsh-agent") continue;
+      const assets = {};
+      for (const key of data.resources.skill) {
+        if (!bound.has(key)) {
+          const record2 = resource2(key);
+          if (record2.kind !== "skill") fail("\u8BF7\u91CD\u65B0\u9009\u62E9\u6280\u80FD");
+          const version = Number(record2.resource.id);
+          if (!Number.isSafeInteger(version)) fail("\u65E0\u6548\u7684\u6280\u80FD\u7248\u672C");
+          const asset = z17.object({
+            id,
+            sha256: z17.string().regex(/^[0-9a-f]{64}$/),
+            workflow_id: z17.literal(workflowId),
+            source_version_id: z17.coerce.number().pipe(z17.literal(version))
+          }).parse(await request2("/workflows/" + workflowId + "/skills", "POST", { source_version_id: version }));
+          bound.set(key, asset);
+        }
+        assets[key] = bound.get(key);
+      }
+      doc.setIn(["workflow", "graph", "nodes", i, "data", "skill_assets"], assets);
+    }
+    return bound.size ? doc.toString() : source;
+  }
+  async function publish(args) {
+    const local = draft(args.id);
+    if (local.hash !== args.hash) fail("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
+    const source = exportWorkflowDsl(local.document);
+    workflowGraph(platformWorkflowSource(workflowEngineSource(local.document)), {}, false, "save");
+    const access = z17.enum(["local", "owner", "signed-in"]).parse(args.access);
+    if (access !== "local" && local.document.app.mode !== "advanced-chat") fail("\u5E73\u53F0\u6258\u7BA1\u4EC5\u652F\u6301\u5BF9\u8BDD\u5DE5\u4F5C\u6D41");
+    const snapshot = access === "local" ? null : await collectWorkflowPublication(local.id, source, async (key) => {
+      const record2 = resource2(key);
+      if (record2.kind === "mcp") record2.settings = await resolveMcp(record2, grant, request2, grant.controller.signal);
+      return record2;
+    }, attachSkills, true);
+    check();
+    const version = randomUUID4();
+    db.prepare("INSERT INTO versions VALUES(?,?,?,?,?,NULL)").run(version, local.id, local.hash, JSON.stringify(local.document), Date.now());
+    if (!snapshot) return { version };
+    const listing = await request2("/workflow-apps", "GET");
+    const existing = listing.items.find((row) => row.workflow_id === local.id);
+    const body = { snapshot: { ...snapshot, local_version_id: version, document_hash: local.hash }, access };
+    const published = existing ? await request2("/workflow-apps/" + id.parse(existing.id) + "/versions", "POST", body) : await request2("/workflow-apps", "POST", { ...body, name: local.name, description: local.document.app.description || "" });
+    const url = published.web_url ?? existing?.web_url ?? null;
+    db.prepare("UPDATE versions SET url=? WHERE id=?").run(url, version);
+    return { version, url, state: published.review_state };
+  }
+  return {
+    async operate(input, signal) {
+      check();
+      switch (input.action) {
+        case "collections": {
+          const page = z17.number().int().min(1).max(1e4).default(1).parse(input.page);
+          const result = await request2("/knowledge/collections?page_size=50&page=" + page, "GET", null, signal);
+          return { page, total: result.total, items: result.items.map(({ id: id2, name, document_count }) => ({ id: id2, name, document_count })) };
+        }
+        case "search":
+          return searchKnowledge({
+            query: input.query,
+            source: "agent",
+            dataset_ids: z17.array(decimal).min(1).max(10).parse(input.collection_ids)
+          }, request2, 2e5, signal);
+        case "workflows":
+          return db.prepare("SELECT id,name FROM drafts ORDER BY updated DESC LIMIT 100").all();
+        case "read":
+          return exportWorkflowDsl(draft(input.id).document);
+        case "template":
+          return exportWorkflowDsl(blankWorkflowDocument("advanced-chat", "Chatbot"));
+        case "models":
+          return grant.catalog.map(({ id: id2, name }) => ({ id: id2, name, provider: "platform" }));
+        case "create": {
+          const doc = cleanDocument(readWorkflowDsl(z17.string().min(1).max(2e5).parse(input.source)).raw);
+          workflowGraph(platformWorkflowSource(workflowEngineSource(doc)), {}, false, "save");
+          const { id: id2, name } = create(doc);
+          return { id: id2, name, state: "draft" };
+        }
+        default:
+          fail("\u65E0\u6548\u7684\u667A\u67A2\u64CD\u4F5C");
+      }
+    },
+    close() {
+      for (const run of runs.values()) run.controller.abort();
+      for (const dispose of skills.values()) dispose();
+      db.close();
+    },
+    async invoke(args, signal) {
+      check();
+      switch (args.action) {
+        case "list":
+          return {
+            drafts: db.prepare("SELECT id,name,updated,hash FROM drafts ORDER BY updated DESC").all(),
+            models: grant.catalog.map(({ id: id2, name }) => ({ id: id2, name })),
+            installed: db.prepare("SELECT id,info FROM installed").all().map((row) => {
+              const { zip, ...info } = JSON.parse(row.info);
+              return { ...info, local: row.id, issue: loadIssues.get(row.id) };
+            })
+          };
+        case "create": {
+          const doc = blankWorkflowDocument("advanced-chat", title.parse(args.name));
+          const model2 = doc.workflow.graph.nodes.find((node2) => node2.id === "llm").data.model;
+          model2.provider = "platform";
+          model2.name = grant.catalog[0]?.id ?? "";
+          return create(doc);
+        }
+        case "import":
+          return create(cleanDocument(readWorkflowDsl(z17.string().max(8e6).parse(args.source)).raw));
+        case "export":
+          return exportWorkflowDsl(draft(args.id).document);
+        case "open":
+          return draft(args.id);
+        case "save": {
+          const doc = cleanDocument(args.document);
+          const hash = workflowDocumentHash(doc);
+          const result = db.prepare("UPDATE drafts SET doc=?,name=?,updated=?,hash=? WHERE id=? AND hash=?").run(JSON.stringify(doc), title.parse(doc.app.name), Date.now(), hash, id.parse(args.id), z17.string().parse(args.hash));
+          if (!result.changes) throw new PlatformError(409, "\u8349\u7A3F\u5DF2\u88AB\u5176\u4ED6\u7A97\u53E3\u4FEE\u6539\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
+          return { hash };
+        }
+        case "remove": {
+          const local = draft(args.id);
+          if (local.hash !== args.hash) fail("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
+          db.prepare("DELETE FROM drafts WHERE id=?").run(local.id);
+          db.prepare("DELETE FROM versions WHERE draft=?").run(local.id);
+          return true;
+        }
+        case "versions":
+          return db.prepare("SELECT id,created,url FROM versions WHERE draft=? ORDER BY created DESC").all(id.parse(args.id));
+        case "version": {
+          const row = db.prepare("SELECT doc FROM versions WHERE draft=? AND id=?").get(id.parse(args.id), id.parse(args.version));
+          if (!row) fail("\u7248\u672C\u4E0D\u5B58\u5728");
+          return JSON.parse(row.doc);
+        }
+        case "publish":
+          return publish(args);
+        case "install":
+          return install(args.id);
+        case "resource":
+          return resource2(args.id).content;
+        case "uninstall": {
+          const key = id.parse(args.id);
+          skills.get(key)?.();
+          skills.delete(key);
+          loadIssues.delete(key);
+          db.prepare("DELETE FROM installed WHERE id=?").run(key);
+          return true;
+        }
+        case "debug": {
+          const local = draft(args.id);
+          if (local.hash !== args.hash) fail("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
+          return debugGraph(local, args, grant, request2, runs, resource2, attachSkills);
+        }
+        case "progress": {
+          const run = runs.get(id.parse(args.run));
+          if (!run) fail("\u8FD0\u884C\u8BB0\u5F55\u5DF2\u8FC7\u671F");
+          return {
+            ...run.result,
+            approvals: [...run.approvals.values()].map(({ id: id2, command }) => ({ id: id2, command })),
+            events: run.events.slice(z17.number().int().nonnegative().parse(args.offset))
+          };
+        }
+        case "decide": {
+          const pending = runs.get(id.parse(args.run))?.approvals.get(id.parse(args.approval));
+          if (!pending) throw new PlatformError(409, "\u5BA1\u6279\u5DF2\u5904\u7406\u6216\u5931\u6548");
+          pending.decide(z17.boolean().parse(args.allowed));
+          return true;
+        }
+        case "stop":
+          runs.get(id.parse(args.run))?.controller.abort();
+          return true;
+        default:
+          fail("\u64CD\u4F5C\u4E0D\u5B58\u5728");
+      }
+    }
+  };
+}
+function mountStudio(ctx, capture, expire) {
+  ctx.effect(() => ctx.tools.register({
+    name: "zhishu_platform",
+    description: "Use the signed-in Zhishu account. List collections, search selected collections, list workflow drafts, read one YAML draft, get a template and models, or create a NEW draft. Never publishes.",
+    parameters: { type: "object", additionalProperties: false, required: ["action"], properties: {
+      action: { type: "string", enum: ["collections", "search", "workflows", "read", "template", "models", "create"] },
+      page: { type: "integer" },
+      collection_ids: { type: "array", items: { type: "string" } },
+      query: { type: "string" },
+      id: { type: "string", description: "Draft ID for read" },
+      source: { type: "string", description: "Complete YAML for create" }
+    } },
+    output: { schema: { type: "string" }, render: (_, text) => [{ type: "text", text }] },
+    async execute(input, exec) {
+      const grant = await capture();
+      if (!grant?.studio) fail("\u8BF7\u5148\u5728\u667A\u67A2\u7684\u300C\u5E73\u53F0\u8D26\u53F7\u300D\u767B\u5F55");
+      const data = await grant.studio.operate(z17.object({ action: z17.string() }).loose().parse(input), exec.signal);
+      grant.controller.signal.throwIfAborted();
+      const text = typeof data === "string" ? data : JSON.stringify(data);
+      if (text.length > 2e5) fail("\u5185\u5BB9\u8FC7\u957F\uFF0C\u8BF7\u5728\u667A\u67A2\u9762\u677F\u4E2D\u67E5\u770B");
+      return text;
+    }
+  }));
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: "/api/zhishu/studio",
+    methods: ["POST"],
+    requestBody: "buffered",
+    async fetch(request2) {
+      if (request2.headers.get("content-type") !== "application/json") return new Response(null, { status: 415 });
+      const grant = await capture();
+      if (!grant?.studio) return new Response(null, { status: 401 });
+      try {
+        const result = await grant.studio.invoke(await request2.json(), request2.signal);
+        grant.controller.signal.throwIfAborted();
+        return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      } catch (error) {
+        const message = error instanceof z17.ZodError ? error.issues[0]?.message : error.message;
+        return Response.json({ message: String(message).slice(0, 350) }, { status: error instanceof PlatformError ? error.status : 422 });
+      }
+    }
+  }));
+  return { open: (grant) => openStudio(ctx, grant, expire) };
+}
+export {
+  mountStudio
+};

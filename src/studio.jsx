@@ -1,0 +1,327 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ArrowLeft, Download, Upload, Save, Undo2, Redo2, Play, Square, History, CloudUpload, Plus, Trash2, Workflow, ChevronRight, Settings2, Braces, MessageSquare, X } from 'lucide-react'
+import { WorkflowEditor } from './editor/WorkflowEditor.tsx'
+import { EditorStore, documentScope, savedDocument } from './editor/store.ts'
+import { ChecklistButton } from './editor/ChecklistButton.tsx'
+import { StepRunDialog } from './editor/StepRun.tsx'
+import { FeaturesPanel } from './editor/FeaturesPanel.tsx'
+import { EnvironmentPanel } from './editor/EnvironmentPanel.tsx'
+import { ConversationPanel } from './editor/ConversationPanel.tsx'
+import { Modal, MarkdownText } from './controls.jsx'
+import { call } from './business.jsx'
+import './studio.css'
+
+function Editor({ initial, catalog, et, t, leave, published }) {
+  const [store] = useState(() => new EditorStore(initial.document))
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const doc = snapshot.document
+  const [saved, markSaved] = useState(doc)
+  const last = useRef({ doc, hash: initial.hash })
+  const queue = useRef(Promise.resolve())
+  const [error, report] = useState('')
+  const [busy, wait] = useState(false)
+  const [access, setAccess] = useState('local')
+  const [versions, history] = useState([])
+  const [publishedVersion, notify] = useState(null)
+  const [panel, show] = useState('')
+  const [step, choose] = useState(null)
+  const [knowledge, setKnowledge] = useState(null)
+  const [progress, update] = useState({ events: [] })
+  const [run, follow] = useState(null)
+  const [query, setQuery] = useState('')
+  const id = initial.id
+  const save = useCallback(() => {
+    const operation = queue.current.then(async () => {
+      const current = store.getSnapshot().document
+      if (last.current.doc !== current) {
+        const { hash } = await studio('save', { id, hash: last.current.hash, document: savedDocument(current) })
+        last.current = { hash, doc: current }
+        markSaved(current); report('')
+      }
+      return { id, hash: last.current.hash }
+    })
+    queue.current = operation.catch(e => report(e.message))
+    return operation
+  }, [id, store])
+  useEffect(() => {
+    if (doc === saved) return
+    const timer = setTimeout(save, 850)
+    const warn = event => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => { clearTimeout(timer); window.removeEventListener('beforeunload', warn) }
+  }, [doc, saved, save])
+  useEffect(() => {
+    const controller = new AbortController()
+    const get = path => call('GET', path, null, controller.signal)
+    Promise.all([get('/knowledge/collections?page_size=100'), get('/knowledge/config')]).then(([page, config]) => {
+      setKnowledge({ datasets: page.items.map(item => ({ ...item, documents: item.document_count ?? 0,
+        economy: item.indexing_technique === 'economy', shared: item.editable === false })),
+      rerankModels: config.rerank_models ?? [],
+      fields: async ids => (await Promise.all(ids.map(key => get('/knowledge/collections/' + key + '/metadata'))))
+        .flatMap(row => row.fields) })
+    }).catch(e => { if (!controller.signal.aborted) report(e.message) })
+    return () => controller.abort()
+  }, [])
+  const models = useMemo(() => ({ groups: [{ id: 'platform', name: t('title'), models: catalog.models }] }), [catalog, t])
+  const agent = useMemo(() => ({ knowledge, choices: catalog.installed.map(row => ({
+    id: row.local, name: row.name, kind: row.kind, source: 'platform',
+  })), readPrompt: key => studio('resource', { id: key }) }), [catalog, knowledge])
+  const action = async fn => {
+    report(''); wait(true)
+    try { await fn() } catch (e) { report(e.message) } finally { wait(false) }
+  }
+  const close = () => show('')
+  const launch = (inputs, node, pool) => action(async () => {
+    const guid = await studio('debug', { ...await save(), inputs, node, pool })
+    choose(null); show('preview'); update({ state: 'running', events: [] }); follow(guid)
+  })
+  useEffect(() => {
+    if (!run) return
+    let cancelled = false, timer, offset = 0
+    async function read() {
+      try {
+        const reply = await studio('progress', { run, offset })
+        if (cancelled) return
+        offset += reply.events.length
+        update(old => ({ ...reply, events: [...old.events, ...reply.events] }))
+        if (reply.state === 'running') timer = setTimeout(read, 220)
+        else follow(null)
+      } catch (e) { if (!cancelled) { report(e.message); follow(null) } }
+    }
+    void read()
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [run])
+  const { traces, states, values } = useMemo(() => {
+    const traces = new Map(), states = new Map(), values = []
+    const status = { NodeRunStartedEvent: 'running', NodeRunFailedEvent: 'failed', NodeRunSucceededEvent: 'succeeded',
+      NodeRunExceptionEvent: 'exception' }
+    for (const { name, data, time } of progress.events) {
+      if (!status[name]) continue
+      const row = traces.get(data.id) ?? { start: time }
+      states.set(data.node_id, status[name])
+      traces.set(data.id, { ...row, ...data, state: status[name], elapsed: time - row.start })
+    }
+    for (const row of [...traces.values()].reverse()) {
+      for (const [name, value] of Object.entries(row.node_run_result?.outputs ?? {})) values.push({ nodeId: row.node_id, name, value })
+    }
+    values.push({ nodeId: 'sys', name: 'query', value: query })
+    return { traces: [...traces.values()], states, values }
+  }, [progress, query])
+  const trace = row => <details key={row.id} className="zs-trace">
+    <summary>{row.node_title} · {row.state === 'running' ? t('running') : row.elapsed + ' ms'} {row.error}</summary>
+    <pre>{JSON.stringify(row.node_run_result, null, 2)}</pre>
+  </details>
+  const fields = doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []
+  const sidebar = { store, t: et, readonly: false, close }
+  function selectPanel(key) { show(previous => previous === key ? '' : key) }
+  function publish() {
+    return action(async () => {
+      const result = await studio('publish', { ...await save(), access })
+      notify(result); published(); close()
+    })
+  }
+  return <section className="zs-studio">
+    <div className="zs-bar">
+      <Icon icon={ArrowLeft} label={t('back')} disabled={busy} onClick={() => action(async () => {
+        if (run && !window.confirm(t('leaveRun'))) return
+        if (run) await studio('stop', { run })
+        await save(); leave()
+      })}/>
+      <input aria-label={t('name')} maxLength={120} value={doc.app.name} onChange={event => {
+        const name = event.target.value
+        store.updateDocument(old => ({ ...old, app: { ...old.app, name } }))
+      }}/>
+      <small>{t(doc === saved ? 'saved' : 'dirty')}</small>
+      <Icon icon={Save} label={t('save')} onClick={() => action(save)} disabled={busy}/>
+      <Icon icon={Undo2} label={t('undo')} onClick={() => store.undo()} disabled={!snapshot.canUndo}/>
+      <Icon icon={Redo2} label={t('redo')} onClick={() => store.redo()} disabled={!snapshot.canRedo}/>
+      <Icon icon={Braces} label={t('vars')} onClick={() => selectPanel('vars')}/>
+      <Icon icon={MessageSquare} label={t('conversation')} onClick={() => selectPanel('conversation')}/>
+      <Icon icon={Settings2} label={t('features')} onClick={() => selectPanel('features')}/>
+      <Icon icon={Download} label={t('exportFile')} onClick={() => action(async () => {
+        const source = await studio('export', await save())
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(new Blob([source], { type: 'text/yaml' }))
+        link.download = doc.app.name + '.yml'; link.click()
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+      })}/>
+      <Icon icon={History} label={t('versions')} onClick={() => action(async () => {
+        history(await studio('versions', { id })); show('versions')
+      })}/>
+      <ChecklistButton store={store} platform t={et}/>
+      <button onClick={() => selectPanel('preview')}><Play size={14}/>{t('preview')}</button>
+      <button className="zs-primary" onClick={() => { setAccess('local'); show('publish') }}><CloudUpload size={15}/>{t('publish')}</button>
+    </div>
+    {error && <div role="alert">{error}<Icon icon={X} label={t('close')} onClick={() => report('')}/></div>}
+    {publishedVersion && <div className="zs-row" role="status">{t('versionSaved')}
+      {publishedVersion.state && <span>{publishedVersion.state}</span>}
+      {/^https?:\/\//.test(publishedVersion.url) && <a href={publishedVersion.url} target="_blank" rel="noopener noreferrer">{publishedVersion.url}</a>}
+      <Icon icon={X} label={t('close')} onClick={() => notify(null)}/></div>}
+    <WorkflowEditor store={store} t={et} models={models} agent={agent} readonly={false} run={states}
+      runStep={key => { if (!run) choose(key) }} lastRun={key => <div>{traces.filter(row => row.node_id === key).map(trace)}</div>}
+      aside={panel === 'vars' ? <EnvironmentPanel {...sidebar} configuredSecrets={[]}/> :
+        panel === 'conversation' ? <ConversationPanel {...sidebar}/> :
+        panel === 'features' ? <FeaturesPanel {...sidebar}/> :
+        panel === 'preview' ? <aside className="zs-debug">
+          <div className="zs-row"><strong>{t('preview')}</strong><Icon icon={X} label={t('close')} onClick={close}/></div>
+          <form className="zs-fields" onSubmit={e => {
+            e.preventDefault()
+            const data = Object.fromEntries(new FormData(e.currentTarget))
+            for (const field of fields) {
+              if (field.type === 'number' && data[field.variable]) data[field.variable] = Number(data[field.variable])
+              if (field.type === 'checkbox') data[field.variable] = data[field.variable] === 'on'
+            }
+            launch(data)
+          }}>
+            {fields.map(field => <label key={field.variable}>{field.label || field.variable}
+              {field.type === 'select' ? <select name={field.variable}>{field.options?.map(option => <option key={option}>{option}</option>)}</select>
+                : <input name={field.variable} type={['checkbox','number'].includes(field.type) ? field.type : 'text'} required={field.required}/>}</label>)}
+            <textarea name="sys.query" aria-label={t('ask')} placeholder={t('ask')} value={query} required={doc.app.mode === 'advanced-chat'}
+              onChange={e => setQuery(e.target.value)} rows={4}/>
+            {run ? <button type="button" onClick={() => action(() => studio('stop', { run }))}><Square size={14}/>{t('cancel')}</button>
+              : <button className="zs-primary" disabled={busy}><Play size={14}/>{t('run')}</button>}
+          </form>
+          {progress.state && <p role="status">{t(progress.state)}</p>}
+          {run && progress.approvals?.map(item => <section className="zs-interaction" key={item.id}>
+            <strong>{t('reviewCommand')}</strong><pre>{item.command}</pre>
+            <div className="zs-row">{[false,true].map(allowed =>
+              <button key={String(allowed)} disabled={busy} onClick={() => action(async () => {
+                await studio('decide', { run, approval:item.id, allowed })
+                update(current => ({ ...current, approvals:current.approvals?.filter(row=>row.id !== item.id) }))
+              })}>{allowed ? <Play size={14}/> : <X size={14}/>}{t(allowed ? 'allowOnce' : 'denyOnce')}</button>)}</div>
+          </section>)}
+          {traces.map(trace)}
+          {progress.error && <div role="alert">{progress.error}</div>}
+          {progress.warning && <div role="alert">{progress.warning}</div>}
+          {progress.outputs && <MarkdownText text={progress.outputs.answer ?? JSON.stringify(progress.outputs, null, 2)}/>}
+        </aside> : null}/>
+    {step && <StepRunDialog graph={store.graph} environment={documentScope(doc)} nodeId={step} values={values}
+      t={et} close={() => choose(null)} run={pool => launch({ 'sys.query': query }, step, pool)}/>}
+    <Modal open={panel === 'publish'} title={t('publish')} onClose={close} closeLabel={t('close')}>
+      <div className="zs-fields"><select aria-label={t('publish')} value={access} onChange={e => setAccess(e.target.value)}>
+        <option value="local">{t('localVersion')}</option><option value="owner">{t('owner')}</option>
+        <option value="signed-in">{t('publicApp')}</option>
+      </select>{error && <div role="alert">{error}</div>}<button disabled={busy} className="zs-primary" onClick={publish}>{t('confirm')}</button></div>
+    </Modal>
+    <Modal open={panel === 'versions'} title={t('versions')} onClose={close} closeLabel={t('close')}>
+      {!versions.length && t('none')}
+      {versions.map(row => <div key={row.id} className="zs-row">{new Date(row.created).toLocaleString()}
+        <button disabled={busy} onClick={() => action(async () => {
+          if (!window.confirm(t('confirmReplace'))) return
+          await save(); store.replace(await studio('version', { id, version: row.id })); await save(); close()
+        })}>{t('restore')}</button></div>)}
+    </Modal>
+  </section>
+}
+
+export const studioZh = {
+  local: '本地工作流', create: '新建工作流', importFile: '导入 YAML', exportFile: '导出 YAML', name: '工作流名称',
+  remove: '删除草稿及其本地版本', undo: '撤销', redo: '重做', close: '关闭', save: '保存', saved: '已保存', dirty: '未保存',
+  publish: '发布', localVersion: '保存本地版本', owner: '平台 · 仅本人', publicApp: '平台 · 登录用户可访问',
+  versions: '版本记录', restore: '恢复到草稿', preview: '预览', ask: '输入问题', vars: '环境变量', conversation: '会话变量',
+  features: '对话设置', install: '安装', update: '更新', uninstall: '移除', installed: '已安装', confirm: '确认',
+  confirmReplace: '确定覆盖当前草稿？', versionSaved: '版本已保存', cancelledRun: '已停止运行', result: '运行详情',
+  emptyDraft: '还没有本地工作流', importDraft: '导入为草稿', confirmLeave: '有未保存的修改，确定离开？',
+}
+export const studioEn = {
+  local: 'Local workflows', create: 'New workflow', importFile: 'Import YAML', exportFile: 'Export YAML', name: 'Workflow name',
+  remove: 'Delete draft and local versions', undo: 'Undo', redo: 'Redo', close: 'Close', save: 'Save', saved: 'Saved', dirty: 'Unsaved',
+  publish: 'Publish', localVersion: 'Save local version', owner: 'Platform · Only me', publicApp: 'Platform · Signed-in users',
+  versions: 'Version history', restore: 'Restore draft', preview: 'Preview', ask: 'Ask a question', vars: 'Environment variables',
+  conversation: 'Conversation variables', features: 'Chat settings', install: 'Install', update: 'Update', uninstall: 'Remove',
+  installed: 'Installed', confirm: 'Confirm', confirmReplace: 'Replace the current draft?', versionSaved: 'Version saved',
+  cancelledRun: 'Stopped', result: 'Run details', emptyDraft: 'No local workflows yet', importDraft: 'Import as draft',
+  confirmLeave: 'Discard unsaved changes?',
+}
+
+async function studio(action, fields = {}) {
+  const response = await fetch('/api/zhishu/studio', { method: 'POST', redirect: 'error',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...fields }) })
+  const data = await response.json().catch(() => null)
+  if (!response.ok) throw Object.assign(new Error(data?.message || 'HTTP ' + response.status), { status: response.status })
+  return data
+}
+
+export function MarketInstall({ selected, t }) {
+  const [installed, set] = useState(null)
+  const [busy, wait] = useState(true)
+  const [error, report] = useState('')
+  const [imported, opened] = useState('')
+  async function act(action) {
+    wait(true); report('')
+    try {
+      if (action === 'install') await studio('install', { id: selected.id })
+      if (action === 'uninstall') await studio('uninstall', { id: installed.local })
+      if (action === 'import') {
+        const source = await studio('resource', { id: installed.local })
+        opened((await studio('import', { source })).name)
+      }
+      set((await studio('list')).installed.find(row => row.resource_id === selected.resource_id))
+    } catch (e) { report(e.message) } finally { wait(false) }
+  }
+  useEffect(() => { void act('list') }, [selected.id])
+  return <div className="zs-row">
+    {installed && <span>{t('installed')} · {installed.version}</span>}
+    {installed?.issue && <span role="alert">{installed.issue}</span>}
+    {(installed?.issue || installed?.id !== selected.id) && <button disabled={busy} className="zs-primary" onClick={() => act('install')}>
+      <Download size={14}/>{t(installed ? 'update' : 'install')}</button>}
+    {installed?.kind === 'workflow' && <button disabled={busy} onClick={() => act('import')}>{t('importDraft')}</button>}
+    {installed && <button disabled={busy} onClick={() => act('uninstall')}><Trash2 size={14}/>{t('uninstall')}</button>}
+    {error && <span role="alert">{error}</span>}{imported && <span role="status">{t('saved')} · {imported}</span>}
+  </div>
+}
+
+function Icon({ label, icon: Glyph, ...props }) {
+  return <button type="button" aria-label={label} title={label} {...props}><Glyph size={16}/></button>
+}
+
+export function LocalWorkflows({ t, editorT, setEditing, published }) {
+  const [list, loaded] = useState(null)
+  const [draft, open] = useState(null)
+  const [error, report] = useState('')
+  const [creating, modal] = useState(false)
+  const file = useRef(null)
+  const [busy, wait] = useState(false)
+  const show = async (operation, fields) => {
+    wait(true); report('')
+    try {
+      if (operation === 'remove') await studio(operation, fields)
+      if (operation === 'list' || operation === 'remove') loaded(await studio('list'))
+      else {
+        const selected = await studio(operation, fields)
+        modal(false); open(selected); setEditing(true)
+      }
+    } catch (e) { report(e.status === 401 ? t('offline') : e.message) } finally { wait(false) }
+  }
+  useEffect(() => { void show('list') }, [])
+  if (draft) return <Editor initial={draft} catalog={list} t={t} et={editorT} published={published}
+    leave={() => { open(null); setEditing(false); void show('list') }}/>
+  if (!list && error) return <div role="alert">{error}</div>
+  return <div className="zs-page">
+    <div className="zs-row"><h2>{t('local')}</h2>
+      <input ref={file} type="file" hidden accept=".yml,.yaml,.json" onChange={async e => {
+        const source = e.target.files[0]
+        e.target.value = ''
+        if (source) await show('import', { source: await source.text() })
+      }}/>
+      <button disabled={busy || !list} onClick={() => file.current.click()}><Upload size={14}/>{t('importFile')}</button>
+      <button className="zs-primary" disabled={busy || !list} onClick={() => modal(true)}><Plus size={14}/>{t('create')}</button>
+    </div>
+    {error && !creating && <p role="alert">{error}</p>}
+    {list && !list.drafts.length && <p>{t('emptyDraft')}</p>}
+    {list?.drafts.map(row => <div className="zs-draft" key={row.id}>
+      <button className="zs-item" onClick={() => show('open', { id: row.id })}><Workflow size={18}/>
+        <strong>{row.name}</strong><small>{new Date(row.updated).toLocaleString()}</small><ChevronRight size={15}/></button>
+      <Icon label={t('remove')} icon={Trash2} disabled={busy} onClick={() => {
+        if (window.confirm(t('remove') + ' · ' + row.name + '?')) show('remove', { id: row.id, hash: row.hash })
+      }}/>
+    </div>)}
+    <Modal open={creating} onClose={() => modal(false)} closeLabel={t('close')} title={t('create')}>
+      <form className="zs-fields" onSubmit={e => {e.preventDefault(); void show('create', { name: new FormData(e.currentTarget).get('name') })}}>
+        <label>{t('name')}<input name="name" required autoFocus maxLength={120}/></label>
+        {error && <span role="alert">{error}</span>}
+        <button className="zs-primary" disabled={busy}>{t('confirm')}</button>
+      </form>
+    </Modal>
+  </div>
+}

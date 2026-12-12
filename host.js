@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { mountAccount } from './account.js'
 
 /** Required Harness services. */
-export const inject = ['skills', 'connection', 'credentials', 'llm']
+export const inject = ['skills', 'connection', 'credentials', 'llm', 'tools']
 
 /**
  * Register the packaged instructions without writing to the user's skill roots.
@@ -17,7 +17,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.skills.register({
     name: 'zhishu-platform',
     source: 'runtime',
-    description: '设计智枢工作流、知识库检索和 Chatbot 方案，检查节点连线与输入输出。',
+    description: '查询智枢知识库和工作流，检索资料，创建可编辑的工作流草稿，检查节点连线与输入输出。',
     path,
     content,
   }))

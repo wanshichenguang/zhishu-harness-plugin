@@ -1,12 +1,14 @@
 /** Platform grants stay with the Host. Only allowlisted display fields cross the account route. */
 import { createAdapter } from './model.js'
+import { platformRoute } from './platform.js'
+import { mountStudio } from './studio.js'
 
 const key = 'zhishu-plugin/account'
 const route = '/api/zhishu/account'
 
 function publicUser(user) {
   if (!user || typeof user.email !== 'string' || typeof user.display_name !== 'string') throw new Error('user')
-  return { email: user.email, name: user.display_name }
+  return { id: String(user.id), email: user.email, name: user.display_name }
 }
 
 function quotaWindows(quota) {
@@ -35,6 +37,7 @@ export function mountAccount(ctx, address) {
     return next
   }
   function detach() {
+    current?.studio?.close()
     current?.controller.abort()
     current = undefined
     registration?.()
@@ -74,6 +77,9 @@ export function mountAccount(ctx, address) {
     lifetime.signal.throwIfAborted()
     detach()
     current = grant
+    current.catalog = models
+    current.adapter = adapter
+    current.studio = studio.open(current)
     if (models.length) registration = ctx.llm.registerAdapter(['zhishu'], adapter)
     current.models = models.map(model => model.name)
   }
@@ -90,7 +96,14 @@ export function mountAccount(ctx, address) {
       else throw error
     }
   }
+  const studio = mountStudio(ctx, () => serialize(() => current), async grant => {
+    await serialize(async () => { if (current === grant) await clear() })
+  })
   void serialize(resume).catch(() => ctx.logger.warn('Zhishu account unavailable. Retry from the account panel.'))
+  ctx.effect(() => ctx.connection.fetch.register(platformRoute(
+    () => serialize(() => current),
+    grant => serialize(async () => { if (grant === current) await clear() }),
+  )))
 
   async function action(input) {
     const signedOut = { server, user: null }

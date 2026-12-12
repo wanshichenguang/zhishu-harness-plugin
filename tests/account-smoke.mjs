@@ -1,8 +1,10 @@
 /** Run with a disposable DSH_HOME, a packaged plugin already installed, and the official CLI entry as argv[2]. */
 import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
+import { zipSync, strToU8 } from 'fflate'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chromium } from 'playwright'
+import { chromium, _electron } from 'playwright'
 import { tmpdir } from 'node:os'
 import { resolve, relative, isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -14,6 +16,11 @@ assert(home && !home.startsWith('..') && !isAbsolute(home), 'A disposable profil
 const user = { id: '1', email: 'qa@example.test', display_name: 'QA Zhishu' }
 let chats = 0
 let loaded = false
+let cancelled = false
+let interaction = 'approval'
+const content = '---\nname: qa-skill\ndescription: QA description\n---\nQA preview'
+const zip_base64 = Buffer.from(zipSync({ 'SKILL.md': strToU8(content), 'references/help.md': strToU8('QA guide') })).toString('base64')
+const sha256 = createHash('sha256').update('{"content": ' + JSON.stringify(content) + ', "zip_base64": "' + zip_base64 + '"}').digest('hex')
 const server = createServer(async (req, res) => {
   let data = ''
   for await (const part of req) data += part
@@ -22,6 +29,71 @@ const server = createServer(async (req, res) => {
   if (path === '/auth/login' && JSON.parse(data).password === 'test-only') return reply({ user, access_token: 'dummy-grant' })
   if (req.headers.authorization !== 'Bearer dummy-grant') return res.writeHead(401).end()
   if (path === '/me') return reply(user)
+  if (path === '/model-requests?page=1') return reply({ total:1, items:[{ id:'11', model_id:'qa', state:'succeeded',
+    input_tokens:120, output_tokens:17, actual_cny:'0.021', created_at:new Date().toISOString() }] })
+  const app = { id: 'df5056aa-556d-4049-9b9a-235290fceb08', name: 'Example chatbot', description: 'Test',
+    inputs: [{ variable: 'sys.query', label: 'Message', type: 'paragraph', required: true }] }
+  if (path === '/workflow-apps' && req.method === 'POST') {
+    const body = JSON.parse(data)
+    assert.equal(body.name, 'QA draft edited')
+    assert.equal(body.access, 'owner')
+    assert.match(body.snapshot.source, /QA draft edited/)
+    return reply({ ...app, review_state: 'private' })
+  }
+  if (path === '/workflow-apps' || path === '/workflow-apps/catalog') return reply({ items: [app] })
+  if (path === '/workflow-apps/' + app.id) return reply(app)
+  if (path === '/workflow-apps/' + app.id + '/runs') {
+    assert.equal(JSON.parse(data).inputs['sys.query'], 'QA request')
+    return reply({ id: app.id, state: 'running' })
+  }
+  if (path.endsWith('/runs/' + app.id + '/cancel')) { cancelled = true; return reply({}) }
+  const runPath = '/workflow-apps/' + app.id + '/runs/' + app.id
+  if (path === runPath + '/approvals/' + app.id) {
+    assert.deepEqual(JSON.parse(data), { allowed:false })
+    interaction = 'question'
+    return reply(null)
+  }
+  if (path === runPath + '/questions/' + app.id) {
+    assert.deepEqual(JSON.parse(data), { answer:'QA summary' })
+    interaction = 'done'
+    return reply(null)
+  }
+  if (path === runPath && interaction !== 'done') return reply({ id:app.id, state:'running',
+    approvals:interaction === 'approval' ? [{approval_id:app.id,command:'QA command'}] : [],
+    questions:interaction === 'question' ? [{question_id:app.id,question:'Choose format',options:['QA summary','Full text']}] : [] })
+  if (path.endsWith('/runs/' + app.id)) return reply(cancelled ? { id: app.id, state: 'cancelled' }
+    : { id: app.id, state: 'succeeded', outputs: { answer: 'Workflow complete' } })
+  const skill = { name: 'QA skill', id: '2', resource_id: '12', slug: 'qa-skill', kind: 'skill', state: 'published',
+    description: 'QA description', sha256, version: '1.0', download_users: 3 }
+  if (path.startsWith('/resources?')) return reply({ items: [skill], total: 1 })
+  if (path === '/resources/2' || path === '/resources/2/pull') return reply({ ...skill, payload: { content, zip_base64 } })
+  const collection = { id: '12', name: 'Example knowledge', owner_id: '1', indexing_technique: 'high_quality',
+    share_state: 'private', description: 'QA', metadata: [], revision: 1,
+    processing: { image_mode: 'embedding', description_prompts: [], background: '' },
+    retrieval_settings: { search_method: 'hybrid_search', top_k: 5 },
+    chunk_settings: { mode: 'semantic', separator: '', max_chars: 1000, overlap: 100, clean_whitespace: true } }
+  const file = { id: '23', name: 'QA.md', display_status: 'available', enabled: true, created_at: new Date().toISOString(),
+    chunk_settings: { mode: 'semantic' }, chunk_count: 1, word_count: 60, doc_metadata: {}, revision: 1 }
+  if (path === '/storage') return reply({ documents: 1, limits: { max_bytes: 20000, max_documents: 12 }, used_bytes: 1000, pending_cleanup_bytes: 0 })
+  if (path === '/knowledge/config') return reply({ embedding_model: 'vl', upload_max_bytes: 20000, semantic_body_limit: 1200, caption_models: [] })
+  if (path.startsWith('/knowledge/collections/12/queries')) return reply({ items: [], total: 0 })
+  if (path === '/knowledge/search') {
+    assert.deepEqual(JSON.parse(data).collection_ids, ['12'])
+    return reply({ items: [{ id: '2', score: 0.97, content: 'QA retrieval match', name: 'QA.md', child_chunks: [], asset_ids: [] }] })
+  }
+  if (path === '/knowledge/preview') {
+    const upload = JSON.parse(data)
+    assert.equal(Buffer.from(upload.file_base64, 'base64').toString(), 'QA source')
+    assert.equal(upload.settings.mode, 'semantic')
+    return reply({ total: 1, items: [{ position: 0, content: 'Parsed QA chunk' }], asset_previews: {}, preparation_id: 'prepared' })
+  }
+  if (path.startsWith('/knowledge/collections?')) return reply({ items: [collection], total: 1 })
+  if (path === '/knowledge/collections/12') return reply(collection)
+  if (path.startsWith('/knowledge/documents?')) return reply({ items: [file], total: 1 })
+  if (path === '/knowledge/documents/23') return reply(file)
+  if (path.startsWith('/knowledge/documents/23/chunks?')) return reply({ document: file, items: [
+    { id: '1', position: 1, keywords: [], content: '| Item | Qty |\n|---|---|\n| Widget | 4 |', enabled: true, hit_count: 0, word_count: 30 },
+  ], total: 1 })
   if (path === '/auth/logout') return reply({})
   if (path === '/models') return reply([{ id: 'qa', name: 'Zhishu Sample', contextWindow: 128000, input: ['text'] }])
   if (path === '/quota') return reply({ windows: [18000, 604800].map(period_seconds =>
@@ -34,6 +106,15 @@ const server = createServer(async (req, res) => {
   if (body.stop?.includes('interrupt')) return res.end('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n')
   const tool = body.messages.find(msg => msg.tool_call_id === 'call_zhishu')
   if (tool) loaded = tool.content.includes('智枢方案设计')
+  const listed = body.messages.find(msg => msg.tool_call_id === 'call_workflows')
+  if (tool && !listed) {
+    assert(body.tools.some(item => item.function.name === 'zhishu_platform'))
+    const call = { index: 0, id: 'call_workflows', type: 'function',
+      function: { name: 'zhishu_platform', arguments: JSON.stringify({ action: 'workflows' }) } }
+    res.write('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [call] } }] }) + '\n\n')
+    return res.end('data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+  }
+  if (listed) assert.match(listed.content, /QA draft edited/)
   if (!tool && body.tools?.some(item => item.function.name === 'skill')) {
     const call = { index: 0, id: 'call_zhishu', type: 'function',
       function: { name: 'skill', arguments: JSON.stringify({ name: 'zhishu-platform' }) } }
@@ -50,8 +131,27 @@ await once(server, 'listening')
 const launch = () => spawn(process.execPath, [process.argv[2], '--profile', 'web', '--host', '127.0.0.1', '--port', '0', '--no-open'], {
   env: { ...process.env, ZHISHU_PLATFORM_URL: 'http://127.0.0.1:' + server.address().port }, windowsHide: true,
 })
-let browser, page, cli = launch()
-const timer = setTimeout(() => cli.kill(), 50000)
+const desktop = process.argv[2].endsWith('.exe')
+let browser, page, cli = desktop ? null : launch()
+async function launchDesktop() {
+  const app = await _electron.launch({ executablePath:process.argv[2],
+    args:['--user-data-dir=' + resolve(process.env.DSH_HOME, 'user-data'), '--lang=zh-CN'],
+    env:{ ...process.env, ZHISHU_PLATFORM_URL:'http://127.0.0.1:' + server.address().port } })
+  browser = app
+  page = await app.firstWindow()
+  page.setDefaultTimeout(12000)
+  const welcome = app.windows().find(p => p !== page) ?? await app.waitForEvent('window', {timeout:16000})
+  await welcome.getByRole('button',{name:'添加 API Key',exact:true}).click()
+  await welcome.getByRole('button',{name:'稍后配置',exact:true}).click()
+  await page.getByText('智枢',{exact:true}).first().waitFor()
+}
+async function closeDesktop() {
+  const app = browser
+  browser = null
+  const stop = setTimeout(() => app.process().kill(), 3500)
+  try { await app.close() } finally { clearTimeout(stop) }
+}
+const timer = setTimeout(() => desktop ? browser?.process().kill() : cli.kill(), 120000)
 try {
   const ready = () => new Promise((resolveUrl, reject) => {
     for (const stream of [cli.stdout, cli.stderr]) stream.on('data', chunk => {
@@ -60,21 +160,28 @@ try {
     })
     cli.once('exit', () => reject(new Error('Harness exited before listening')))
   })
-  const url = await ready()
-  browser = await chromium.launch()
-  page = await browser.newPage({ locale: 'zh-CN' })
-  page.setDefaultTimeout(6000)
   const exact = text => page.getByText(text, { exact: true }).first()
   const account = async () => {
     await exact('智枢').click()
     await exact('平台账号').click()
   }
-  await page.goto(url)
-  await exact('继续').or(exact('添加 API Key')).first().waitFor()
-  if (await exact('继续').isVisible()) await exact('继续').click()
-  await exact('添加 API Key').click()
-  await exact('稍后配置').click()
+  if (desktop) await launchDesktop()
+  else {
+    const url = await ready()
+    browser = await chromium.launch()
+    page = await browser.newPage({ locale: 'zh-CN' })
+    page.setDefaultTimeout(6000)
+    await page.goto(url)
+    await exact('继续').or(exact('添加 API Key')).first().waitFor()
+    if (await exact('继续').isVisible()) await exact('继续').click()
+    await exact('添加 API Key').click()
+    await exact('稍后配置').click()
+  }
   await account()
+  if (desktop) {
+    await exact('QA Zhishu').or(exact('登录智枢')).first().waitFor()
+    if (await exact('QA Zhishu').isVisible()) await exact('退出登录').click()
+  }
   await page.locator('input[name=email]').fill(user.email)
   await page.locator('input[name=password]').fill('invalid')
   await exact('登录智枢').click()
@@ -82,6 +189,7 @@ try {
   await page.locator('input[name=password]').fill('test-only')
   await exact('登录智枢').click()
   await exact('QA Zhishu').waitFor()
+  await exact('¥0.021').waitFor()
   assert.equal(await page.getByText('剩余 8.50').count(), 2)
   if (process.env.ZHISHU_SCREENSHOTS) {
     for (const width of [1280, 390]) {
@@ -96,25 +204,107 @@ try {
     await page.setViewportSize({ width: 1280, height: 810 })
   }
   console.log('account and quota verified')
-  await page.close()
-  const exited = once(cli, 'exit')
-  cli.kill()
-  await exited
-  cli = launch()
-  page = await browser.newPage({ locale: 'zh-CN' })
-  page.setDefaultTimeout(8000)
-  await page.goto(await ready())
-  await exact('智枢').waitFor()
-  if (await exact('添加 API Key').isVisible()) {
-    await exact('添加 API Key').click()
-    await exact('稍后配置').click()
+  if (desktop) {
+    await closeDesktop()
+    await launchDesktop()
+  } else {
+    await page.close()
+    const exited = once(cli, 'exit')
+    cli.kill()
+    await exited
+    cli = launch()
+    page = await browser.newPage({ locale: 'zh-CN' })
+    page.setDefaultTimeout(8000)
+    await page.goto(await ready())
+    await exact('智枢').waitFor()
+    if (await exact('添加 API Key').isVisible()) {
+      await exact('添加 API Key').click()
+      await exact('稍后配置').click()
+    }
   }
   await account()
   await exact('QA Zhishu').waitFor()
   console.log('login restored')
+  page.on('pageerror', error => console.error(error.message))
+  const tab = name => page.locator('.zs-main > nav').getByText(name, { exact: true }).click()
+  await tab('工作流')
+  const studio = page.locator('.zs-studio')
+  await exact('新建工作流').click()
+  await page.getByLabel('工作流名称').fill('QA draft')
+  await exact('确认').click()
+  await studio.locator('.react-flow__node').nth(2).waitFor()
+  await studio.getByLabel('工作流名称').fill('QA draft edited')
+  await studio.locator('.react-flow__node[data-id="llm"]').click()
+  if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({ path: resolve(process.env.ZHISHU_SCREENSHOTS, 'canvas.png') })
+  await studio.getByText('预览', {exact:true}).click()
+  await studio.locator('.zs-debug textarea').fill('Test preview')
+  await studio.locator('.zs-debug button.zs-primary').click()
+  await studio.locator('.zs-debug').getByText('Sample title', {exact:true}).waitFor()
+  assert.equal(await studio.locator('.zs-debug .zs-trace').count(), 3)
+  await studio.locator('.zs-bar').getByText('发布').click()
+  await studio.locator('dialog[open] select').selectOption('owner')
+  await studio.locator('dialog[open]').getByText('确认').click()
+  await studio.getByText('版本已保存').waitFor()
+  await studio.locator('.zs-bar button').first().click()
+  await exact('QA draft edited').waitFor()
+  await exact('Example chatbot').click()
+  await page.locator('.zs-fields textarea').fill('QA request')
+  await exact('运行').click()
+  await exact('QA command').waitFor()
+  await exact('拒绝').click()
+  await exact('QA summary').click()
+  await exact('提交回答').click()
+  await exact('Workflow complete').waitFor()
+  assert.equal(interaction,'done')
+  await exact('运行').click()
+  await page.locator('.zs-fields').getByText('停止', { exact: true }).click()
+  await exact('已停止').waitFor()
+  assert(cancelled)
+  await tab('应用广场')
+  await exact('Example chatbot').waitFor()
+  await tab('资源市场')
+  await exact('QA skill').click()
+  await page.getByText('QA preview').first().waitFor()
+  await exact('安装').click()
+  await page.getByText('已安装 · 1.0').waitFor()
+  await exact('移除').click()
+  await exact('安装').waitFor()
+  await tab('知识库')
+  await exact('Example knowledge').click()
+  await exact('召回测试').click()
+  await page.locator('.zs-page textarea').first().fill('QA question')
+  await exact('测试').click()
+  await exact('QA retrieval match').waitFor()
+  await exact('文档').click()
+  await exact('添加文件').click()
+  await page.locator('input[type=file]').setInputFiles({ name: 'example.md', mimeType: 'text/markdown', buffer: Buffer.from('QA source') })
+  await exact('下一步').click()
+  await exact('解析并预览分段').click()
+  await exact('Parsed QA chunk').waitFor()
+  if (process.env.ZHISHU_SCREENSHOTS) {
+    await page.screenshot({ path: resolve(process.env.ZHISHU_SCREENSHOTS, 'preview.png') })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.keyboard.press('Escape')
+    await exact('解析并预览分段').click({ trial: true })
+    await page.waitForFunction(() => document.elementFromPoint(32, 500)?.closest('.zs-main'))
+    await page.screenshot({ path: resolve(process.env.ZHISHU_SCREENSHOTS, 'preview-mobile.png'), animations: 'disabled' })
+    await page.setViewportSize({ width: 1280, height: 810 })
+  }
+  await tab('工作流')
+  await tab('知识库')
+  await exact('Example knowledge').click()
+  await page.getByRole('button', { name: '操作 QA.md' }).click()
+  await page.getByRole('menuitem').first().waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByText('QA.md', { exact: false }).first().click()
+  await page.locator('.zs-markdown td').getByText('Widget').first().waitFor()
+  console.log('workflow, gallery, market and knowledge verified')
   await exact('新会话').click()
-  await exact('请选择模型').click()
-  await exact('Zhishu Sample').click()
+  await exact('请选择模型').or(exact('Zhishu Sample')).first().waitFor()
+  if (await exact('请选择模型').isVisible()) {
+    await exact('请选择模型').click()
+    await exact('Zhishu Sample').click()
+  }
   const editor = page.locator('[contenteditable=true]').first()
   await editor.fill('hello')
   await editor.press('Enter')
@@ -124,27 +314,34 @@ try {
   await account()
   await exact('退出登录').click()
   await exact('登录智枢').waitFor()
+  assert.equal(await page.evaluate(async () => (await fetch('/api/zhishu/platform', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'GET', path: '/knowledge/collections' }),
+  })).status), 401)
   await exact('新会话').click()
   await exact('请选择模型').waitFor()
-  await exact('添加 API Key').click()
-  await exact('稍后配置').click()
+  if (!desktop) {
+    await exact('添加 API Key').click()
+    await exact('稍后配置').click()
+  }
   await exact('请选择模型').click()
   await exact('Zhishu Sample').waitFor({ state: 'hidden' })
   console.log('logout verified')
   const { createAdapter } = await import(pathToFileURL(resolve(process.env.DSH_HOME,
-    'profiles/web/node_modules/@zhishu/dsh-plugin/model.js')))
+    'profiles', desktop ? 'desktop' : 'web', 'node_modules/@zhishu/dsh-plugin/model.js')))
   const adapter = createAdapter({ controller: new AbortController(), token: 'dummy-grant',
     base: 'http://127.0.0.1:' + server.address().port + '/api/v1/client' }, [], () => {})
   await assert.rejects(Array.fromAsync(adapter.stream({ model: 'qa', messages: [], stop: ['interrupt'] })),
     /Incomplete Zhishu stream/)
   console.log('truncated stream rejected')
 } catch (err) {
-  if (page) console.error((await page.locator('body').innerText()).slice(-560))
+  if (page && !page.isClosed()) console.error((await page.locator('body').innerText()).slice(-560))
   throw err
 } finally {
   clearTimeout(timer)
-  await browser?.close()
-  cli.kill()
+  if (desktop && browser) await closeDesktop()
+  else await browser?.close()
+  cli?.kill()
   server.close()
   server.closeAllConnections()
 }

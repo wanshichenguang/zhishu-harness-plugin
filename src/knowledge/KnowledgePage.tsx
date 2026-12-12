@@ -1,0 +1,167 @@
+/** Knowledge application (V36 P3): knowledge bases, creation, documents, chunks, retrieval testing and settings. */
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Button, EmptyState, fileSizeText, IconPlusOutlineRegular, InlineNotice, Input, PageShell,
+} from '../controls.jsx'
+type PlatformAccount = { user: { id: string } | null }
+import { knowledgeApi, type Dataset, type KnowledgeCall, type KnowledgeConfig, type Page, type Storage } from './knowledge-api.ts'
+import { KnowledgeCreate } from './KnowledgeCreate.tsx'
+import { KnowledgeDataset, type DatasetTab } from './KnowledgeDataset.tsx'
+import { KnowledgeDocument } from './KnowledgeDocument.tsx'
+import { Pager, message } from './KnowledgeForms.tsx'
+import type { KnowledgeKey } from './knowledge-locales.ts'
+import css from './KnowledgePage.module.css'
+
+/** Authenticated knowledge operations supplied by the plugin. */
+export interface KnowledgeInjected {
+  account: () => Promise<PlatformAccount>
+  call: KnowledgeCall
+  image: (id: string) => Promise<string>
+  subscribeAccount: (listener: () => void) => () => void
+  t: (key: KnowledgeKey) => string
+}
+
+/** Where the page is. */
+type View =
+  | { kind: 'list' }
+  | { kind: 'create'; dataset?: Dataset }
+  | { kind: 'dataset'; id: string; tab: DatasetTab }
+  | { kind: 'document'; datasetId: string; documentId: string }
+
+const SHARE_TAG: Partial<Record<Dataset['share_state'], KnowledgeKey>> = { pending: 'sharePending', published: 'sharePublished' }
+
+/**
+ * Render knowledge bases and their pages without changing conversation selection.
+ * @param props - page runtime and authenticated operations.
+ * @returns the knowledge application.
+ */
+export function KnowledgePage(props: KnowledgeInjected) {
+  const { t, call, image, account: readAccount, subscribeAccount } = props
+  const api = useMemo(() => knowledgeApi(call), [call])
+  const [account, setAccount] = useState<PlatformAccount | null>(null)
+  const [config, setConfig] = useState<KnowledgeConfig | null>(null)
+  const [storage, setStorage] = useState<Storage | null>(null)
+  const [datasets, setDatasets] = useState<Page<Dataset> | null>(null)
+  const [dataset, setDataset] = useState<Dataset | null>(null)
+  const [view, setView] = useState<View>({ kind: 'list' })
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('')
+  const [page, setPage] = useState(1)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [revision, setRevision] = useState(0)
+  const generation = useRef(0)
+  const refresh = () => { setRevision(value => value + 1) }
+
+  useEffect(() => subscribeAccount(() => {
+    generation.current++
+    setAccount(null); setConfig(null); setDatasets(null); setDataset(null); setStorage(null); setView({ kind: 'list' }); refresh()
+  }), [subscribeAccount])
+
+  useEffect(() => {
+    const token = ++generation.current
+    setLoading(true); setError('')
+    void (async () => {
+      const current = await readAccount()
+      if (token !== generation.current) return
+      setAccount(current)
+      if (!current.user) return
+      const [platform, usage, list] = await Promise.all([api.config(), api.storage(), api.datasets(filter, page)])
+      if (token !== generation.current) return
+      setConfig(platform); setStorage(usage); setDatasets(list)
+    })().catch((failure: unknown) => { if (token === generation.current) setError(message(failure, t('unavailable'))) })
+      .finally(() => { if (token === generation.current) setLoading(false) })
+  }, [api, readAccount, filter, page, revision, t])
+
+  // The dataset shown by the dataset and document views, with its metadata fields.
+  const datasetId = view.kind === 'dataset' ? view.id : view.kind === 'document' ? view.datasetId : null
+  useEffect(() => {
+    if (!datasetId) { setDataset(null); return }
+    let active = true
+    void api.dataset(datasetId).then((value) => { if (active) setDataset(value) })
+      .catch((failure: unknown) => { if (active) setError(message(failure, t('unavailable'))) })
+    return () => { active = false }
+  }, [api, datasetId, t])
+
+  const editable = Boolean(dataset && (dataset.editable ?? dataset.owner_id === account?.user?.id))
+  const openDataset = (id: string, tab: DatasetTab = 'documents') => { setError(''); setView({ kind: 'dataset', id, tab }) }
+  const toList = () => { setView({ kind: 'list' }); refresh() }
+
+  let body
+  if (loading && !datasets) body = <p className={css.loading} role="status">{t('loading')}</p>
+  else if (!account?.user) body = <EmptyState title={t('login')} description={t('loginHint')} />
+  else if (!config) body = error
+    ? <InlineNotice tone="error">{error}</InlineNotice>
+    : <p className={css.loading} role="status">{t('loading')}</p>
+  else if (view.kind === 'create') {
+    body = <KnowledgeCreate api={api} config={config} t={t} dataset={view.dataset} image={image}
+      cancel={() => { if (view.dataset) openDataset(view.dataset.id); else toList() }}
+      done={(created) => { refresh(); openDataset(created.id) }} />
+  } else if (view.kind === 'dataset' && dataset?.id === view.id) {
+    body = <KnowledgeDataset image={image} api={api} config={config} dataset={dataset} editable={editable} tab={view.tab} t={t}
+      setTab={(tab) => { setView({ ...view, tab }) }}
+      back={toList}
+      open={(documentId) => { setView({ kind: 'document', datasetId: dataset.id, documentId }) }}
+      addFiles={() => { setView({ kind: 'create', dataset }) }}
+      changed={(value) => { if (value) setDataset(value); else toList() }} />
+  } else if (view.kind === 'document' && dataset?.id === view.datasetId) {
+    body = <KnowledgeDocument key={view.documentId} api={api} dataset={dataset} documentId={view.documentId} fields={dataset.metadata ?? []}
+      editable={editable} t={t} image={image} back={() => { openDataset(dataset.id) }} />
+  } else if (view.kind !== 'list') body = <div className={css.empty} role="status">{error || t('loading')}</div>
+  else {
+    body = <>
+      {storage && <section className={css.metrics}>
+        <div><span>{t('documents')}</span><strong>{storage.documents}<small> / {storage.limits.max_documents ?? t('unlimited')}</small></strong></div>
+        <div><span>{t('storage')}</span><strong>{fileSizeText(storage.used_bytes)}<small> / {storage.limits.max_bytes === null ? t('unlimited') : fileSizeText(storage.limits.max_bytes)}</small></strong>
+          <progress max={storage.limits.max_bytes ?? Math.max(storage.used_bytes, 1)} value={storage.used_bytes} /></div>
+        <div><span>{t('cleanup')}</span><strong>{fileSizeText(storage.pending_cleanup_bytes)}</strong></div>
+      </section>}
+      {error && <InlineNotice tone="error">{error}</InlineNotice>}
+      {datasets && datasets.items.length === 0 && !filter
+        ? <EmptyState title={t('empty')} description={t('emptyHint')}
+          primaryAction={<Button variant="primary" size="sm" onClick={() => { setView({ kind: 'create' }) }}>{t('create')}</Button>} />
+        : <section className={css.cards}>
+          {datasets?.items.map(item => <button className={css.card} key={item.id} onClick={() => { openDataset(item.id) }}>
+            <span className={css.book} aria-hidden="true">{item.icon || '📚'}</span>
+            <strong>{item.name}</strong>
+            <p>{item.description || '—'}</p>
+            <footer>
+              <span>{item.document_count ?? 0} {t('documents')} · {item.word_count ?? 0} {t('words')}</span>
+              <span>{item.owner_id === account.user?.id ? t('mine') : item.owner_name}{SHARE_TAG[item.share_state] && ` · ${t(SHARE_TAG[item.share_state] as KnowledgeKey).split(/[:：]/)[0]}`}</span>
+            </footer>
+            <small className={css.cardMeta}>{t(item.indexing_technique === 'economy' ? 'economy' : 'highQuality')}{item.indexing_technique === 'high_quality' && ` · ${item.embedding_model}`}</small>
+          </button>)}
+        </section>}
+      {filter && datasets?.total === 0 && <EmptyState title={t('noResults')} />}
+      {datasets && <Pager page={page} total={datasets.total} size={30} setPage={setPage} t={t} />}
+    </>
+  }
+  if (view.kind === 'list' || !account?.user) {
+    return <PageShell title={t('title')} description={t('intro')} width="wide"
+      actions={account?.user ? <>
+        <Button variant="outline" size="sm" disabled={loading} onClick={refresh}>{t('refresh')}</Button>
+        <Button variant="primary" size="sm" icon={<IconPlusOutlineRegular size={13} />}
+          onClick={() => { setView({ kind: 'create' }) }}>{t('create')}</Button>
+      </> : undefined}
+      toolbar={account?.user ? (
+        <form className={css.searchForm} onSubmit={(event) => { event.preventDefault(); setFilter(query); setPage(1) }}>
+          <Input aria-label={t('search')} placeholder={t('search')} value={query} maxLength={120}
+            onChange={(event) => { setQuery(event.target.value) }} />
+          <Button variant="outline" size="sm" onClick={() => { setFilter(query); setPage(1) }}>{t('search')}</Button>
+        </form>
+      ) : undefined}>
+      {body}
+    </PageShell>
+  }
+  // Each sub-view owns its own PageShell: the dataset name or wizard step as the
+  // title, the tab strip or step list in its toolbar, and the list as the back
+  // target. Until the dataset a sub-view needs has loaded, the fallback below
+  // keeps the shell and reports why it could not open.
+  const subview = config !== null && (view.kind === 'create'
+    || view.kind === 'dataset' && dataset?.id === view.id
+    || view.kind === 'document' && dataset?.id === view.datasetId)
+  if (subview) return <>{body}</>
+  return <PageShell title={t('title')} width="wide" back={{ label: t('back'), onClick: toList }}>
+    {body}
+  </PageShell>
+}

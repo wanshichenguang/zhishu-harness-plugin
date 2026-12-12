@@ -1,0 +1,332 @@
+/** Account-scoped workflow drafts, immutable versions and resource installations. */
+import { DatabaseSync } from 'node:sqlite'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { parseDocument } from 'yaml'
+import { z } from 'zod'
+import { unzipSync } from 'fflate'
+import { PlatformError } from './errors.ts'
+import { blankWorkflowDocument, normalizeWorkflowDocument, workflowDocumentHash, extractWorkflowSecrets,
+  exportWorkflowDsl, readWorkflowDsl, workflowEngineSource } from './workflow-dsl.ts'
+import { collectWorkflowPublication, platformWorkflowSource } from './workflow-publication.ts'
+import { workflowGraph } from './workflow-graph.ts'
+import { debugGraph } from './debug.js'
+import { resolveMcp } from './mcp.js'
+import { searchKnowledge } from './workflow-knowledge.ts'
+
+function fail(message) { throw new PlatformError(422, message) }
+const id = z.uuid()
+const title = z.string().trim().min(1).max(120)
+const decimal = z.string().regex(/^[1-9]\d{0,17}$/)
+const cleanDocument = value => {
+  const { document, secrets } = extractWorkflowSecrets(normalizeWorkflowDocument(value))
+  if (secrets.size) fail('请移除明文密钥后再保存或导入')
+  return document
+}
+
+function verifiedPayload(record) {
+  const payload = z.strictObject({ content: z.string().max(8000000), zip_base64: z.string().max(2800000).optional() }).parse(record.payload)
+  // The platform hashes Python json.dumps(sort_keys=True, ensure_ascii=False).
+  const canonical = '{' + Object.keys(payload).sort().map(k => JSON.stringify(k) + ': ' + JSON.stringify(payload[k])).join(', ') + '}'
+  if (createHash('sha256').update(canonical).digest('hex') !== record.sha256) fail('资源摘要校验失败，请刷新后重试')
+  if ((record.kind === 'skill') !== Boolean(payload.zip_base64)) fail('资源类型与文件格式不匹配')
+  return payload
+}
+
+function unpackSkill(location, info, content) {
+  const seen = new Set()
+  let total = 0
+  const files = unzipSync(Buffer.from(info.zip, 'base64'), { filter(entry) {
+    const name = entry.name.replace(/\/$/, '')
+    const key = name.toLowerCase()
+    total += entry.originalSize
+    if (seen.size >= 100 || total > 10485760 || entry.originalSize > 2097152 || name.length > 240 ||
+        seen.has(key) || name.split('/').some(p => !p || /[. ]$|[\\:\0]|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p))) fail('技能压缩包格式无效')
+    seen.add(key)
+    return !entry.name.endsWith('/')
+  } })
+  const roots = Object.keys(files).filter(name => /(^|\/)skill\.md$/i.test(name))
+  if (roots.length !== 1) fail('未找到唯一的 SKILL.md')
+  const prefix = roots[0].slice(0, -8)
+  if ((prefix && prefix !== info.slug + '/') || Object.keys(files).some(name => !name.startsWith(prefix)) ||
+      new TextDecoder('utf-8', {fatal:true}).decode(files[roots[0]]).replaceAll('\r\n', '\n') !== content) fail('技能包内容不匹配')
+  const root = mkdtempSync(join(location, 'skill-'))
+  const dispose = () => rmSync(root, { recursive:true, force:true })
+  try {
+    for (const [name, bytes] of Object.entries(files)) {
+      const path = join(root, name.slice(prefix.length))
+      mkdirSync(dirname(path), { recursive:true })
+      writeFileSync(path, bytes, { flag:'wx' })
+    }
+    return { root, path: join(root, roots[0].slice(prefix.length)), dispose }
+  } catch (error) { dispose(); throw error }
+}
+
+function openStudio(ctx, grant, expire) {
+  const account = createHash('sha256').update(grant.base + ':' + grant.user.id).digest('hex')
+  const location = join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'zhishu', account)
+  mkdirSync(location, { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(join(location, 'studio.sqlite'))
+  db.exec(`PRAGMA busy_timeout=3000;
+    CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, name TEXT, hash TEXT, doc TEXT, updated INTEGER);
+    CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, draft TEXT, hash TEXT, doc TEXT, created INTEGER, url TEXT);
+    CREATE TABLE IF NOT EXISTS installed(id TEXT PRIMARY KEY, family TEXT UNIQUE, info TEXT, content TEXT);
+  `)
+  const runs = new Map(), skills = new Map()
+  const check = () => grant.controller.signal.throwIfAborted()
+  function draft(key) {
+    const row = db.prepare('SELECT * FROM drafts WHERE id=?').get(id.parse(key))
+    if (!row) fail('草稿不存在')
+    return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name }
+  }
+  function create(document) {
+    const key = randomUUID()
+    db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)').run(key, title.parse(document.app.name),
+      workflowDocumentHash(document), JSON.stringify(document), Date.now())
+    return draft(key)
+  }
+  function resource(key) {
+    const row = db.prepare('SELECT * FROM installed WHERE id=?').get(id.parse(key))
+    if (!row) fail('资源尚未安装')
+    const info = JSON.parse(row.info)
+    return { id: row.id, kind: info.kind, name: info.name, resource: info, content: row.content }
+  }
+  function bindSkill(key, info, content) {
+    if (info.kind !== 'skill') return
+    const name = 'zs-' + info.slug.replaceAll('_', '-')
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || name.length > 64) fail('技能名称不符合 Harness 规范')
+    const files = unpackSkill(location, info, content)
+    try {
+      skills.get(key)?.()
+      const unregister = ctx.skills.register({ name, description: info.description || info.name,
+        path: files.path, resourceBase: { kind: 'directory', path: files.root },
+        content: content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, ''), source: 'runtime' })
+      skills.set(key, () => { unregister(); files.dispose() })
+    } catch (error) { files.dispose(); throw error }
+  }
+  const loadIssues = new Map()
+  for (const row of db.prepare('SELECT * FROM installed').all()) {
+    try { bindSkill(row.id, JSON.parse(row.info), row.content) }
+    catch (error) { loadIssues.set(row.id, error.message) }
+  }
+  async function request(path, method, body, signal = grant.controller.signal) {
+    const result = await fetch(grant.base + path, { method, redirect: 'error',
+      signal: AbortSignal.any([signal, grant.controller.signal, AbortSignal.timeout(90000)]),
+      headers: { Authorization: 'Bearer ' + grant.token, 'Content-Type': 'application/json' },
+      body: body == null ? undefined : JSON.stringify(body) })
+    if (result.status === 401) { await expire(grant); throw new PlatformError(401, '请重新登录') }
+    const data = await result.json()
+    check()
+    if (!result.ok || data.code !== 0) throw new PlatformError(result.ok ? 422 : result.status,
+      String(data.message || '平台请求失败').slice(0, 300), data.data?.reason)
+    return data.data
+  }
+  async function install(key) {
+    const record = await request('/resources/' + decimal.parse(key) + '/pull', 'POST', {})
+    const info = z.object({ id: decimal, resource_id: decimal, slug: z.string(), name: title, kind: z.enum(['workflow','tool','mcp','prompt','skill']),
+      state: z.literal('published'), description: z.string(), sha256: z.string().regex(/^[a-f0-9]{64}$/), version: z.string() }).parse(record)
+    if (info.id !== key) fail('平台返回的版本不匹配')
+    const { content, zip_base64 } = verifiedPayload(record)
+    if (zip_base64) info.zip = zip_base64
+    const local = db.prepare('SELECT id FROM installed WHERE family=?').get(info.resource_id)?.id ?? randomUUID()
+    bindSkill(local, info, content)
+    loadIssues.delete(local)
+    db.prepare('INSERT OR REPLACE INTO installed VALUES(?,?,?,?)').run(local, info.resource_id, JSON.stringify(info), content)
+    return local
+  }
+  async function attachSkills(workflowId, source) {
+    const doc = parseDocument(source)
+    const { workflow } = doc.toJS({ maxAliasCount: 0 })
+    const bound = new Map()
+    for (const [i, { data }] of workflow.graph.nodes.entries()) {
+      if (data.type !== 'dsh-agent') continue
+      const assets = {}
+      for (const key of data.resources.skill) {
+        if (!bound.has(key)) {
+          const record = resource(key)
+          if (record.kind !== 'skill') fail('请重新选择技能')
+          const version = Number(record.resource.id)
+          if (!Number.isSafeInteger(version)) fail('无效的技能版本')
+          const asset = z.object({ id, sha256: z.string().regex(/^[0-9a-f]{64}$/), workflow_id: z.literal(workflowId),
+            source_version_id: z.coerce.number().pipe(z.literal(version)) })
+            .parse(await request('/workflows/' + workflowId + '/skills', 'POST', { source_version_id: version }))
+          bound.set(key, asset)
+        }
+        assets[key] = bound.get(key)
+      }
+      doc.setIn(['workflow', 'graph', 'nodes', i, 'data', 'skill_assets'], assets)
+    }
+    return bound.size ? doc.toString() : source
+  }
+  async function publish(args) {
+    const local = draft(args.id)
+    if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
+    const source = exportWorkflowDsl(local.document)
+    workflowGraph(platformWorkflowSource(workflowEngineSource(local.document)), {}, false, 'save')
+    const access = z.enum(['local','owner','signed-in']).parse(args.access)
+    if (access !== 'local' && local.document.app.mode !== 'advanced-chat') fail('平台托管仅支持对话工作流')
+    const snapshot = access === 'local' ? null : await collectWorkflowPublication(local.id, source, async key => {
+      const record = resource(key)
+      if (record.kind === 'mcp') record.settings = await resolveMcp(record, grant, request, grant.controller.signal)
+      return record
+    }, attachSkills, true)
+    check()
+    const version = randomUUID()
+    db.prepare('INSERT INTO versions VALUES(?,?,?,?,?,NULL)').run(version, local.id, local.hash, JSON.stringify(local.document), Date.now())
+    if (!snapshot) return { version }
+    const listing = await request('/workflow-apps', 'GET')
+    const existing = listing.items.find(row => row.workflow_id === local.id)
+    const body = { snapshot: { ...snapshot, local_version_id: version, document_hash: local.hash }, access }
+    const published = existing
+      ? await request('/workflow-apps/' + id.parse(existing.id) + '/versions', 'POST', body)
+      : await request('/workflow-apps', 'POST', { ...body, name: local.name, description: local.document.app.description || '' })
+    const url = published.web_url ?? existing?.web_url ?? null
+    db.prepare('UPDATE versions SET url=? WHERE id=?').run(url, version)
+    return { version, url, state: published.review_state }
+  }
+  return {
+    async operate(input, signal) {
+      check()
+      switch (input.action) {
+        case 'collections': {
+          const page = z.number().int().min(1).max(10000).default(1).parse(input.page)
+          const result = await request('/knowledge/collections?page_size=50&page=' + page, 'GET', null, signal)
+          return { page, total:result.total, items:result.items.map(({id,name,document_count}) => ({id,name,document_count})) }
+        }
+        case 'search': return searchKnowledge({ query:input.query, source:'agent',
+          dataset_ids:z.array(decimal).min(1).max(10).parse(input.collection_ids) }, request, 200000, signal)
+        case 'workflows': return db.prepare('SELECT id,name FROM drafts ORDER BY updated DESC LIMIT 100').all()
+        case 'read': return exportWorkflowDsl(draft(input.id).document)
+        case 'template': return exportWorkflowDsl(blankWorkflowDocument('advanced-chat', 'Chatbot'))
+        case 'models': return grant.catalog.map(({id, name}) => ({id,name,provider:'platform'}))
+        case 'create': {
+          const doc = cleanDocument(readWorkflowDsl(z.string().min(1).max(200000).parse(input.source)).raw)
+          workflowGraph(platformWorkflowSource(workflowEngineSource(doc)), {}, false, 'save')
+          const {id,name} = create(doc)
+          return {id,name,state:'draft'}
+        }
+        default: fail('无效的智枢操作')
+      }
+    },
+    close() {
+      for (const run of runs.values()) run.controller.abort()
+      for (const dispose of skills.values()) dispose()
+      db.close()
+    },
+    async invoke(args, signal) {
+      check()
+      switch (args.action) {
+        case 'list': return {
+          drafts: db.prepare('SELECT id,name,updated,hash FROM drafts ORDER BY updated DESC').all(),
+          models: grant.catalog.map(({ id, name }) => ({ id, name })),
+          installed: db.prepare('SELECT id,info FROM installed').all().map(row => {
+            const { zip, ...info } = JSON.parse(row.info)
+            return { ...info, local: row.id, issue: loadIssues.get(row.id) }
+          }),
+        }
+        case 'create': {
+          const doc = blankWorkflowDocument('advanced-chat', title.parse(args.name))
+          const model = doc.workflow.graph.nodes.find(node => node.id === 'llm').data.model
+          model.provider = 'platform'
+          model.name = grant.catalog[0]?.id ?? ''
+          return create(doc)
+        }
+        case 'import': return create(cleanDocument(readWorkflowDsl(z.string().max(8000000).parse(args.source)).raw))
+        case 'export': return exportWorkflowDsl(draft(args.id).document)
+        case 'open': return draft(args.id)
+        case 'save': {
+          const doc = cleanDocument(args.document)
+          const hash = workflowDocumentHash(doc)
+          const result = db.prepare('UPDATE drafts SET doc=?,name=?,updated=?,hash=? WHERE id=? AND hash=?')
+            .run(JSON.stringify(doc), title.parse(doc.app.name), Date.now(), hash, id.parse(args.id), z.string().parse(args.hash))
+          if (!result.changes) throw new PlatformError(409, '草稿已被其他窗口修改，请重新加载')
+          return { hash }
+        }
+        case 'remove': {
+          const local = draft(args.id)
+          if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
+          db.prepare('DELETE FROM drafts WHERE id=?').run(local.id)
+          db.prepare('DELETE FROM versions WHERE draft=?').run(local.id)
+          return true
+        }
+        case 'versions': return db.prepare('SELECT id,created,url FROM versions WHERE draft=? ORDER BY created DESC').all(id.parse(args.id))
+        case 'version': {
+          const row = db.prepare('SELECT doc FROM versions WHERE draft=? AND id=?').get(id.parse(args.id), id.parse(args.version))
+          if (!row) fail('版本不存在')
+          return JSON.parse(row.doc)
+        }
+        case 'publish': return publish(args)
+        case 'install': return install(args.id)
+        case 'resource': return resource(args.id).content
+        case 'uninstall': {
+          const key = id.parse(args.id)
+          skills.get(key)?.()
+          skills.delete(key)
+          loadIssues.delete(key)
+          db.prepare('DELETE FROM installed WHERE id=?').run(key)
+          return true
+        }
+        case 'debug': {
+          const local = draft(args.id)
+          if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
+          return debugGraph(local, args, grant, request, runs, resource, attachSkills)
+        }
+        case 'progress': {
+          const run = runs.get(id.parse(args.run))
+          if (!run) fail('运行记录已过期')
+          return { ...run.result, approvals: [...run.approvals.values()].map(({id,command}) => ({id,command})),
+            events: run.events.slice(z.number().int().nonnegative().parse(args.offset)) }
+        }
+        case 'decide': {
+          const pending = runs.get(id.parse(args.run))?.approvals.get(id.parse(args.approval))
+          if (!pending) throw new PlatformError(409, '审批已处理或失效')
+          pending.decide(z.boolean().parse(args.allowed))
+          return true
+        }
+        case 'stop': runs.get(id.parse(args.run))?.controller.abort(); return true
+        default: fail('操作不存在')
+      }
+    },
+  }
+}
+
+export function mountStudio(ctx, capture, expire) {
+  ctx.effect(() => ctx.tools.register({
+    name: 'zhishu_platform',
+    description: 'Use the signed-in Zhishu account. List collections, search selected collections, list workflow drafts, read one YAML draft, get a template and models, or create a NEW draft. Never publishes.',
+    parameters: { type:'object', additionalProperties:false, required:['action'], properties:{
+      action:{type:'string',enum:['collections','search','workflows','read','template','models','create']},
+      page:{type:'integer'}, collection_ids:{type:'array',items:{type:'string'}}, query:{type:'string'},
+      id:{type:'string',description:'Draft ID for read'}, source:{type:'string',description:'Complete YAML for create'},
+    } },
+    output:{ schema:{type:'string'}, render:(_, text) => [{type:'text',text}] },
+    async execute(input, exec) {
+      const grant = await capture()
+      if (!grant?.studio) fail('请先在智枢的「平台账号」登录')
+      const data = await grant.studio.operate(z.object({action:z.string()}).loose().parse(input), exec.signal)
+      grant.controller.signal.throwIfAborted()
+      const text = typeof data === 'string' ? data : JSON.stringify(data)
+      if (text.length > 200000) fail('内容过长，请在智枢面板中查看')
+      return text
+    },
+  }))
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/zhishu/studio', methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      if (request.headers.get('content-type') !== 'application/json') return new Response(null, { status: 415 })
+      const grant = await capture()
+      if (!grant?.studio) return new Response(null, { status: 401 })
+      try {
+        const result = await grant.studio.invoke(await request.json(), request.signal)
+        grant.controller.signal.throwIfAborted()
+        return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
+      } catch (error) {
+        const message = error instanceof z.ZodError ? error.issues[0]?.message : error.message
+        return Response.json({ message: String(message).slice(0, 350) }, { status: error instanceof PlatformError ? error.status : 422 })
+      }
+    },
+  }))
+  return { open: grant => openStudio(ctx, grant, expire) }
+}

@@ -1,0 +1,24 @@
+.zs-main:has(.zs-studio) { overflow:hidden; padding:0 }
+.zs-main:has(.zs-studio) > :is(h1,.zs-nav) { display:none }
+.zs-studio { height:100%; display:flex; flex-direction:column; min-width:0; position:relative }
+.zs-bar,.zs-draft { display:flex; align-items:center; gap:6px }
+.zs-bar { flex-wrap:wrap; padding:10px 12px; border-bottom:1px solid var(--zs-line) }
+.zs-bar small { margin-right:auto; opacity:.72 }
+.zs-bar input { width:clamp(120px,20%,320px); font-weight:600 }
+.zs-studio :is(.zs-bar,.zs-debug,dialog) :where(input,button,select,textarea) {
+  font:inherit; min-width:0; max-width:100%; color:inherit; background:transparent;
+  border:1px solid var(--zs-line); border-radius:6px; padding:6px 8px
+}
+.zs-studio :is(.zs-bar,.zs-debug,dialog) button { display:inline-flex; gap:5px; align-items:center; justify-content:center; cursor:pointer; min-height:32px }
+.zs-studio button[title]:has(>svg:only-child) { border-color:transparent }
+.zs-studio :is(.zs-bar,.zs-debug,dialog) button:not(:disabled):hover { background:#8882 }
+.zs-studio :is(.zs-bar,.zs-debug,dialog) button.zs-primary { background:#245dc4; border-color:transparent; color:white }
+.zs-debug { width:min(360px,42%); padding:14px; overflow:auto; overflow-wrap:anywhere; border-left:1px solid var(--zs-line); background:Canvas; color:CanvasText }
+.zs-debug .zs-row { justify-content:space-between; margin-bottom:12px }
+.zs-trace { margin-top:10px; border-bottom:1px solid var(--zs-line); padding-block:8px }
+.zs-trace summary { cursor:pointer }
+.zs-trace pre { white-space:pre-wrap; font-size:12px; overflow:auto; max-height:40vh }
+@media(max-width:760px) {
+  .zs-debug { position:absolute; inset:0 0 0 auto; width:min(100%,360px); z-index:20 }
+  .zs-bar { gap:2px; padding:6px }
+}

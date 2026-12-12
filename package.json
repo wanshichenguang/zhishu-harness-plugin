@@ -1,7 +1,7 @@
 {
   "name": "@zhishu/dsh-plugin",
-  "version": "0.1.0-alpha.2",
-  "description": "智枢 · 平台账号、模型、工作流与知识库方案设计",
+  "version": "0.1.0-alpha.3",
+  "description": "智枢 · 平台账号、模型、知识库、托管工作流和资源市场",
   "type": "module",
   "repository": {
     "type": "git",
@@ -9,11 +9,23 @@
   },
   "homepage": "https://github.com/wanshichenguang/zhishu-harness-plugin#readme",
   "scripts": {
+    "build": "node scripts/build.mjs",
     "test": "node tests/account-smoke.mjs",
     "release:github": "node scripts/release.mjs"
   },
-  "devDependencies": { "playwright": "1.61.1" },
-  "engines": { "dsh": "0.2.2-rc.5 || 0.3.0-alpha.1" },
+  "devDependencies": {
+    "@lexical/history": "0.49.0",
+    "@lexical/plain-text": "0.49.0",
+    "esbuild": "^0.28.2",
+    "lexical": "0.49.0",
+    "lucide-react": "^1.90.0",
+    "markdown-it": "^15.0.3",
+    "playwright": "1.61.1",
+    "reactflow": "11.11.4"
+  },
+  "engines": {
+    "dsh": "0.2.2-rc.5 || 0.3.0-alpha.1"
+  },
   "main": "./host.js",
   "exports": {
     ".": "./host.js",
@@ -21,10 +33,29 @@
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml"
   },
-  "files": ["host.js", "account.js", "model.js", "client.js", "cordis.patch.yml", "skills/zhishu-platform/SKILL.md"],
-  "dependencies": { "eventsource-parser": "^3.0.6" },
+  "files": [
+    "host.js",
+    "account.js",
+    "platform.js",
+    "studio.js",
+    "model.js",
+    "client.js",
+    "cordis.patch.yml",
+    "skills/zhishu-platform/SKILL.md"
+  ],
+  "dependencies": {
+    "@huggingface/jinja": "0.5.13",
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "ajv": "8.20.0",
+    "eventsource-parser": "^3.0.6",
+    "fflate": "0.8.2",
+    "yaml": "2.8.2",
+    "zod": "4.4.3"
+  },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "inject": [
