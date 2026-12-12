@@ -148,6 +148,7 @@ export interface Condition { name: string; comparison_operator: string; value: s
 
 /** Retrieval request options. */
 export interface SearchOptions {
+  scope?: 'auto' | 'wiki' | 'original'
   collection_ids: string[]
   retrieval_settings?: RetrievalSettings
   metadata_filtering_mode?: 'disabled' | 'manual' | 'automatic'
@@ -232,6 +233,9 @@ export function knowledgeApi(call: KnowledgeCall): KnowledgeApi {
     storage: () => get<Storage>('/storage'),
     datasets: (q: string, page: number) => get<Page<Dataset>>(`/knowledge/collections${query({ q, page, page_size: 30 })}`),
     dataset: (id: string) => get<Dataset>(`/knowledge/collections/${id}`),
+    wiki: (id, options) => get<WikiPage>(`/knowledge/collections/${id}/wiki${query(options)}`),
+    configureWiki: (id, action) => post<{ action: string }>(`/knowledge/collections/${id}/wiki`, { action }),
+    overview: (id, topic) => post<null>(`/knowledge/collections/${id}/wiki/overview${query({ topic })}`),
     createDataset: (input: Partial<Dataset> & { name: string }) => post<Dataset>('/knowledge/collections', input),
     updateDataset: (id: string, revision: number, changes: Partial<Dataset>) =>
       patch<Dataset>(`/knowledge/collections/${id}`, { revision, ...changes }),
@@ -275,8 +279,25 @@ export function knowledgeApi(call: KnowledgeCall): KnowledgeApi {
   }
 }
 
+/** Topics and evidence are paged separately. */
+export interface WikiPage {
+  claims?: { statement: string; sources: number[]; conflict: boolean }[] | null
+  enabled: boolean
+  configured: boolean
+  model: string
+  pending: number
+  failed: number
+  ready: number
+  more: boolean
+  topics?: { title: string; citations: number; documents: number }[]
+  sources?: { summary: string; content: string; topics: string[]; chunk_id: string; name: string; position: number }[]
+}
+
 /** The typed knowledge client. */
 export type KnowledgeApi = {
+  overview: (id: string, topic: string) => Promise<null>
+  wiki: (id: string, options: { topic: string; q: string; offset: number }) => Promise<WikiPage>
+  configureWiki: (id: string, action: 'enable' | 'disable' | 'retry') => Promise<{ action: string }>
   config: () => Promise<KnowledgeConfig>
   storage: () => Promise<Storage>
   datasets: (q: string, page: number) => Promise<Page<Dataset>>

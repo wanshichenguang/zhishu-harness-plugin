@@ -1,6 +1,7 @@
 /** Only platform operations used by the installed panels are exposed to the owner. */
 const routes = {
   GET: [
+    /^\/knowledge\/collections\/\d+\/wiki$/,
     /^\/model-requests$/,
     /^\/storage$/,
     /^\/knowledge\/(?:config|collections|documents|(?:collections|documents)\/\d+|collections\/\d+\/(?:metadata|queries)|documents\/\d+\/chunks|assets\/[a-f0-9-]{36})$/,
@@ -8,6 +9,7 @@ const routes = {
     /^\/resources(?:\/\d+(?:\/file)?)?$/,
   ],
   POST: [
+    /^\/knowledge\/collections\/\d+\/wiki(?:\/overview)?$/,
     /^\/knowledge\/(?:collections|search|preview|documents\/batch|documents\/\d+\/(?:pause|resume|reprocess|chunks)|collections\/\d+\/(?:share|unshare|metadata|documents(?:\/metadata)?))$/,
     /^\/workflow-apps\/[a-f0-9-]{36}\/runs(?:\/[a-f0-9-]{36}\/(?:cancel|(?:approvals|questions)\/[a-f0-9-]{36}))?$/,
   ],

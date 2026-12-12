@@ -88,6 +88,12 @@ const server = createServer(async (req, res) => {
   if (path === '/storage') return reply({ documents: 1, limits: { max_bytes: 20000, max_documents: 12 }, used_bytes: 1000, pending_cleanup_bytes: 0 })
   if (path === '/knowledge/config') return reply({ embedding_model: 'vl', upload_max_bytes: 20000, semantic_body_limit: 1200, caption_models: [] })
   if (path.startsWith('/knowledge/collections/12/queries')) return reply({ items: [], total: 0 })
+  if (path.startsWith('/knowledge/collections/12/wiki')) return reply({
+    enabled: true, configured: true, model: 'QA', ready: 1, pending: 0, failed: 0, more: false,
+    ...path.includes('topic=') ? { sources: [{ summary: 'QA summary', content: 'QA original',
+      topics: ['QA topic', 'QA related'], chunk_id: '34', name: file.name, position: 1 }] }
+      : { topics: [{ title: 'QA topic', documents: 1, citations: 1 }] },
+  })
   if (path === '/knowledge/search') {
     assert.deepEqual(JSON.parse(data).collection_ids, ['12'])
     return reply({ items: [{ id: '2', score: 0.97, content: 'QA retrieval match', name: 'QA.md', child_chunks: [], asset_ids: [] }] })
@@ -345,6 +351,11 @@ try {
   await exact('安装').waitFor()
   await tab('知识库')
   await exact('Example knowledge').click()
+  await exact('知识百科').click()
+  await exact('QA topic').click()
+  await exact('QA related').waitFor()
+  await exact('查看原文').click()
+  await exact('QA original').waitFor()
   await exact('召回测试').click()
   await page.locator('.zs-page textarea').first().fill('QA question')
   await exact('测试').click()

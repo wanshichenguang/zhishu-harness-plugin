@@ -1,5 +1,7 @@
 /** One knowledge base: documents, retrieval testing, metadata and settings, as Dify's dataset pages. */
 import { KnowledgeMarkdown } from './KnowledgeMarkdown.tsx'
+import { ArrowLeft, BookOpen, RefreshCw, Network } from 'lucide-react'
+import type { WikiPage } from './knowledge-api.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Menu, MenuItemButton, Modal, PageShell } from '../controls.jsx'
 import type { BatchAction, ChunkSettings, Condition, Dataset, DocumentStatus, KnowledgeApi, KnowledgeConfig, KnowledgeFile, MetadataField, Page, Processing, QueryRecord, RetrievalHit, RetrievalSettings } from './knowledge-api.ts'
@@ -8,7 +10,7 @@ import type { KnowledgeKey } from './knowledge-locales.ts'
 import css from './KnowledgePage.module.css'
 
 /** Tabs of a knowledge base. */
-export type DatasetTab = 'documents' | 'hit' | 'metadata' | 'settings'
+export type DatasetTab = 'documents' | 'wiki' | 'hit' | 'metadata' | 'settings'
 
 const STATUSES: DocumentStatus[] = ['queuing', 'indexing', 'paused', 'error', 'available', 'disabled', 'archived']
 const SOURCE_LABEL: Record<string, KnowledgeKey> = {
@@ -38,7 +40,7 @@ interface Props {
 export function KnowledgeDataset(props: Props) {
   const { dataset, tab, setTab, t } = props
   const tabs: { key: DatasetTab; label: KnowledgeKey }[] = [
-    { key: 'documents', label: 'tabDocuments' }, { key: 'hit', label: 'tabHitTesting' },
+    { key: 'documents', label: 'tabDocuments' }, { key: 'wiki', label: 'wiki' }, { key: 'hit', label: 'tabHitTesting' },
     { key: 'metadata', label: 'tabMetadata' }, ...props.editable ? [{ key: 'settings' as const, label: 'tabSettings' as const }] : [],
   ]
   const description = dataset.description || (props.editable ? '' : t('readonly'))
@@ -52,11 +54,106 @@ export function KnowledgeDataset(props: Props) {
     </div>}>
     <div className={css.root}>
       {tab === 'documents' && <Documents {...props} />}
+      {tab === 'wiki' && <Wiki key={dataset.id} {...props} />}
       {tab === 'hit' && <HitTesting {...props} />}
       {tab === 'metadata' && <Metadata {...props} />}
       {tab === 'settings' && <Settings {...props} />}
     </div>
   </PageShell>
+}
+
+function Wiki({ api, dataset, editable, t, image }: Props) {
+  const [data, setData] = useState<WikiPage>()
+  const [topic, setTopic] = useState('')
+  const [q, setQ] = useState('')
+  const [offset, setOffset] = useState(0)
+  const [revision, refresh] = useState(0)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const open = (name: string) => { setTopic(name); setOffset(0); setData(undefined) }
+  useEffect(() => {
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const load = async () => {
+      try {
+        const page = await api.wiki(dataset.id, { topic, q, offset })
+        if (!active) return
+        setData(page)
+        setError('')
+        if (page.pending && page.configured) timer = setTimeout(load, 5000)
+      } catch (failure) {
+        if (active) { setData(undefined); setError(message(failure, t('unavailable'))) }
+      }
+    }
+    void load()
+    return () => { active = false; clearTimeout(timer) }
+  }, [api, dataset.id, topic, q, offset, revision, t])
+  const configure = async (action: 'enable' | 'disable' | 'retry') => {
+    if (action !== 'retry' && !window.confirm(t(action === 'enable' ? 'wikiEnable' : 'wikiDisable'))) return
+    setBusy(true)
+    try {
+      await api.configureWiki(dataset.id, action)
+      open(''); refresh(n => n + 1)
+    } catch (failure) { setError(message(failure, t('unavailable'))) }
+    finally { setBusy(false) }
+  }
+  return <section className={css.stack}>
+    <div className={css.toolbar}>
+      {topic && <button title={t('wiki')} onClick={() => open('')}><ArrowLeft size={16} /></button>}
+      <strong>{topic || t('wiki')}</strong>
+      <button title={t('refresh')} onClick={() => refresh(n => n + 1)}><RefreshCw size={15} /></button>
+      {data && <small className={css.muted}>{!data.configured ? t('wikiMissing') : data.enabled ? data.model : t('wikiOff')}</small>}
+      {editable && data && <label className={css.inline}>
+        <input type="checkbox" role="switch" checked={data.enabled} disabled={busy || (!data.enabled && !data.configured)}
+          onChange={() => void configure(data.enabled ? 'disable' : 'enable')} />
+        {t('enable')}
+      </label>}
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p>{t('loading')}</p>}
+    {data?.enabled && <>
+      <div className={css.toolbar}>
+        <span>{t('wikiReady')} {data.ready}</span>
+        <span className={css.muted}>{t('wikiPending')} {data.pending}</span>
+        {data.failed > 0 && <span>{t('wikiFailed')} {data.failed}</span>}
+        {editable && data.failed > 0 && <button disabled={busy || !data.configured} onClick={() => void configure('retry')}>{t('retry')}</button>}
+        {!topic && <input type="search" maxLength={80} value={q} placeholder={t('search')} onChange={event => { setQ(event.target.value); setOffset(0) }} />}
+      </div>
+      {data.topics && data.topics.length > 0 && <div className={css.tableWrap}><table>
+        <thead><tr><th>{t('name')}</th><th>{t('wikiDocs')}</th><th>{t('wikiCount')}</th></tr></thead>
+        <tbody>{data.topics.map(row => <tr key={row.title}>
+          <td><button className={css.inline} onClick={() => open(row.title)}><BookOpen size={15} />{row.title}</button></td>
+          <td>{row.documents}</td><td>{row.citations}</td>
+        </tr>)}</tbody>
+      </table></div>}
+      {offset === 0 && data.sources && data.sources.length > 1 && (data.claims ? <div>
+        <strong>{t('wikiOverview')} · {data.sources.length}</strong>
+        {data.claims.map((claim, i) => <p key={i}>
+          {claim.conflict && <strong>{t('wikiConflict')} · </strong>}{claim.statement}
+          {claim.sources.map((n, j) => <button key={j} title={data.sources?.[n - 1]?.name}
+            onClick={() => document.getElementById('wiki-source-' + n)?.scrollIntoView({ block: 'center' })}>[{n}]</button>)}
+        </p>)}
+      </div> : editable && data.configured && <div><button className={css.primary} disabled={busy} onClick={async () => {
+        setBusy(true)
+        try { await api.overview(dataset.id, topic); refresh(n => n + 1) }
+        catch (failure) { setError(message(failure, t('unavailable'))) }
+        finally { setBusy(false) }
+      }}>{busy ? t('loading') : t('wikiGenerate')} · {data.sources.length}</button></div>)}
+      {data.sources?.map((source, i) => <article id={'wiki-source-' + (i + 1)} key={source.chunk_id} className={css.panel}>
+        <strong>[{offset + i + 1}] {source.name} · #{source.position}</strong>
+        <p>{source.summary}</p>
+        {source.topics.length > 1 && <div className={css.toolbar}><Network size={15} />{t('wikiRelated')}
+          {source.topics.filter(name => name !== topic).map(name => <button key={name} onClick={() => open(name)}>{name}</button>)}
+        </div>}
+        <details><summary>{t('wikiSource')}</summary><KnowledgeMarkdown content={source.content} image={image} t={t} /></details>
+      </article>)}
+      {(data.sources ?? data.topics)?.length === 0 && <p className={css.muted}>{t('noResults')}</p>}
+      {(data.more || offset > 0) && <div className={css.toolbar}>
+        <button disabled={!offset} onClick={() => setOffset(offset - 30)}>{t('previous')}</button>
+        <button disabled={!data.more} onClick={() => setOffset(offset + 30)}>{t('next')}</button>
+      </div>}
+    </>}
+  </section>
 }
 
 function Documents({ api, dataset, editable, t, open, addFiles, config }: Props) {
@@ -235,6 +332,7 @@ function Conditions({ fields, conditions, logic, set, setLogic, t }: {
 }
 
 function HitTesting({ api, config, dataset, t, open, image }: Props) {
+  const [scope, setScope] = useState<'auto' | 'original' | 'wiki'>('auto')
   const [query, setQuery] = useState('')
   const [settings, setSettings] = useState<RetrievalSettings>(dataset.retrieval_settings)
   const [editing, setEditing] = useState(false)
@@ -259,6 +357,7 @@ function HitTesting({ api, config, dataset, t, open, image }: Props) {
     setBusy(true); setError(''); setQuery(text)
     try {
       setHits(await api.search(text, {
+        ...scope === 'auto' ? {} : { scope },
         collection_ids: [dataset.id], retrieval_settings: settings, source: 'hit_testing', metadata_filtering_mode: mode,
         ...mode === 'manual' ? { metadata_filtering_conditions: { logical_operator: logic, conditions } } : {},
       }))
@@ -269,6 +368,9 @@ function HitTesting({ api, config, dataset, t, open, image }: Props) {
   return <div className={css.hitLayout}>
     <section className={css.stack}>
       <p className={css.muted}>{t('hitHint')}</p>
+      <select aria-label={t('retrieval')} value={scope} onChange={event => setScope(event.target.value as typeof scope)}>
+        <option value="auto">{t('wikiAuto')}</option><option value="original">{t('wikiOriginal')}</option><option value="wiki">{t('wikiOnly')}</option>
+      </select>
       <label className={css.field}>{t('sourceText')}
         <textarea rows={5} maxLength={200} value={query} onChange={(event) => { setQuery(event.target.value) }} /></label>
       <div className={css.inline}>
