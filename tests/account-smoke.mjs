@@ -40,7 +40,9 @@ const server = createServer(async (req, res) => {
     res.write('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [call] } }] }) + '\n\n')
     return res.end('data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
   }
-  for (const content of ['Sample ', 'reply']) res.write('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n')
+  // Harness may request a title while the conversation is still waiting for the skill result.
+  const parts = tool ? ['Skill result ', 'received'] : ['Sample ', 'title']
+  for (const content of parts) res.write('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n')
   res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
 })
 server.listen(0, '127.0.0.1')
@@ -116,7 +118,7 @@ try {
   const editor = page.locator('[contenteditable=true]').first()
   await editor.fill('hello')
   await editor.press('Enter')
-  await exact('Sample reply').waitFor()
+  await exact('Skill result received').waitFor()
   assert(chats >= 2 && loaded, 'Expected the packaged skill result in the follow-up request')
   console.log('skill and chat verified')
   await account()
