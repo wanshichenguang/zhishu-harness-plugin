@@ -124,7 +124,11 @@ const server = createServer(async (req, res) => {
   if (listed) assert.match(listed.content, /QA draft edited/)
   if (!tool && body.tools?.some(item => item.function.name === 'skill')) {
     const prompt = body.messages.filter(item => item.role === 'system').map(item=>item.content).join('\n')
-    assert.equal(prompt.split('智枢平台已接入。').length, 2, 'Expected one Zhishu system prompt section')
+    assert(!prompt.includes('智枢平台已接入。') && !prompt.includes('智枢是一个知识库'), 'Zhishu must not modify the system prompt')
+    const snapshots = body.messages.filter(m => m.role === 'user' && m.content.includes('智枢是一个知识库'))
+    assert.equal(snapshots.length, 1, 'Expected exactly one independent Zhishu context')
+    assert.match(snapshots[0].content, /智枢账号已登录/)
+    assert(!snapshots[0].content.includes(user.email) && !snapshots[0].content.includes('dummy-grant'))
     assert(!prompt.includes('# 智枢平台操作手册'), 'Skill body must be loaded on demand')
     const call = { index: 0, id: 'call_zhishu', type: 'function',
       function: { name: 'skill', arguments: JSON.stringify({ name: 'zhishu-platform' }) } }

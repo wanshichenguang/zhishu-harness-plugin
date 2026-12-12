@@ -19,7 +19,7 @@ function quotaWindows(quota) {
   })
 }
 
-/** Bind the account to a single deployment and serialize credential changes. */
+/** Bind one deployment and return a synchronous, non-identifying sign-in status reader. */
 export function mountAccount(ctx, address) {
   const origin = new URL(address)
   if (origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash
@@ -146,4 +146,5 @@ export function mountAccount(ctx, address) {
       }
     },
   }))
+  return () => Boolean(current?.studio)
 }
