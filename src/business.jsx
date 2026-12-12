@@ -83,7 +83,7 @@ export function Usage({ t }) {
         <tbody>{data.items.map(row => <tr key={row.id}>
           <td>{new Date(row.created_at).toLocaleString()}</td><td>{row.model_id}</td>
           <td>{['succeeded','failed','running','cancelled'].includes(row.state) ? t(row.state) : row.state}</td>
-          <td>{row.input_tokens ?? '-'} / {row.output_tokens ?? '-'}</td><td>{row.actual_cny == null ? '-' : '¥' + row.actual_cny}</td>
+          <td data-label={t('tokens')}>{row.input_tokens ?? '-'} / {row.output_tokens ?? '-'}</td><td>{row.actual_cny == null ? '-' : '¥' + row.actual_cny}</td>
         </tr>)}</tbody>
       </table></div>}
   </section>
@@ -232,11 +232,11 @@ export function Business({ tab, t, running, setRunning, editorT }) {
       : selected ? market ? <><h2>{selected.name} · {selected.version}</h2><p>{selected.description}</p>
         <MarketInstall selected={selected} t={t}/>
         {data.files?.map(file => <div key={file}>{file}</div>)}<pre>{data.content}</pre></> : <Run app={data} t={t} setRunning={setRunning}/>
-      : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : rows.map(row =>
+      : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : <div className={tab === 'workflow' ? 'zs-list':'zs-grid'}>{rows.map(row =>
         <button className="zs-item" key={row.id} onClick={() => select(row)}>
           <Icon size={18}/><span><strong>{row.name}</strong><small>{row.description}</small></span>
           <small>{[row.owner_name, row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
-          <ChevronRight size={15}/></button>)}
+          <ChevronRight size={15}/></button>)}</div>}
         {market && (page > 1 || data.total > rows.length) && <div className="zs-row">
           <button aria-label={t('previous')} disabled={page === 1} onClick={() => go(page-1)}><ChevronLeft size={16}/></button>
           {page}<button aria-label={t('next')} disabled={page * 20 >= data.total} onClick={() => go(page+1)}><ChevronRight size={16}/></button>

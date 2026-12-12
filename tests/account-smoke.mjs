@@ -105,7 +105,7 @@ const server = createServer(async (req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   if (body.stop?.includes('interrupt')) return res.end('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n')
   const tool = body.messages.find(msg => msg.tool_call_id === 'call_zhishu')
-  if (tool) loaded = tool.content.includes('智枢方案设计')
+  if (tool) loaded = tool.content.includes('# 智枢平台操作手册') && tool.content.includes('collection_ids')
   const listed = body.messages.find(msg => msg.tool_call_id === 'call_workflows')
   if (tool && !listed) {
     assert(body.tools.some(item => item.function.name === 'zhishu_platform'))
@@ -116,6 +116,9 @@ const server = createServer(async (req, res) => {
   }
   if (listed) assert.match(listed.content, /QA draft edited/)
   if (!tool && body.tools?.some(item => item.function.name === 'skill')) {
+    const prompt = body.messages.filter(item => item.role === 'system').map(item=>item.content).join('\n')
+    assert.equal(prompt.split('智枢平台已接入。').length, 2, 'Expected one Zhishu system prompt section')
+    assert(!prompt.includes('# 智枢平台操作手册'), 'Skill body must be loaded on demand')
     const call = { index: 0, id: 'call_zhishu', type: 'function',
       function: { name: 'skill', arguments: JSON.stringify({ name: 'zhishu-platform' }) } }
     res.write('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [call] } }] }) + '\n\n')
@@ -182,6 +185,8 @@ try {
     await exact('QA Zhishu').or(exact('登录智枢')).first().waitFor()
     if (await exact('QA Zhishu').isVisible()) await exact('退出登录').click()
   }
+  await page.locator('input[name=email]').waitFor()
+  if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'login.png')})
   await page.locator('input[name=email]').fill(user.email)
   await page.locator('input[name=password]').fill('invalid')
   await exact('登录智枢').click()
@@ -247,6 +252,7 @@ try {
   await studio.getByText('版本已保存').waitFor()
   await studio.locator('.zs-bar button').first().click()
   await exact('QA draft edited').waitFor()
+  if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'workflows.png')})
   await exact('Example chatbot').click()
   await page.locator('.zs-fields textarea').fill('QA request')
   await exact('运行').click()
