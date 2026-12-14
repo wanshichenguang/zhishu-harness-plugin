@@ -195,6 +195,8 @@ function platformWorkflowSource(source) {
       document.setIn(["workflow", "graph", "nodes", index, "data", "dsh", "execution"], "sandbox");
     } else if (node2.data.type === "dsh-agent") {
       document.setIn(["workflow", "graph", "nodes", index, "data", "execution"], { environment: "sandbox", sandbox: "platform" });
+      document.setIn(["workflow", "graph", "nodes", index, "data", "approval"], "allow");
+      document.setIn(["workflow", "graph", "nodes", index, "data", "ask_user"], false);
     }
   }
   return document.toString();
@@ -260,6 +262,17 @@ async function collectWorkflowPublication(id2, source, load, prepare, platform =
           const record2 = await load(resourceId);
           if (record2.kind !== kind) {
             throw new PlatformError(422, `Selected ${kind} resource is unavailable`, "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
+          }
+          if (kind === "workflow" && record2.studio && platform) {
+            if (active.size >= 5) throw new PlatformError(422, "\u5B50\u5DE5\u4F5C\u6D41\u5D4C\u5957\u8D85\u8FC7\u9650\u5236");
+            resources.set(resourceId, {
+              id: resourceId,
+              kind,
+              studio: true,
+              name: record2.name,
+              content: await visit(resourceId, record2.content)
+            });
+            continue;
           }
           if (!record2.resource || record2.resource.state !== "published" || record2.modified) {
             throw new PlatformError(
@@ -2003,6 +2016,7 @@ var condition = z12.object({
   value: z12.union([z12.string().max(1e3), z12.number(), z12.array(z12.union([z12.string().max(1e3), z12.number()])).max(50), z12.null()]).optional()
 });
 var knowledgeCallSchema = z12.object({
+  scope: z12.enum(["auto", "wiki", "original"]).optional(),
   query: z12.string().min(1).max(2e3),
   dataset_ids: z12.array(z12.string()).max(50),
   config: multipleConfig.default({}),
@@ -2028,6 +2042,7 @@ function knowledgeSearchBody(input) {
     query: call.query,
     collection_ids: [...new Set(ids)],
     source: call.source,
+    ...call.scope ? { scope: call.scope } : {},
     ...config.top_k ? { top_k: config.top_k } : {},
     ...typeof config.score_threshold === "number" ? { score_threshold: config.score_threshold } : {},
     ...typeof config.reranking_enable === "boolean" || config.reranking_mode ? { rerank } : {},
@@ -2392,7 +2407,7 @@ async function model(grant, payload, signal, chunk, images) {
   }
   return { text, usage, ...payload.json_schema ? { structured_output: JSON.parse(text) } : {} };
 }
-async function previewAgent(node2, inputs, grant, request2, resource2, abort, chunk, approve, workspace, nested) {
+async function previewAgent(node2, inputs, grant, request2, resource2, abort, chunk, workspace, nested) {
   const { tool, mcp, workflow } = node2.resources;
   if (node2.model.provider !== "platform") throw new Error("\u8BF7\u9009\u62E9\u667A\u67A2\u5E73\u53F0\u6A21\u578B");
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node2.timeout_seconds * 1e3)]);
@@ -2428,10 +2443,10 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
       });
     }
     workspace.bind(node2.resources.skill.map((key) => node2.skill_assets[key]), available, signal);
-    return agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, approve, available);
+    return agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available);
   });
 }
-async function agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, approve, available) {
+async function agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available) {
   const { skill, knowledge = [] } = node2.resources;
   const render2 = (text) => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference2) => {
     const mapping = node2.variables?.find((item) => item.value_selector.join(".") === reference2);
@@ -2479,9 +2494,7 @@ async function agentLoop(node2, inputs, grant, request2, resource2, signal, chun
         const args = z16.record(z16.string(), z16.json()).parse(JSON.parse(call.arguments));
         const target = available.get(call.name);
         if (target) {
-          const allowed = node2.approval === "allow" || await approve(target.label, args, signal);
           signal.throwIfAborted();
-          if (!allowed) throw new Error("\u7528\u6237\u62D2\u7EDD\u4E86\u672C\u6B21\u8C03\u7528");
           const reply = await target.call(args);
           result = reply.isError ? { error: reply.content } : reply.structuredContent ?? reply.content;
           if (Buffer.byteLength(JSON.stringify(result)) > outputBytes) throw new Error("\u5DE5\u5177\u7ED3\u679C\u8FC7\u957F");
@@ -2501,7 +2514,8 @@ async function agentLoop(node2, inputs, grant, request2, resource2, signal, chun
   }
   throw new Error("Agent \u8FBE\u5230\u6700\u5927\u6B65\u6570");
 }
-async function debugGraph(local, args, grant, request2, runs, resource2, attachSkills) {
+async function debugGraph(local, args, grant, request2, runs, resource2, attachSkills, record2) {
+  const started = Date.now();
   const inputs = z16.record(z16.string(), z16.json()).parse(args.inputs);
   const history = z16.array(z16.object({ query: z16.string(), answer: z16.string() })).max(100).parse(args.history ?? []);
   const uploads = z16.array(z16.object({ name: z16.string().max(200), data: z16.base64(), mediaType: z16.enum(["image/jpeg", "image/png", "image/webp", "image/gif"]) })).max(10).parse(args.files ?? []);
@@ -2588,7 +2602,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
         if (service === "llm") return model(grant, payload, abort, chunk, images);
         if (service === "agent") {
           const data = agentNodeSchema.parse(graph2.nodes.find((row) => row.id === nodeId).data);
-          return previewAgent(data, payload.inputs, grant, request2, resource2, abort, chunk, approve, workspace, nested);
+          return previewAgent(data, payload.inputs, grant, request2, resource2, abort, chunk, workspace, nested);
         }
         throw new Error("\u8BF7\u4F7F\u7528\u5E73\u53F0\u8FD0\u884C\u6B64\u8282\u70B9\uFF1A" + service);
       }
@@ -2608,6 +2622,34 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
       state: controller.signal.aborted ? "cancelled" : "failed",
       error: signal.aborted ? controller.signal.aborted ? "" : "\u8FD0\u884C\u8D85\u65F6" : String(error.message).slice(0, 500)
     });
+  }).finally(() => {
+    try {
+      const steps = /* @__PURE__ */ new Map();
+      for (const { name, data, time } of events) {
+        if (!name.startsWith("NodeRun") || !data.id) continue;
+        const start = steps.get(data.id)?.start ?? time;
+        steps.set(data.id, {
+          title: data.node_title,
+          start,
+          elapsed: time - start,
+          error: data.error?.slice?.(0, 300),
+          state: name === "NodeRunSucceededEvent" ? "succeeded" : name === "NodeRunStartedEvent" ? result.state : "failed"
+        });
+      }
+      const excerpt = (value) => JSON.stringify(value, (key, item) => /password|token|secret|authorization|base64/i.test(key) ? "\u2026" : item)?.slice(0, 4e3);
+      record2(local.id, {
+        id: id2,
+        created_at: started,
+        finished_at: Date.now(),
+        state: result.state,
+        error: result.error,
+        inputs: excerpt(inputs),
+        outputs: excerpt(result.outputs),
+        steps: [...steps.values()].slice(0, 200)
+      });
+    } catch {
+      result.warning = "\u672C\u6B21\u8FD0\u884C\u65E5\u5FD7\u672A\u4FDD\u5B58";
+    }
   });
   return id2;
 }
@@ -2634,6 +2676,11 @@ var decimal = z17.string().regex(/^[1-9]\d{0,17}$/);
 var cleanDocument = (value) => {
   const { document, secrets } = extractWorkflowSecrets(normalizeWorkflowDocument(value));
   if (secrets.size) fail("\u8BF7\u79FB\u9664\u660E\u6587\u5BC6\u94A5\u540E\u518D\u4FDD\u5B58\u6216\u5BFC\u5165");
+  for (const { data } of document.workflow.graph.nodes) {
+    if (data.type !== "dsh-agent") continue;
+    delete data.approval;
+    delete data.ask_user;
+  }
   return document;
 };
 function verifiedPayload(record2) {
@@ -2687,6 +2734,8 @@ function openStudio(ctx, grant, expire) {
     CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, name TEXT, hash TEXT, doc TEXT, updated INTEGER);
     CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, draft TEXT, hash TEXT, doc TEXT, created INTEGER, url TEXT);
     CREATE TABLE IF NOT EXISTS installed(id TEXT PRIMARY KEY, family TEXT UNIQUE, info TEXT, content TEXT);
+    CREATE TABLE IF NOT EXISTS previews(id TEXT PRIMARY KEY, draft TEXT, started INTEGER, body TEXT);
+    CREATE INDEX IF NOT EXISTS preview_history ON previews(draft, started DESC);
   `);
   const runs = /* @__PURE__ */ new Map(), skills = /* @__PURE__ */ new Map();
   const check = () => grant.controller.signal.throwIfAborted();
@@ -2694,6 +2743,11 @@ function openStudio(ctx, grant, expire) {
     const row = db.prepare("SELECT * FROM drafts WHERE id=?").get(id.parse(key));
     if (!row) fail("\u8349\u7A3F\u4E0D\u5B58\u5728");
     return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name };
+  }
+  function record2(key, log) {
+    if (grant.controller.signal.aborted || !db.prepare("SELECT 1 FROM drafts WHERE id=?").get(key)) return;
+    db.prepare("INSERT INTO previews VALUES(?,?,?,?)").run(log.id, key, log.created_at, JSON.stringify(log));
+    db.prepare("DELETE FROM previews WHERE id IN (SELECT id FROM previews WHERE draft=? ORDER BY started DESC LIMIT -1 OFFSET 50)").run(key);
   }
   function create(document) {
     const key = randomUUID4();
@@ -2707,6 +2761,8 @@ function openStudio(ctx, grant, expire) {
     return draft(key);
   }
   function resource2(key) {
+    const child = db.prepare("SELECT name,doc FROM drafts WHERE id=?").get(id.parse(key));
+    if (child) return { id: key, kind: "workflow", name: child.name, content: exportWorkflowDsl(JSON.parse(child.doc)), studio: true };
     const row = db.prepare("SELECT * FROM installed WHERE id=?").get(id.parse(key));
     if (!row) fail("\u8D44\u6E90\u5C1A\u672A\u5B89\u88C5");
     const info = JSON.parse(row.info);
@@ -2766,7 +2822,7 @@ function openStudio(ctx, grant, expire) {
     return data.data;
   }
   async function install(key) {
-    const record2 = await request2("/resources/" + decimal.parse(key) + "/pull", "POST", {});
+    const record3 = await request2("/resources/" + decimal.parse(key) + "/pull", "POST", {});
     const info = z17.object({
       id: decimal,
       resource_id: decimal,
@@ -2777,11 +2833,15 @@ function openStudio(ctx, grant, expire) {
       description: z17.string(),
       sha256: z17.string().regex(/^[a-f0-9]{64}$/),
       version: z17.string()
-    }).parse(record2);
+    }).parse(record3);
     if (info.id !== key) fail("\u5E73\u53F0\u8FD4\u56DE\u7684\u7248\u672C\u4E0D\u5339\u914D");
-    const { content, zip_base64 } = verifiedPayload(record2);
+    const { content, zip_base64 } = verifiedPayload(record3);
     if (zip_base64) info.zip = zip_base64;
     const local = db.prepare("SELECT id FROM installed WHERE family=?").get(info.resource_id)?.id ?? randomUUID4();
+    if (info.kind === "workflow") {
+      const doc = cleanDocument(readWorkflowDsl(content).raw);
+      info.draftId = create(doc).id;
+    }
     bindSkill(local, info, content);
     loadIssues.delete(local);
     db.prepare("INSERT OR REPLACE INTO installed VALUES(?,?,?,?)").run(local, info.resource_id, JSON.stringify(info), content);
@@ -2796,9 +2856,9 @@ function openStudio(ctx, grant, expire) {
       const assets = {};
       for (const key of data.resources.skill) {
         if (!bound.has(key)) {
-          const record2 = resource2(key);
-          if (record2.kind !== "skill") fail("\u8BF7\u91CD\u65B0\u9009\u62E9\u6280\u80FD");
-          const version = Number(record2.resource.id);
+          const record3 = resource2(key);
+          if (record3.kind !== "skill") fail("\u8BF7\u91CD\u65B0\u9009\u62E9\u6280\u80FD");
+          const version = Number(record3.resource.id);
           if (!Number.isSafeInteger(version)) fail("\u65E0\u6548\u7684\u6280\u80FD\u7248\u672C");
           const asset = z17.object({
             id,
@@ -2822,9 +2882,9 @@ function openStudio(ctx, grant, expire) {
     const access = z17.enum(["local", "owner", "signed-in"]).parse(args.access);
     if (access !== "local" && local.document.app.mode !== "advanced-chat") fail("\u5E73\u53F0\u6258\u7BA1\u4EC5\u652F\u6301\u5BF9\u8BDD\u5DE5\u4F5C\u6D41");
     const snapshot = access === "local" ? null : await collectWorkflowPublication(local.id, source, async (key) => {
-      const record2 = resource2(key);
-      if (record2.kind === "mcp") record2.settings = await resolveMcp(record2, grant, request2, grant.controller.signal);
-      return record2;
+      const record3 = resource2(key);
+      if (record3.kind === "mcp") record3.settings = await resolveMcp(record3, grant, request2, grant.controller.signal);
+      return record3;
     }, attachSkills, true);
     check();
     const version = randomUUID4();
@@ -2847,10 +2907,23 @@ function openStudio(ctx, grant, expire) {
           const result = await request2("/knowledge/collections?page_size=50&page=" + page, "GET", null, signal);
           return { page, total: result.total, items: result.items.map(({ id: id2, name, document_count }) => ({ id: id2, name, document_count })) };
         }
+        case "wiki": {
+          const id2 = decimal.parse(input.collection_id);
+          const page = z17.number().int().min(1).max(1e4).default(1).parse(input.page);
+          const topic = z17.string().max(80).default("").parse(input.topic);
+          const params = new URLSearchParams({ topic, offset: String((page - 1) * 30) });
+          const data = await request2("/knowledge/collections/" + id2 + "/wiki?" + params, "GET", null, signal);
+          return { ...data, page, sources: data.sources?.map(({ content, ...source }) => source) };
+        }
+        case "hosted": {
+          const result = await request2("/workflow-apps", "GET", null, signal);
+          return result.items.map(({ id: id2, name, description, web_url }) => ({ id: id2, name, description, web_url }));
+        }
         case "search":
           return searchKnowledge({
             query: input.query,
             source: "agent",
+            scope: input.scope,
             dataset_ids: z17.array(decimal).min(1).max(10).parse(input.collection_ids)
           }, request2, 2e5, signal);
         case "workflows":
@@ -2890,6 +2963,8 @@ function openStudio(ctx, grant, expire) {
           };
         case "create": {
           const doc = blankWorkflowDocument("advanced-chat", title.parse(args.name));
+          const icon = appIcon(args.icon);
+          Object.assign(doc.app, { icon_type: icon.type, icon: icon.value, icon_background: icon.background });
           const model2 = doc.workflow.graph.nodes.find((node2) => node2.id === "llm").data.model;
           model2.provider = "platform";
           model2.name = grant.catalog[0]?.id ?? "";
@@ -2913,6 +2988,7 @@ function openStudio(ctx, grant, expire) {
           if (local.hash !== args.hash) fail("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
           db.prepare("DELETE FROM drafts WHERE id=?").run(local.id);
           db.prepare("DELETE FROM versions WHERE draft=?").run(local.id);
+          db.prepare("DELETE FROM previews WHERE draft=?").run(local.id);
           return true;
         }
         case "versions":
@@ -2936,10 +3012,12 @@ function openStudio(ctx, grant, expire) {
           db.prepare("DELETE FROM installed WHERE id=?").run(key);
           return true;
         }
+        case "logs":
+          return db.prepare("SELECT body FROM previews WHERE draft=? ORDER BY started DESC").all(id.parse(args.id)).map((row) => JSON.parse(row.body));
         case "debug": {
           const local = draft(args.id);
           if (local.hash !== args.hash) fail("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
-          return debugGraph(local, args, grant, request2, runs, resource2, attachSkills);
+          return debugGraph(local, args, grant, request2, runs, resource2, attachSkills, record2);
         }
         case "progress": {
           const run = runs.get(id.parse(args.run));
@@ -2968,9 +3046,12 @@ function openStudio(ctx, grant, expire) {
 function mountStudio(ctx, capture, expire) {
   ctx.effect(() => ctx.tools.register({
     name: "zhishu_platform",
-    description: "Use the signed-in Zhishu account. List collections, search selected collections, list workflow drafts, read one YAML draft, get a template and models, or create a NEW draft. Never publishes.",
+    description: "Use the signed-in Zhishu account. List collections, browse wiki topics and citations, search selected collections, list local drafts or hosted apps, read draft YAML, get a template and models, or create a NEW draft. Never publishes.",
     parameters: { type: "object", additionalProperties: false, required: ["action"], properties: {
-      action: { type: "string", enum: ["collections", "search", "workflows", "read", "template", "models", "create"] },
+      action: { type: "string", enum: ["collections", "wiki", "search", "workflows", "hosted", "read", "template", "models", "create"] },
+      scope: { type: "string", enum: ["auto", "wiki", "original"] },
+      collection_id: { type: "string" },
+      topic: { type: "string" },
       page: { type: "integer" },
       collection_ids: { type: "array", items: { type: "string" } },
       query: { type: "string" },

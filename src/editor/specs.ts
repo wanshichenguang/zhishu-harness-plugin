@@ -240,8 +240,8 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
         ...authorization.type === 'api-key' && !string(record(authorization.config).api_key) ? ['api-key-required' as const] : []]
     } },
   'dsh-agent': { type: 'dsh-agent', classification: 'agent', sort: 1, recoverable: true,
-    defaults: () => ({ model: { provider: '', name: '' }, instructions: '', task: '', variables: [], max_steps: 20, timeout_seconds: 3600,
-      approval: 'ask', ask_user: false, execution: { environment: 'local' },
+    defaults: () => ({ model: { provider: '', name: '' }, instructions: '', task: '{{#sys.query#}}', variables: [], max_steps: 20, timeout_seconds: 3600,
+      execution: { environment: 'sandbox', sandbox: 'platform' },
       resources: { skill: [], tool: [], mcp: [], prompt: [], workflow: [] } }),
     outputs: named([['text', 'string']]), references: data => [...mappings(data.variables), ...textReferences(data.task, data.instructions)],
     validate: data => [...model(data) ? [] : ['model-required' as const], ...string(data.task).trim() ? [] : ['task-required' as const],

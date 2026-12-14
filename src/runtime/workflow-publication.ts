@@ -20,7 +20,7 @@ export const workflowAppSchema = z.object({
 export interface WorkflowPublicationSnapshot {
   workflow_id: ToolboxId
   source: string
-  resources: { source_version_id: number; source_sha256: string; id: ToolboxId; kind: 'tool' | 'mcp' | 'workflow' | 'prompt'; name: string; content: string; settings?: object }[]
+  resources: { source_version_id?: number; source_sha256?: string; studio?: true; id: ToolboxId; kind: 'tool' | 'mcp' | 'workflow' | 'prompt'; name: string; content: string; settings?: object }[]
   skills: { key: string; workflow_id: ToolboxId; asset_id: string; sha256: string; source_version_id: number }[]
 }
 /**
@@ -36,6 +36,8 @@ export function platformWorkflowSource(source: string): string {
       document.setIn(['workflow', 'graph', 'nodes', index, 'data', 'dsh', 'execution'], 'sandbox')
     } else if (node.data.type === 'dsh-agent') {
       document.setIn(['workflow', 'graph', 'nodes', index, 'data', 'execution'], { environment: 'sandbox', sandbox: 'platform' })
+      document.setIn(['workflow', 'graph', 'nodes', index, 'data', 'approval'], 'allow')
+      document.setIn(['workflow', 'graph', 'nodes', index, 'data', 'ask_user'], false)
     }
   }
   return document.toString()
@@ -50,7 +52,7 @@ export function platformWorkflowSource(source: string): string {
  * @returns source and definitions pinned to public versions.
  */
 export async function collectWorkflowPublication(id: ToolboxId, source: string,
-  load: (id: ToolboxId) => Promise<{ kind: ToolboxResource['kind']; name: string; content: string; settings?: ToolboxMcpSettings | null | undefined; resource: ToolboxResource['resource']; modified?: boolean }>,
+  load: (id: ToolboxId) => Promise<{ kind: ToolboxResource['kind']; name: string; content: string; settings?: ToolboxMcpSettings | null | undefined; resource?: ToolboxResource['resource']; studio?: boolean; modified?: boolean }>,
   prepare: (id: ToolboxId, source: string) => Promise<string>, platform = true): Promise<WorkflowPublicationSnapshot> {
   const resources = new Map<ToolboxId, WorkflowPublicationSnapshot['resources'][number]>()
   const skills = new Map<string, WorkflowPublicationSnapshot['skills'][number]>()
@@ -94,6 +96,12 @@ export async function collectWorkflowPublication(id: ToolboxId, source: string,
           const record = await load(resourceId)
           if (record.kind !== kind) {
             throw new PlatformError(422, `Selected ${kind} resource is unavailable`, 'WORKFLOW_PUBLIC_RESOURCE_REQUIRED')
+          }
+          if (kind === 'workflow' && record.studio && platform) {
+            if (active.size >= 5) throw new PlatformError(422, '子工作流嵌套超过限制')
+            resources.set(resourceId, { id: resourceId, kind, studio: true, name: record.name,
+              content: await visit(resourceId, record.content) })
+            continue
           }
           if (!record.resource || record.resource.state !== 'published' || record.modified) {
             throw new PlatformError(422,

@@ -22,6 +22,7 @@ const condition = z.object({ name: z.string().min(1).max(60), comparison_operato
 
 /** What the knowledge retrieval node sends: the query, its knowledge bases and Dify's retrieval and metadata settings. */
 export const knowledgeCallSchema = z.object({
+  scope: z.enum(['auto', 'wiki', 'original']).optional(),
   query: z.string().min(1).max(2000),
   dataset_ids: z.array(z.string()).max(50),
   config: multipleConfig.default({}),
@@ -54,6 +55,7 @@ export function knowledgeSearchBody(input: KnowledgeCall): JsonValue {
   const conditions = call.metadata_filtering_conditions?.conditions ?? []
   return {
     query: call.query, collection_ids: [...new Set(ids)], source: call.source,
+    ...call.scope ? { scope: call.scope } : {},
     ...config.top_k ? { top_k: config.top_k } : {},
     ...typeof config.score_threshold === 'number' ? { score_threshold: config.score_threshold } : {},
     ...typeof config.reranking_enable === 'boolean' || config.reranking_mode ? { rerank } : {},

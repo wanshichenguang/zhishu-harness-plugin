@@ -142,7 +142,7 @@ export function VariableMenu({ groups, accept, anchor, pick, close }: VariableMe
   const place = { left: Math.min(anchor.left, window.innerWidth - 250), top, width: Math.max(240, anchor.width) }
   return <div ref={root} className={css.popover} style={place}
     role="dialog" aria-label={t('selectVariable')} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); close() } }}>
-    <input type="search" autoFocus aria-label={t('searchVariable')} placeholder={t('searchVariable')} value={query} onChange={(event) => { setQuery(event.target.value) }} />
+    <input type="search" autoFocus aria-label={t('searchVariable')} placeholder={t('searchVariable')} value={query} onChange={(event) => { setQuery(event.target.value.replace(/^[/{}]+/, '')) }} />
     {shown.map(({ group, items }) => <div key={group.source} role="group" aria-label={group.title}>
       <h4>{group.title}</h4>
       {items.map(item => <button key={item.path.join('.')} type="button" className={css.option}

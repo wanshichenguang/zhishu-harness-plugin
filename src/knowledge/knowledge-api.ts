@@ -290,7 +290,7 @@ export interface WikiPage {
   ready: number
   more: boolean
   topics?: { title: string; citations: number; documents: number }[]
-  sources?: { summary: string; content: string; topics: string[]; chunk_id: string; name: string; position: number }[]
+  sources?: { summary: string; content: string; topics: string[]; chunk_id: string; document_id: string; name: string; position: number }[]
 }
 
 /** The typed knowledge client. */

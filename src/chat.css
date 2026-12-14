@@ -9,7 +9,7 @@
 .zs-hosted>header h2 { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .zs-hosted>header a { color:var(--zs-accent); font-size:13px; flex:none; text-decoration:none }
 .zs-hosted>header a:hover { text-decoration:underline }
-.zs-hosted>.zs-chat { width:100%; max-width:800px; margin-inline:auto }
+.zs-hosted>.zs-chat { width:100%; max-width:1000px; margin-inline:auto }
 .zs-transcript { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:18px 14px; overflow-wrap:anywhere }
 .zs-welcome { min-height:75%; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:12px; text-align:center; color:inherit }
 .zs-welcome strong { font-size:18px; font-weight:600 }
@@ -25,6 +25,11 @@
 .zs-steps summary, .zs-options summary { cursor:pointer }
 .zs-steps .zs-trace { margin:0 }
 .zs-steps .zs-trace:last-child { border:0 }
+.zs-history {max-height:35%;flex:none;overflow:auto;padding:6px 0;border-bottom:1px solid var(--zs-line)}
+.zs-page .zs-history button {display:flex;justify-content:space-between;gap:10px;width:100%;border:0;flex-wrap:wrap}
+.zs-steps pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}
+.zs-steps .zs-row {margin:6px 0;gap:8px}
+.zs-steps .zs-row strong {margin-right:auto}
 .zs-composer { margin:6px 14px 16px; flex:none; min-width:0 }
 .zs-hosted .zs-composer { margin-bottom:24px }
 .zs-write { display:flex; flex-direction:column; border:1px solid var(--zs-line); border-radius:12px; background:var(--zs-paper); padding:8px; box-shadow:0 3px 12px #15293609; gap:6px }

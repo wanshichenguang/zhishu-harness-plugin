@@ -43,7 +43,7 @@ async function model(grant, payload, signal, chunk, images) {
   return { text, usage, ...(payload.json_schema ? { structured_output: JSON.parse(text) } : {}) }
 }
 
-async function previewAgent(node, inputs, grant, request, resource, abort, chunk, approve, workspace, nested) {
+async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested) {
   const { tool, mcp, workflow } = node.resources
   if (node.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node.timeout_seconds * 1000)])
@@ -75,11 +75,11 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
       })
     }
     workspace.bind(node.resources.skill.map(key => node.skill_assets[key]), available, signal)
-    return agentLoop(node, inputs, grant, request, resource, signal, chunk, approve, available)
+    return agentLoop(node, inputs, grant, request, resource, signal, chunk, available)
   })
 }
 
-async function agentLoop(node, inputs, grant, request, resource, signal, chunk, approve, available) {
+async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available) {
   const { skill, knowledge = [] } = node.resources
   const render = text => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference) => {
     const mapping = node.variables?.find(item => item.value_selector.join('.') === reference)
@@ -121,9 +121,7 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
         const args = z.record(z.string(), z.json()).parse(JSON.parse(call.arguments))
         const target = available.get(call.name)
         if (target) {
-          const allowed = node.approval === 'allow' || await approve(target.label, args, signal)
           signal.throwIfAborted()
-          if (!allowed) throw new Error('用户拒绝了本次调用')
           const reply = await target.call(args)
           result = reply.isError ? { error:reply.content } : reply.structuredContent ?? reply.content
           if (Buffer.byteLength(JSON.stringify(result)) > outputBytes) throw new Error('工具结果过长')
@@ -145,7 +143,8 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
 }
 
 /** Keep only bounded live traces; the browser reads deltas by offset. */
-export async function debugGraph(local, args, grant, request, runs, resource, attachSkills) {
+export async function debugGraph(local, args, grant, request, runs, resource, attachSkills, record) {
+  const started = Date.now()
   const inputs = z.record(z.string(), z.json()).parse(args.inputs)
   const history = z.array(z.object({query:z.string(),answer:z.string()})).max(100).parse(args.history ?? [])
   const uploads = z.array(z.object({ name:z.string().max(200),data:z.base64(),mediaType:z.enum(['image/jpeg','image/png','image/webp','image/gif']) })).max(10).parse(args.files ?? [])
@@ -223,7 +222,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       if (service === 'llm') return model(grant, payload, abort, chunk, images)
       if (service === 'agent') {
         const data = agentNodeSchema.parse(graph.nodes.find(row => row.id === nodeId).data)
-        return previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, approve, workspace, nested)
+        return previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested)
       }
       throw new Error('请使用平台运行此节点：' + service)
     },
@@ -238,6 +237,20 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   }).catch(error => {
     Object.assign(result, { state: controller.signal.aborted ? 'cancelled' : 'failed',
       error: signal.aborted ? (controller.signal.aborted ? '' : '运行超时') : String(error.message).slice(0, 500) })
+  }).finally(() => {
+    try {
+      const steps = new Map()
+      for (const {name,data,time} of events) {
+        if (!name.startsWith('NodeRun') || !data.id) continue
+        const start = steps.get(data.id)?.start ?? time
+        steps.set(data.id,{title:data.node_title,start,elapsed:time-start,error:data.error?.slice?.(0,300),
+          state:name==='NodeRunSucceededEvent'?'succeeded':name==='NodeRunStartedEvent'?result.state:'failed'})
+      }
+      const excerpt = value => JSON.stringify(value, (key, item) =>
+        /password|token|secret|authorization|base64/i.test(key) ? '…' : item)?.slice(0,4000)
+      record(local.id,{id,created_at:started,finished_at:Date.now(),state:result.state,error:result.error,
+        inputs:excerpt(inputs),outputs:excerpt(result.outputs),steps:[...steps.values()].slice(0,200)})
+    } catch { result.warning = '本次运行日志未保存' }
   })
   return id
 }

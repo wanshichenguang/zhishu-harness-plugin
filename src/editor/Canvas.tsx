@@ -204,6 +204,10 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children }: CanvasP
   const graph = snapshot.document.workflow.graph
   const [measured, setMeasured] = useState<ReadonlyMap<string, { width: number; height: number }>>(new Map())
   const [picker, setPicker] = useState<Picker | null>(null)
+  const [library, setLibrary] = useState(() => window.innerWidth >= 1100)
+  useEffect(() => {
+    if (snapshot.selected) setLibrary(false)
+  }, [snapshot.selected])
   const [menu, setMenu] = useState<Menu | null>(null)
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null)
   const [hand, setHand] = useState(true)
@@ -354,6 +358,7 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children }: CanvasP
 
   return <Context.Provider value={context}>
     <div ref={wrapper} className={css.canvas} tabIndex={0} onKeyDown={keyDown} aria-label={t('addNode')}>
+      <div className={css.flowArea} data-library={library && !readonly}>
       <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onConnect={onConnect}
         onNodeDragStart={() => { dragOrigin.current = store.getSnapshot().document }}
         onNodeDragStop={() => { store.commit(dragOrigin.current as EditorDocument); dragOrigin.current = null }}
@@ -369,12 +374,21 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children }: CanvasP
         <Background gap={[14, 14]} size={2} color="#d0d5dd" />
         {minimap && <MiniMap pannable zoomable style={{ width: 120, height: 80 }} />}
       </ReactFlow>
+      </div>
+      {!readonly && <aside className={css.library}>
+        <button type="button" className={css.addNodeTool} aria-label={t('addNode')} aria-expanded={library} onClick={() => setLibrary(value => !value)}>
+          {t('addNode')} <span>{library ? '−' : '+'}</span>
+        </button>
+        {library && <BlockSelector docked types={pickerTypes({free:{x:0,y:0}})} anchor={{x:0,y:0}} t={t} close={() => setLibrary(false)}
+          pick={type => {
+            const point = centre()
+            while (graph.nodes.some(node => Math.abs(node.position.x - point.x) < NODE_WIDTH && Math.abs(node.position.y - point.y) < 110)) point.y += 130
+            place(type, {free:point})
+            if ((wrapper.current?.clientWidth ?? 0) < 800) setLibrary(false)
+          }}/>}
+      </aside>}
       <div className={css.operator}>
         {!readonly && <div className={css.toolGroup}>
-          <button type="button" className={`${css.tool} ${css.addNodeTool}`} aria-label={t('addNode')} title={t('addNode')} onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect()
-            setPicker({ anchor: { x: rect.left, y: rect.top - 300 }, at: { free: centre() } })
-          }}>＋ {t('addNode')}</button>
           <button type="button" className={css.tool} aria-label={t('addNote')} title={t('addNote')} onClick={() => { addNote(centre()) }}>✎</button>
         </div>}
         <div className={css.toolGroup}>

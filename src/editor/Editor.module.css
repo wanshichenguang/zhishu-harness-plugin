@@ -46,7 +46,13 @@
 .nextMenu { position: absolute; right: 20px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 22px; height: 22px; cursor: pointer; padding: 0; font-size: 16px; line-height: 1; color: var(--accent); border: 1px solid currentColor; border-radius: 6px; background: var(--dsw-alias-bg-base, white); }
 .node:has(.nextMenu) .nodeHeader, .container:has(.nextMenu) .nodeHeader, .branchRow:has(.nextMenu) { padding-right: 50px; }
 .entry .nextMenu { right: auto; left: 50%; top: -17px; transform: translate(-50%, -50%); }
-.tool.addNodeTool { color: var(--accent); font-weight: 600; padding-inline: 10px; }
+.flowArea {position:absolute;inset:0}
+@media (min-width:1100px) { .flowArea[data-library=true] {left:206px} }
+.library {position:absolute;left:12px;top:12px;z-index:6;display:flex;flex-direction:column;max-height:calc(100% - 76px);max-width:calc(100% - 24px);border:1px solid var(--dsw-alias-border-l2,#dde2e8);border-radius:8px;background:var(--dsw-alias-bg-base,#fff);overflow:hidden}
+.library .addNodeTool {display:flex;justify-content:space-between;align-items:center;gap:14px;padding:10px 12px;font-weight:600;color:var(--accent);border:0;background:none;cursor:pointer}
+.library .popover {position:static;min-height:0;width:190px;max-width:100%;max-height:none;box-shadow:none;border:0;padding:0 8px 8px}
+.library .popover input {position:sticky;top:0}
+.library .option {font-size:13px}
 .edgePlus { position: absolute; pointer-events: all; width: 28px; height: 28px; display: grid; place-items: center; }
 .edgePlus .plus { position: static; }
 

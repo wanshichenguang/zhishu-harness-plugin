@@ -670,7 +670,6 @@ function AgentPanel() {
   const set = (key: string) => (value: Json) => { update(data => ({ ...data, [key]: value })) }
   return <>
     <ModelField />
-    <VariableMappings />
     <Section title={t('agentInstructions')} actions={!readonly && <PromptPicker insert={(content, replace, id) => {
       update(data => ({ ...data,
         instructions: replace ? content : [text(data.instructions, ''), content].filter(Boolean).join('\n\n'),
@@ -726,14 +725,6 @@ function AgentPanel() {
           </label>
         })}
       </details>}
-    </Section>
-    <Section title={t('agentApproval')}>
-      <select className={css.select} aria-label={t('agentApproval')} disabled={readonly} value={text(node.data.approval, 'ask')}
-        onChange={(event) => { set('approval')(event.target.value) }}>
-        <option value="ask">{t('agentApprovalAsk')}</option><option value="allow">{t('agentApprovalAllow')}</option>
-      </select>
-      <label className={css.check}><input type="checkbox" disabled={readonly} checked={node.data.ask_user === true}
-        onChange={(event) => { set('ask_user')(event.target.checked) }} />{t('agentAskUser')}</label>
     </Section>
     <Section title={t('execution')} field="execution">
       <div className={css.segment}>{(['local', 'sandbox'] as const).map(place => <button key={place} type="button" disabled={readonly}

@@ -47,7 +47,12 @@ const server = createServer(async (req, res) => {
     return reply({ ...app, review_state: 'private' })
   }
   if (path === '/workflow-apps/catalog') return reply({ items: [{...app,icon:{type:'emoji',value:'🔍',background:'#ECE9FE'}}] })
-  if (path === '/workflow-apps') return reply({ items: [app] })
+  if (path === '/workflow-apps') return reply({ items: [{...app,version:{number:2}}] })
+  if (path.startsWith('/workflow-apps/'+app.id+'/conversations?')) return reply({items:[{id:app.id,title:'QA history',updated_at:new Date().toISOString()}]})
+  if (path === '/workflow-apps/'+app.id+'/conversations/'+app.id) return reply({items:[{
+    id:app.id,conversation_id:app.id,state:'succeeded',can_continue:true,inputs:{'sys.query':'QA request'},outputs:{answer:'Workflow complete'},
+    steps:[{title:'QA step',state:'succeeded'}],activity:{0:[{role:'tool',content:'QA tool response'}]}
+  }]})
   if (path === '/workflow-apps/' + app.id) return reply(app)
   if (path === '/workflow-apps/' + app.id + '/runs') {
     const request = JSON.parse(data)
@@ -73,7 +78,7 @@ const server = createServer(async (req, res) => {
     approvals:interaction === 'approval' ? [{approval_id:app.id,command:'QA command'}] : [],
     questions:interaction === 'question' ? [{question_id:app.id,question:'Choose format',options:['QA summary','Full text']}] : [] })
   if (path.endsWith('/runs/' + app.id)) return reply(cancelled ? { id: app.id, state: 'cancelled' }
-    : { id: app.id, state: 'succeeded', can_continue:true, outputs: { answer: 'Workflow complete' } })
+    : { id: app.id, conversation_id:app.id, state: 'succeeded', can_continue:true, outputs: { answer: 'Workflow complete' } })
   const skill = { name: 'QA skill', id: '2', resource_id: '12', slug: 'qa-skill', kind: 'skill', state: 'published',
     description: 'QA description', sha256, version: '1.0', download_users: 3 }
   if (path.startsWith('/resources?')) return reply({ items: [skill], total: 1 })
@@ -91,7 +96,8 @@ const server = createServer(async (req, res) => {
   if (path.startsWith('/knowledge/collections/12/wiki')) return reply({
     enabled: true, configured: true, model: 'QA', ready: 1, pending: 0, failed: 0, more: false,
     ...path.includes('topic=') ? { sources: [{ summary: 'QA summary', content: 'QA original',
-      topics: ['QA topic', 'QA related'], chunk_id: '34', name: file.name, position: 1 }] }
+      topics: ['QA topic', 'QA related'], document_id:'23', chunk_id: '34', name: file.name, position: 1 },
+      { summary:'Second summary',content:'Second source',topics:['QA topic'],document_id:'24',chunk_id:'35',name:file.name,position:2 }] }
       : { topics: [{ title: 'QA topic', documents: 1, citations: 1 }] },
   })
   if (path === '/knowledge/search') {
@@ -300,7 +306,8 @@ try {
   await studio.locator('dialog[open] select').selectOption('owner')
   await studio.locator('dialog[open]').getByText('确认').click()
   await studio.getByText('版本已保存').waitFor()
-  await studio.getByRole('button',{name:'添加节点',exact:true}).first().click()
+  const library = studio.getByRole('button',{name:'添加节点',exact:true}).first()
+  if (await library.getAttribute('aria-expanded') !== 'true') await library.click()
   await page.getByText('知识检索',{exact:true}).last().click()
   const failure = studio.getByRole('alert').filter({hasText:'知识库列表加载失败'})
   await failure.filter({hasText:'502'}).waitFor()
@@ -310,7 +317,7 @@ try {
   await studio.locator('.zs-bar button').first().click()
   await exact('QA draft edited').waitFor()
   await page.locator('.zs-draft').filter({hasText:'QA draft edited'}).filter({hasText:'📚'}).first().waitFor()
-  await page.locator('.zs-list .zs-item').filter({hasText:'Example chatbot'}).filter({hasText:'🔍'}).waitFor()
+  await page.locator('.zs-grid .zs-item').filter({hasText:'Example chatbot'}).filter({hasText:'🔍'}).filter({hasText:'版本 2'}).waitFor()
   if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'workflows.png')})
   await exact('Example chatbot').click()
   const hosted = page.locator('.zs-hosted')
@@ -322,6 +329,14 @@ try {
   await exact('提交回答').click()
   await exact('Workflow complete').waitFor()
   assert.equal(interaction,'done')
+  await hosted.getByText('工作流步骤 · 1').click()
+  await exact('QA step').waitFor()
+  await exact('模型执行过程').click()
+  await exact('工具结果').click()
+  await exact('QA tool response').waitFor()
+  await exact('对话历史').click()
+  await hosted.getByText('QA history').click()
+  await hosted.locator('.zs-history').waitFor({state:'hidden'})
   await hosted.locator('input[type=file]').setInputFiles(picture)
   await hosted.locator('.zs-write img').waitFor()
   await hosted.locator('.zs-write textarea').fill('Follow up')
@@ -343,6 +358,7 @@ try {
   await tab('应用广场')
   await exact('Example chatbot').waitFor()
   await tab('资源市场')
+  assert.equal(await page.locator('.zs-categories button').count(),5)
   await exact('QA skill').click()
   await page.getByText('QA preview').first().waitFor()
   await exact('安装').click()
@@ -354,6 +370,9 @@ try {
   await exact('知识百科').click()
   await exact('QA topic').click()
   await exact('QA related').waitFor()
+  await page.locator('.react-flow__node[data-id="doc:23"]').click()
+  await exact('Second summary').waitFor({state:'hidden'})
+  if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'wiki.png')})
   await exact('查看原文').click()
   await exact('QA original').waitFor()
   await exact('召回测试').click()

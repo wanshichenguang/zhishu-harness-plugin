@@ -1,10 +1,11 @@
 import { Chat, useChat, outputText, chatZh, chatEn } from './chat.jsx'
 import { useEffect, useState } from 'react'
-import { Play, Square, Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, Blocks, Check, X, Send, SkipForward } from 'lucide-react'
+import { Play, Square, Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, BookOpen, Plug, Wrench, TextQuote, Workflow, Check, X, Send, SkipForward } from 'lucide-react'
 import { MarkdownText } from './controls.jsx'
-import { LocalWorkflows, MarketInstall, AppIcon } from './studio.jsx'
+import { LocalWorkflows, MarketInstall, AppIcon, RunLogs, Installed } from './studio.jsx'
 
 export const businessZh = { ...chatZh,
+  logs:'运行日志', logIn:'输入', logOut:'输出', manage:'管理已安装',
   usage: '使用记录', tokens: '输入 / 输出', cost: '实际费用', time: '时间', modelName: '模型', state: '状态',
   leaveRun: '任务仍在平台运行，离开会关闭当前进度页。确定离开？',
   gallery: '应用广场', market: '资源市场', plan: '方案起草', mine: '已托管工作流', search: '搜索',
@@ -16,6 +17,7 @@ export const businessZh = { ...chatZh,
   reviewCommand: 'Agent 请求执行以下命令', allowOnce: '允许一次', denyOnce: '拒绝', answerNow: '提交回答', skipQuestion: '跳过', enterAnswer: '输入回答',
 }
 export const businessEn = { ...chatEn,
+  logs:'Run logs', logIn:'Input', logOut:'Output', manage:'Manage installed',
   usage: 'Usage', tokens: 'Input / output', cost: 'Cost', time: 'Time', modelName: 'Model', state: 'Status',
   leaveRun: 'The run will continue on the platform. Leave this progress view?',
   gallery: 'Apps', market: 'Marketplace', plan: 'Design', mine: 'Hosted workflows', search: 'Search',
@@ -108,6 +110,10 @@ function Question({ item, busy, respond, t }) {
 }
 
 function Run({ app, t, setRunning, back }) {
+  const conversations = '/workflow-apps/' + app.id + '/conversations'
+  const [history, showHistory] = useState(false)
+  const [offset, setOffset] = useState(0)
+  const {data: threads, error: historyError} = useData(history ? conversations + '?offset=' + offset : null, offset)
   const [run, setRun] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -133,7 +139,26 @@ function Run({ app, t, setRunning, back }) {
   }, [active, busy, run, retry, url])
   const chat = useChat()
   const query = fields.find(field=>field.variable==='sys.query')
-  const current = {state:run?.state, text:outputText(run?.outputs), error:run?.error,
+  useEffect(() => {
+    if (!run?.conversation_id || active || run.steps || run.activity) return
+    const ctrl = new AbortController()
+    call('GET', conversations + '/' + run.conversation_id, null, ctrl.signal).then(data => {
+      const match = data.items.find(item => item.id === run.id)
+      if (!ctrl.signal.aborted && match) setRun(last => last?.id === match.id ? match : last)
+    }).catch(() => { if (!ctrl.signal.aborted) setError(t('traceUnavailable')) })
+    return () => ctrl.abort()
+  }, [run?.id, run?.conversation_id, active, conversations])
+  async function restore(id) {
+    setBusy(true); setError('')
+    try {
+      const {items} = await call('GET', conversations + '/' + id)
+      if (!items.length) return
+      chat.restore(items.map(row => ({...row, query:row.inputs?.['sys.query'] ?? row.inputs?.query, text:outputText(row.outputs)})))
+      setRun(items.at(-1)); showHistory(false)
+    } catch(e) { setError(e.message) }
+    finally { setBusy(false) }
+  }
+  const current = {steps:run?.steps, activity:run?.activity,state:run?.state, text:outputText(run?.outputs), error:run?.error,
     waiting:(run?.questions?.length || 0)+(run?.approvals?.length || 0)}
   async function submit(inputs, files) {
     if (busy || active) return
@@ -161,9 +186,16 @@ function Run({ app, t, setRunning, back }) {
     <header>
       <button type="button" title={t('back')} aria-label={t('back')} onClick={back}><ArrowLeft size={16}/></button>
       <AppIcon value={app.icon} size={32}/><h2>{app.name}</h2>
+      <button disabled={active || busy} aria-expanded={history} onClick={() => { setOffset(0);showHistory(!history) }}>{t('history')}</button>
       {/^https?:\/\//.test(app.web_url) && <a href={app.web_url} target="_blank" rel="noopener noreferrer" title={t('open')}>
         <ExternalLink size={15}/><span>{t('open')}</span></a>}
     </header>
+    {history && <div className="zs-history">
+      {historyError ? historyError.message : !threads ? t('loadingData') : !threads.items.length ? t('noChats') :
+        threads.items.map(row => <button disabled={busy} key={row.id} onClick={() => restore(row.id)}>{row.title || t('again')}<small>{new Date(row.updated_at).toLocaleString()}</small></button>)}
+      {offset > 0 && <button onClick={() => setOffset(offset - 50)}>{t('previous')}</button>}
+      {threads?.more && <button onClick={() => setOffset(offset + 50)}>{t('moreChats')}</button>}
+    </div>}
     {unsupported ? <p>{t('needsChat')}</p> : <Chat chat={chat} t={t} fields={fields.filter(field=>field!==query)}
       policy={app.chat_images} maxLength={query?.max_length} active={active} busy={busy || (active && run.cancel_requested)}
       send={submit} current={current} reset={()=>{setRun(null);setError('')}}
@@ -184,10 +216,13 @@ function Run({ app, t, setRunning, back }) {
   </section>
 }
 
+const categories = { skill:BookOpen, mcp:Plug, tool:Wrench, prompt:TextQuote, workflow:Workflow }
+
 export function Business({ tab, t, running, setRunning, editorT }) {
   const [editing, setEditing] = useState(false)
   const market = tab === 'market'
   const [kind, choose] = useState('skill')
+  const Category = categories[kind]
   const [query, search] = useState('')
   const [filter, filterBy] = useState('')
   const [page, go] = useState(1)
@@ -208,27 +243,33 @@ export function Business({ tab, t, running, setRunning, editorT }) {
     {(!selected || market || !data) && <div className="zs-row">
       {selected ? <button onClick={() => { if (!running || window.confirm(t('leaveRun'))) select(null) }}><ArrowLeft size={15}/>{t('back')}</button> : <>
         <h2>{t(tab === 'workflow' ? 'mine' : tab)}</h2>
+        {market && <Installed t={t}/>}
         <form className="zs-row" onSubmit={event => {event.preventDefault(); filterBy(query.trim()); go(1)}}>
-          {market && <select aria-label={t('market')} value={kind} onChange={event => { choose(event.target.value); go(1) }}>
-            {['skill','mcp','tool','prompt','workflow'].map(key => <option key={key} value={key}>{t(key === 'prompt' ? 'promptType' : key)}</option>)}
-          </select>}
           <input type="search" placeholder={t('search')} value={query} maxLength={120} onChange={e => search(e.target.value)}/>
           <button title={t('search')} aria-label={t('search')}><Search size={16}/></button>
         </form>
       </>}
       {!selected && <button title={t('retry')} aria-label={t('retry')} onClick={() => refresh(revision + 1)}><RefreshCw size={16}/></button>}
     </div>}
+    {market && !selected && <nav className="zs-categories" aria-label={t('market')}>
+      {Object.entries(categories).map(([key, Glyph]) => <button key={key} aria-pressed={key === kind}
+        onClick={() => { choose(key); go(1); search(''); filterBy('') }}>
+        <Glyph size={16}/>{t(key === 'prompt' ? 'promptType' : key)}
+      </button>)}
+    </nav>}
     {error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
       : !data ? <p role="status">{t('loadingData')}</p>
       : selected ? market ? <><h2>{selected.name} · {selected.version}</h2><p>{selected.description}</p>
         <MarketInstall selected={selected} t={t}/>
         {data.files?.map(file => <div key={file}>{file}</div>)}<pre>{data.content}</pre></> : <Run app={data} t={t} setRunning={setRunning} back={()=>{if (!running || window.confirm(t("leaveRun"))) select(null)}}/>
-      : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : <div className={tab === 'workflow' ? 'zs-list':'zs-grid'}>{rows.map(row =>
-        <button className="zs-item" key={row.id} onClick={() => select(row)}>
-          {market ? <Blocks size={18}/> : <AppIcon value={row.icon ?? icons.get(row.id)}/>}
+      : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : <div className="zs-grid">{rows.map(row =>
+        <div key={row.id} className={tab==='workflow'?'zs-log-card':'zs-plain-card'}>
+        <button className="zs-item" onClick={() => select(row)}>
+          {market ? <Category size={18}/> : <AppIcon value={row.icon ?? icons.get(row.id)}/>}
           <span><strong>{row.name}</strong><small>{row.description}</small></span>
-          <small>{[row.owner_name, row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
-          <ChevronRight size={15}/></button>)}</div>}
+          <small>{[row.owner_name, typeof row.version === 'object' ? row.version?.number && t('version')+' '+row.version.number : row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
+          <ChevronRight size={15}/></button>
+        {tab==='workflow' && <RunLogs hosted row={row} t={t}/>}</div>)}</div>}
         {market && (page > 1 || data.total > rows.length) && <div className="zs-row">
           <button aria-label={t('previous')} disabled={page === 1} onClick={() => go(page-1)}><ChevronLeft size={16}/></button>
           {page}<button aria-label={t('next')} disabled={page * 20 >= data.total} onClick={() => go(page+1)}><ChevronRight size={16}/></button>

@@ -11,6 +11,7 @@ const CLASSES: NodeClass[] = ['start', 'question-understand', 'logic', 'transfor
 export interface BlockSelectorProps {
   /** Types offered at this position. */
   types: readonly string[]
+  docked?: boolean
   /** Screen point the popover opens at. */
   anchor: { x: number; y: number }
   pick: (type: string) => void
@@ -23,7 +24,7 @@ export interface BlockSelectorProps {
  * @param props - offered types, anchor and callbacks.
  * @returns the picker.
  */
-export function BlockSelector({ types, anchor, pick, close, t }: BlockSelectorProps) {
+export function BlockSelector({ types, anchor, pick, close, t, docked }: BlockSelectorProps) {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const root = useRef<HTMLDivElement>(null)
@@ -33,10 +34,11 @@ export function BlockSelector({ types, anchor, pick, close, t }: BlockSelectorPr
     .filter(entry => entry.types.length), [types, query, t])
   const flat = groups.flatMap(entry => entry.types)
   useEffect(() => {
+    if (docked) return
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close() }
     document.addEventListener('pointerdown', outside, true)
     return () => { document.removeEventListener('pointerdown', outside, true) }
-  }, [close])
+  }, [close, docked])
   const keyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') { event.stopPropagation(); close() }
     else if (event.key === 'ArrowDown') { event.preventDefault(); setActive(index => Math.min(flat.length - 1, index + 1)) }
@@ -44,8 +46,8 @@ export function BlockSelector({ types, anchor, pick, close, t }: BlockSelectorPr
     else if (event.key === 'Enter' && flat[active]) { event.preventDefault(); pick(flat[active]) }
   }
   const left = Math.min(anchor.x, window.innerWidth - 250), top = Math.min(anchor.y, window.innerHeight - 390)
-  return <div ref={root} className={css.popover} style={{ left, top }} role="dialog" aria-label={t('addNode')} onKeyDown={keyDown}>
-    <input type="search" autoFocus aria-label={t('blockSearch')} placeholder={t('blockSearch')} value={query}
+  return <div ref={root} className={css.popover} style={docked ? undefined : { left, top }} role={docked ? 'region' : 'dialog'} aria-label={t('addNode')} onKeyDown={keyDown}>
+    <input type="search" autoFocus={!docked} aria-label={t('blockSearch')} placeholder={t('blockSearch')} value={query}
       onChange={(event) => { setQuery(event.target.value); setActive(0) }} />
     <div role="listbox" aria-label={t('addNode')}>
       {groups.map(entry => <div key={entry.group} role="group" aria-label={t(`class.${entry.group}`)}>

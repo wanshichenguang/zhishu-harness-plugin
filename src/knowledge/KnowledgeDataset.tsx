@@ -2,6 +2,7 @@
 import { KnowledgeMarkdown } from './KnowledgeMarkdown.tsx'
 import { ArrowLeft, BookOpen, RefreshCw, Network } from 'lucide-react'
 import type { WikiPage } from './knowledge-api.ts'
+import { TopicMap } from './TopicMap.tsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Menu, MenuItemButton, Modal, PageShell } from '../controls.jsx'
 import type { BatchAction, ChunkSettings, Condition, Dataset, DocumentStatus, KnowledgeApi, KnowledgeConfig, KnowledgeFile, MetadataField, Page, Processing, QueryRecord, RetrievalHit, RetrievalSettings } from './knowledge-api.ts'
@@ -63,6 +64,7 @@ export function KnowledgeDataset(props: Props) {
 }
 
 function Wiki({ api, dataset, editable, t, image }: Props) {
+  const [documentId, filterDocument] = useState('')
   const [data, setData] = useState<WikiPage>()
   const [topic, setTopic] = useState('')
   const [q, setQ] = useState('')
@@ -70,7 +72,7 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
   const [revision, refresh] = useState(0)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const open = (name: string) => { setTopic(name); setOffset(0); setData(undefined) }
+  const open = (name: string) => { filterDocument(''); setTopic(name); setOffset(0); setData(undefined) }
   useEffect(() => {
     let active = true
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -126,7 +128,9 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
           <td>{row.documents}</td><td>{row.citations}</td>
         </tr>)}</tbody>
       </table></div>}
-      {offset === 0 && data.sources && data.sources.length > 1 && (data.claims ? <div>
+      {!!data.sources?.length && <TopicMap topic={topic} sources={data.sources} open={open} t={t}
+        documentId={documentId} filterDocument={filterDocument} />}
+      {!documentId && offset === 0 && data.sources && data.sources.length > 1 && (data.claims ? <div>
         <strong>{t('wikiOverview')} · {data.sources.length}</strong>
         {data.claims.map((claim, i) => <p key={i}>
           {claim.conflict && <strong>{t('wikiConflict')} · </strong>}{claim.statement}
@@ -139,7 +143,7 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
         catch (failure) { setError(message(failure, t('unavailable'))) }
         finally { setBusy(false) }
       }}>{busy ? t('loading') : t('wikiGenerate')} · {data.sources.length}</button></div>)}
-      {data.sources?.map((source, i) => <article id={'wiki-source-' + (i + 1)} key={source.chunk_id} className={css.panel}>
+      {data.sources?.map((source, i) => (!documentId || source.document_id === documentId) && <article id={'wiki-source-' + (i + 1)} key={source.chunk_id} className={css.panel}>
         <strong>[{offset + i + 1}] {source.name} · #{source.position}</strong>
         <p>{source.summary}</p>
         {source.topics.length > 1 && <div className={css.toolbar}><Network size={15} />{t('wikiRelated')}
@@ -149,8 +153,8 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
       </article>)}
       {(data.sources ?? data.topics)?.length === 0 && <p className={css.muted}>{t('noResults')}</p>}
       {(data.more || offset > 0) && <div className={css.toolbar}>
-        <button disabled={!offset} onClick={() => setOffset(offset - 30)}>{t('previous')}</button>
-        <button disabled={!data.more} onClick={() => setOffset(offset + 30)}>{t('next')}</button>
+        <button disabled={!offset} onClick={() => {filterDocument(''); setOffset(offset - 30)}}>{t('previous')}</button>
+        <button disabled={!data.more} onClick={() => {filterDocument(''); setOffset(offset + 30)}}>{t('next')}</button>
       </div>}
     </>}
   </section>

@@ -46,6 +46,7 @@ export const en = {
   topK: 'Top K', scoreThreshold: 'Score threshold', rerank: 'Rerank model', weighted: 'Weighted score', vectorWeight: 'Semantic weight', keywordWeight: 'Keyword weight',
   // Dataset page
   tabDocuments: 'Documents', tabHitTesting: 'Retrieval testing', tabSettings: 'Settings', tabMetadata: 'Metadata',
+  graph: 'Topic map', allSources: 'All sources', linked: 'Co-occurring topics', pageSources:'Sources on this page',
   wikiGenerate: 'Summarize this page', wikiOverview: 'Overview of this page', wikiConflict: 'Conflicting sources',
   wiki: 'Knowledge Wiki', wikiOff: 'Wiki disabled', wikiMissing: 'Wiki model not configured', wikiDisable: 'Disable Wiki and remove summaries and links? Source documents will be kept.', wikiEnable: 'Generate topics and summaries for existing and future text passages? This uses the platform model.', wikiReady: 'Summarized', wikiPending: 'Pending', wikiFailed: 'Failed', wikiDocs: 'Documents', wikiCount: 'Sources', wikiAuto: 'Combined', wikiOriginal: 'Originals only', wikiOnly: 'Wiki matches only', wikiRelated: 'Related topics', wikiSource: 'Original passage',
   noDocuments: 'No documents yet', noDocumentsHint: 'Add files to build this knowledge base.',
@@ -130,6 +131,7 @@ export const zh: Record<KnowledgeKey, string> = {
   keywordOnly: '经济索引的知识库只能使用关键词检索。',
   topK: 'Top K', scoreThreshold: 'Score 阈值', rerank: 'Rerank 模型', weighted: '权重设置', vectorWeight: '语义权重', keywordWeight: '关键词权重',
   tabDocuments: '文档', tabHitTesting: '召回测试', tabSettings: '设置', tabMetadata: '元数据',
+  graph: '主题关系图', allSources: '全部来源', linked: '同段主题', pageSources:'本页来源',
   wikiGenerate: '生成本页综述', wikiOverview: '本页综述', wikiConflict: '来源存在分歧',
   wiki: '知识百科', wikiOff: '未开启知识百科', wikiMissing: '平台尚未配置百科模型', wikiDisable: '关闭百科将清除摘要和主题关联，原始文档保留。确认关闭？', wikiEnable: '为已有和后续新增的文字分段生成主题和摘要？这会调用平台模型并消耗额度。', wikiReady: '已整理', wikiPending: '待整理', wikiFailed: '失败', wikiDocs: '文档数', wikiCount: '引用数', wikiAuto: '联合检索', wikiOriginal: '仅原文', wikiOnly: '仅百科匹配', wikiRelated: '关联主题', wikiSource: '查看原文',
   noDocuments: '还没有文档', noDocumentsHint: '添加文件来充实这个知识库。',

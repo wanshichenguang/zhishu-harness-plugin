@@ -112,9 +112,11 @@ function Editor({ initial, catalog, et, t, leave, published }) {
     return () => controller.abort()
   }, [needsKnowledge, knowledge, attempt, t])
   const models = useMemo(() => ({ groups: [{ id: 'platform', name: t('title'), models: catalog.models }] }), [catalog, t])
-  const agent = useMemo(() => ({ knowledge, knowledgeStatus: knowledgeIssue ? '' : t('loadingData'), choices: catalog.installed.map(row => ({
+  const agent = useMemo(() => ({ knowledge, knowledgeStatus: knowledgeIssue ? '' : t('loadingData'), choices: [
+    ...catalog.drafts.filter(row => row.id !== id).map(row => ({id:row.id,name:row.name,kind:'workflow',source:'local'})),
+    ...catalog.installed.filter(row=>!row.draftId && !row.issue).map(row => ({
     id: row.local, name: row.name, kind: row.kind, source: 'platform',
-  })), readPrompt: key => studio('resource', { id: key }) }), [catalog, knowledge, knowledgeIssue, t])
+  }))], readPrompt: key => studio('resource', { id: key }) }), [catalog, id, knowledge, knowledgeIssue, t])
   const action = async fn => {
     report(''); wait(true)
     try { await fn() } catch (e) { report(e.message) } finally { wait(false) }
@@ -336,16 +338,11 @@ export function MarketInstall({ selected, t }) {
   const [installed, set] = useState(null)
   const [busy, wait] = useState(true)
   const [error, report] = useState('')
-  const [imported, opened] = useState('')
   async function act(action) {
     wait(true); report('')
     try {
       if (action === 'install') await studio('install', { id: selected.id })
       if (action === 'uninstall') await studio('uninstall', { id: installed.local })
-      if (action === 'import') {
-        const source = await studio('resource', { id: installed.local })
-        opened((await studio('import', { source })).name)
-      }
       set((await studio('list')).installed.find(row => row.resource_id === selected.resource_id))
     } catch (e) { report(e.message) } finally { wait(false) }
   }
@@ -355,9 +352,9 @@ export function MarketInstall({ selected, t }) {
     {installed?.issue && <span role="alert">{installed.issue}</span>}
     {(installed?.issue || installed?.id !== selected.id) && <button disabled={busy} className="zs-primary" onClick={() => act('install')}>
       <Download size={14}/>{t(installed ? 'update' : 'install')}</button>}
-    {installed?.kind === 'workflow' && <button disabled={busy} onClick={() => act('import')}>{t('importDraft')}</button>}
+    {installed?.kind === 'workflow' && <span>{t('local')} · {installed.name}</span>}
     {installed && <button disabled={busy} onClick={() => act('uninstall')}><Trash2 size={14}/>{t('uninstall')}</button>}
-    {error && <span role="alert">{error}</span>}{imported && <span role="status">{t('saved')} · {imported}</span>}
+    {error && <span role="alert">{error}</span>}
   </div>
 }
 
@@ -365,11 +362,69 @@ function Icon({ label, icon: Glyph, ...props }) {
   return <button type="button" aria-label={label} title={label} {...props}><Glyph size={16}/></button>
 }
 
+export function RunLogs({row,hosted=false,t}) {
+  const [open,toggle]=useState(false)
+  const [logs,setLogs]=useState(null)
+  const [error,report]=useState('')
+  const [index,select]=useState(0)
+  useEffect(()=>{
+    if(!open) return
+    let active=true
+    report(''); setLogs(null); select(0)
+    const request=hosted ? call('GET','/workflow-apps/'+row.id+'/runs?steps=1').then(data=>data.items) : studio('logs',{id:row.id})
+    request.then(data=>{if(active)setLogs(data)},e=>{if(active)report(e.message)})
+    return ()=>{active=false}
+  },[open,row.id,hosted])
+  const run=logs?.[index]
+  const pretty=value=>typeof value==='string'?value:JSON.stringify(value,null,2)
+  return <>
+    <button className="zs-log-trigger" title={t('logs')} onClick={()=>toggle(true)}><History size={14}/>{t('logs')}</button>
+    {open && <Modal open className="zs-logs" title={row.name+' · '+t('logs')} closeLabel={t('close')} onClose={()=>toggle(false)}>
+      {error ? <p role="alert">{error}</p> : !run ? <p>{t(logs?'empty':'loadingData')}</p> :
+        <div className="zs-log-body"><nav>{logs.map((item,i)=><button key={item.id} onClick={()=>select(i)} aria-pressed={index===i}>
+          {new Date(item.created_at).toLocaleString()}<small>{t(item.state)}</small></button>)}</nav>
+          <section key={run.id}><strong>{t(run.state)}</strong> {run.finished_at && (new Date(run.finished_at)-new Date(run.started_at||run.created_at))+' ms'}
+            {run.error && <p role="alert">{pretty(run.error)}</p>}
+            <h4>{t('logIn')}</h4><pre>{pretty(run.inputs)}</pre>
+            {run.steps?.map((step,i)=><details key={i}><summary>{step.title} · {t(step.state)} {step.elapsed!=null ? step.elapsed+' ms' :
+              step.startedAt && step.finishedAt && (new Date(step.finishedAt)-new Date(step.startedAt))+' ms'}</summary>
+              <pre>{pretty(step)}</pre></details>)}
+            <h4>{t('logOut')}</h4><pre>{pretty(run.outputs)}</pre>
+          </section></div>}
+    </Modal>}
+  </>
+}
+
+export function Installed({t}) {
+  const [open,toggle]=useState(false)
+  const [items,setItems]=useState(null)
+  const [error,report]=useState('')
+  async function refresh(key) {
+    report('')
+    try {
+      if(key) await studio('uninstall',{id:key})
+      setItems((await studio('list')).installed)
+    } catch(e){report(e.message)}
+  }
+  return <><button onClick={()=>{toggle(true);void refresh()}}><Settings2 size={15}/>{t('manage')}</button>
+    {open && <Modal open title={t('manage')} closeLabel={t('close')} onClose={()=>toggle(false)}>
+      {error && <p role="alert">{error}</p>}
+      {!items?.length && <p>{t(items?'empty':'loadingData')}</p>}
+      {items?.map(item=><div key={item.local} className="zs-row"><strong>{item.name}</strong>
+        <small>{t(item.kind==='prompt'?'promptType':item.kind)} · {item.version}</small>
+        {item.issue && <span role="alert">{item.issue}</span>}
+        <button onClick={()=>{if(window.confirm(t('uninstall')+' · '+item.name+'?')) void refresh(item.local)}}><Trash2 size={14}/>{t('uninstall')}</button></div>)}
+    </Modal>}
+  </>
+}
+
 export function LocalWorkflows({ t, editorT, setEditing, published }) {
   const [list, loaded] = useState(null)
   const [draft, open] = useState(null)
   const [error, report] = useState('')
   const [creating, modal] = useState(false)
+  const [icon, setIcon] = useState(() => appIcon())
+  const [picking, pick] = useState(false)
   const file = useRef(null)
   const [busy, wait] = useState(false)
   const show = async (operation, fields) => {
@@ -395,23 +450,26 @@ export function LocalWorkflows({ t, editorT, setEditing, published }) {
         if (source) await show('import', { source: await source.text() })
       }}/>
       <button disabled={busy || !list} onClick={() => file.current.click()}><Upload size={14}/>{t('importFile')}</button>
-      <button className="zs-primary" disabled={busy || !list} onClick={() => modal(true)}><Plus size={14}/>{t('create')}</button>
+      <button className="zs-primary" disabled={busy || !list} onClick={() => {setIcon(appIcon());modal(true)}}><Plus size={14}/>{t('create')}</button>
     </div>
     {error && !creating && <p role="alert">{error}</p>}
     {list && !list.drafts.length && <p>{t('emptyDraft')}</p>}
-    {list?.drafts.map(row => <div className="zs-draft" key={row.id}>
+    <div className="zs-grid">{list?.drafts.map(row => <div className="zs-draft" key={row.id}>
       <button className="zs-item" onClick={() => show('open', { id: row.id })}><AppIcon value={row.icon}/>
-        <strong>{row.name}</strong><small>{new Date(row.updated).toLocaleString()}</small><ChevronRight size={15}/></button>
+        <span><strong>{row.name}</strong></span><small>{new Date(row.updated).toLocaleString()}</small></button>
+      <RunLogs row={row} t={t}/>
       <Icon label={t('remove')} icon={Trash2} disabled={busy} onClick={() => {
         if (window.confirm(t('remove') + ' · ' + row.name + '?')) show('remove', { id: row.id, hash: row.hash })
       }}/>
-    </div>)}
+    </div>)}</div>
     <Modal open={creating} onClose={() => modal(false)} closeLabel={t('close')} title={t('create')}>
-      <form className="zs-fields" onSubmit={e => {e.preventDefault(); void show('create', { name: new FormData(e.currentTarget).get('name') })}}>
+      <form className="zs-fields" onSubmit={e => {e.preventDefault(); void show('create', { icon, name: new FormData(e.currentTarget).get('name') })}}>
+        <button type="button" onClick={()=>pick(true)}><AppIcon value={icon}/>{t('avatar')}</button>
         <label>{t('name')}<input name="name" required autoFocus maxLength={120}/></label>
         {error && <span role="alert">{error}</span>}
         <button className="zs-primary" disabled={busy}>{t('confirm')}</button>
       </form>
     </Modal>
+    {picking && <IconPicker app={icon} t={t} close={()=>pick(false)} save={value=>{setIcon(value);pick(false)}}/>}
   </div>
 }

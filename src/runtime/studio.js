@@ -24,6 +24,11 @@ const decimal = z.string().regex(/^[1-9]\d{0,17}$/)
 const cleanDocument = value => {
   const { document, secrets } = extractWorkflowSecrets(normalizeWorkflowDocument(value))
   if (secrets.size) fail('请移除明文密钥后再保存或导入')
+  for (const {data} of document.workflow.graph.nodes) {
+    if (data.type !== 'dsh-agent') continue
+    delete data.approval
+    delete data.ask_user
+  }
   return document
 }
 
@@ -80,6 +85,8 @@ function openStudio(ctx, grant, expire) {
     CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, name TEXT, hash TEXT, doc TEXT, updated INTEGER);
     CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, draft TEXT, hash TEXT, doc TEXT, created INTEGER, url TEXT);
     CREATE TABLE IF NOT EXISTS installed(id TEXT PRIMARY KEY, family TEXT UNIQUE, info TEXT, content TEXT);
+    CREATE TABLE IF NOT EXISTS previews(id TEXT PRIMARY KEY, draft TEXT, started INTEGER, body TEXT);
+    CREATE INDEX IF NOT EXISTS preview_history ON previews(draft, started DESC);
   `)
   const runs = new Map(), skills = new Map()
   const check = () => grant.controller.signal.throwIfAborted()
@@ -88,6 +95,11 @@ function openStudio(ctx, grant, expire) {
     if (!row) fail('草稿不存在')
     return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name }
   }
+  function record(key, log) {
+    if (grant.controller.signal.aborted || !db.prepare('SELECT 1 FROM drafts WHERE id=?').get(key)) return
+    db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(log.id,key,log.created_at,JSON.stringify(log))
+    db.prepare('DELETE FROM previews WHERE id IN (SELECT id FROM previews WHERE draft=? ORDER BY started DESC LIMIT -1 OFFSET 50)').run(key)
+  }
   function create(document) {
     const key = randomUUID()
     db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)').run(key, title.parse(document.app.name),
@@ -95,6 +107,8 @@ function openStudio(ctx, grant, expire) {
     return draft(key)
   }
   function resource(key) {
+    const child = db.prepare('SELECT name,doc FROM drafts WHERE id=?').get(id.parse(key))
+    if (child) return {id:key,kind:'workflow',name:child.name,content:exportWorkflowDsl(JSON.parse(child.doc)),studio:true}
     const row = db.prepare('SELECT * FROM installed WHERE id=?').get(id.parse(key))
     if (!row) fail('资源尚未安装')
     const info = JSON.parse(row.info)
@@ -138,6 +152,10 @@ function openStudio(ctx, grant, expire) {
     const { content, zip_base64 } = verifiedPayload(record)
     if (zip_base64) info.zip = zip_base64
     const local = db.prepare('SELECT id FROM installed WHERE family=?').get(info.resource_id)?.id ?? randomUUID()
+    if (info.kind === 'workflow') {
+      const doc = cleanDocument(readWorkflowDsl(content).raw)
+      info.draftId = create(doc).id
+    }
     bindSkill(local, info, content)
     loadIssues.delete(local)
     db.prepare('INSERT OR REPLACE INTO installed VALUES(?,?,?,?)').run(local, info.resource_id, JSON.stringify(info), content)
@@ -202,7 +220,19 @@ function openStudio(ctx, grant, expire) {
           const result = await request('/knowledge/collections?page_size=50&page=' + page, 'GET', null, signal)
           return { page, total:result.total, items:result.items.map(({id,name,document_count}) => ({id,name,document_count})) }
         }
-        case 'search': return searchKnowledge({ query:input.query, source:'agent',
+        case 'wiki': {
+          const id = decimal.parse(input.collection_id)
+          const page = z.number().int().min(1).max(10000).default(1).parse(input.page)
+          const topic = z.string().max(80).default('').parse(input.topic)
+          const params = new URLSearchParams({ topic, offset:String((page-1)*30) })
+          const data = await request('/knowledge/collections/' + id + '/wiki?' + params, 'GET', null, signal)
+          return { ...data, page, sources:data.sources?.map(({content, ...source}) => source) }
+        }
+        case 'hosted': {
+          const result = await request('/workflow-apps','GET',null,signal)
+          return result.items.map(({id,name,description,web_url}) => ({id,name,description,web_url}))
+        }
+        case 'search': return searchKnowledge({ query:input.query, source:'agent', scope:input.scope,
           dataset_ids:z.array(decimal).min(1).max(10).parse(input.collection_ids) }, request, 200000, signal)
         case 'workflows': return db.prepare('SELECT id,name FROM drafts ORDER BY updated DESC LIMIT 100').all()
         case 'read': return exportWorkflowDsl(draft(input.id).document)
@@ -236,6 +266,8 @@ function openStudio(ctx, grant, expire) {
         }
         case 'create': {
           const doc = blankWorkflowDocument('advanced-chat', title.parse(args.name))
+          const icon = appIcon(args.icon)
+          Object.assign(doc.app,{icon_type:icon.type,icon:icon.value,icon_background:icon.background})
           const model = doc.workflow.graph.nodes.find(node => node.id === 'llm').data.model
           model.provider = 'platform'
           model.name = grant.catalog[0]?.id ?? ''
@@ -257,6 +289,7 @@ function openStudio(ctx, grant, expire) {
           if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
           db.prepare('DELETE FROM drafts WHERE id=?').run(local.id)
           db.prepare('DELETE FROM versions WHERE draft=?').run(local.id)
+          db.prepare('DELETE FROM previews WHERE draft=?').run(local.id)
           return true
         }
         case 'versions': return db.prepare('SELECT id,created,url FROM versions WHERE draft=? ORDER BY created DESC').all(id.parse(args.id))
@@ -278,10 +311,11 @@ function openStudio(ctx, grant, expire) {
           db.prepare('DELETE FROM installed WHERE id=?').run(key)
           return true
         }
+        case 'logs': return db.prepare('SELECT body FROM previews WHERE draft=? ORDER BY started DESC').all(id.parse(args.id)).map(row=>JSON.parse(row.body))
         case 'debug': {
           const local = draft(args.id)
           if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
-          return debugGraph(local, args, grant, request, runs, resource, attachSkills)
+          return debugGraph(local, args, grant, request, runs, resource, attachSkills, record)
         }
         case 'progress': {
           const run = runs.get(id.parse(args.run))
@@ -305,9 +339,10 @@ function openStudio(ctx, grant, expire) {
 export function mountStudio(ctx, capture, expire) {
   ctx.effect(() => ctx.tools.register({
     name: 'zhishu_platform',
-    description: 'Use the signed-in Zhishu account. List collections, search selected collections, list workflow drafts, read one YAML draft, get a template and models, or create a NEW draft. Never publishes.',
+    description: 'Use the signed-in Zhishu account. List collections, browse wiki topics and citations, search selected collections, list local drafts or hosted apps, read draft YAML, get a template and models, or create a NEW draft. Never publishes.',
     parameters: { type:'object', additionalProperties:false, required:['action'], properties:{
-      action:{type:'string',enum:['collections','search','workflows','read','template','models','create']},
+      action:{type:'string',enum:['collections','wiki','search','workflows','hosted','read','template','models','create']},
+      scope:{type:'string',enum:['auto','wiki','original']}, collection_id:{type:'string'}, topic:{type:'string'},
       page:{type:'integer'}, collection_ids:{type:'array',items:{type:'string'}}, query:{type:'string'},
       id:{type:'string',description:'Draft ID for read'}, source:{type:'string',description:'Complete YAML for create'},
     } },

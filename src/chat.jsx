@@ -4,11 +4,13 @@ import { MarkdownText } from './controls.jsx'
 import './chat.css'
 
 export const chatZh = {
+  history:'对话历史', activity:'模型执行过程', moreChats:'查看更多', noChats:'暂无历史对话', toolResult:'工具结果', traceUnavailable:'暂时无法加载执行过程',
   send:'发送', message:'发送消息', attach:'添加图片', removeImage:'移除图片', parameters:'输入参数',
   steps:'工作流步骤', invalidImage:'图片格式或数量不符合当前应用设置', imageSize:'每条消息图片合计不能超过 10 MB',
   imageRead:'图片读取失败，请重新选择', imageOnly:'请查看图片', emptyResponse:'未返回文本', resetChat:'新对话',
 }
 export const chatEn = {
+  history:'Chat history', activity:'Model activity', moreChats:'Load more', noChats:'No conversations', toolResult:'Tool result', traceUnavailable:'Unable to load run details',
   send:'Send', message:'Message', attach:'Add images', removeImage:'Remove image', parameters:'Inputs',
   steps:'Workflow steps', invalidImage:'Unsupported image type or too many images', imageSize:'Images must total 10 MB or less',
   imageRead:'Unable to read image', imageOnly:'Please review the image', emptyResponse:'No text returned', resetChat:'New chat',
@@ -26,6 +28,7 @@ export function useChat() {
   const [files, setFiles] = useState([])
   const [session, reset] = useState(0)
   return { turns, draft, setDraft, files, setFiles, session,
+    restore(rows) { setDraft(''); setFiles([]); setTurns(rows); reset(n=>n+1) },
     begin(query, previous) {
       setTurns(old => [...old.map((turn,i) => i === old.length-1 ? {...turn,...previous} : turn),
         { query, files, id:crypto.randomUUID() }])
@@ -53,9 +56,33 @@ function Pictures({ files, remove, t }) {
     </span>)}</div>
 }
 
+function HostedSteps({ turn, t }) {
+  const messages = Object.values(turn.activity ?? {}).flat()
+  return <>
+    {!!turn.steps?.length && <details className="zs-steps">
+      <summary>{t('steps')} · {turn.steps.length}</summary>
+      {turn.steps.map((step,i) => {
+        const duration = Date.parse(step.finishedAt) - Date.parse(step.startedAt)
+        return <div className="zs-row" key={i}><strong>{step.title}</strong>
+          {Number.isFinite(duration) && <small>{(duration/1000).toFixed(2)} s</small>}
+          <small>{t(step.state) || step.state}</small></div>
+      })}
+    </details>}
+    {!!messages.length && <details className="zs-steps">
+      <summary>{t('activity')}</summary>
+      {messages.map((message,i) => message.role === 'tool'
+        ? <details key={i}><summary>{t('toolResult')}</summary><pre>{outputText(message.content)}</pre></details>
+        : message.content.map((block,j) => block.type === 'tool-call'
+          ? <details key={i+'-'+j}><summary>{block.name ?? block.toolName}</summary><pre>{outputText(block.input ?? block.arguments ?? block.args)}</pre></details>
+          : <p key={i+'-'+j}>{block.text ?? block.reasoning}</p>))}
+    </details>}
+  </>
+}
+
 function Reply({ turn, t, trace }) {
   return <>
     <div className="zs-question"><Pictures files={turn.files} t={t}/>{turn.query}</div>
+    <HostedSteps turn={turn} t={t}/>
     {turn.traces?.length > 0 && <details className="zs-steps" open={turn.state==='failed' || undefined}>
       <summary>{t('steps')} · {turn.traces.length}</summary>{turn.traces.map(trace)}
     </details>}

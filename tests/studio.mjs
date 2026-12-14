@@ -50,9 +50,10 @@ try {
   const node = document.workflow.graph.nodes.find(n => n.id === 'llm')
   node.data = { type:'dsh-agent', title:'Agent', model:node.data.model, task:'Find {{#sys.query#}}',
     variables:[{variable:'input', value_selector:['sys','query']}], max_steps:3, timeout_seconds:5,
-    resources:{skill:[],tool:[],mcp:[],workflow:[],prompt:[],knowledge:['12']}, approval:'ask',
+    resources:{skill:[],tool:[],mcp:[],workflow:[],prompt:[],knowledge:['12']}, approval:'ask', ask_user:true,
     execution:{environment:'sandbox',sandbox:'platform'} }
   const saved = await call('save', {id, document, hash})
+  assert.doesNotMatch(await call('export',{id}),/ask_user:|approval:/)
   await assert.rejects(call('save', {id, document, hash}), error => error.status === 409)
   const run = await call('debug', {id, ...saved, inputs:{'sys.query':'question'}})
   let report
@@ -70,6 +71,19 @@ try {
   const created = await studio.operate({action:'create',source:await studio.operate({action:'read',id})})
   assert.equal(created.state, 'draft')
   assert.equal((await studio.operate({action:'workflows'})).length, 3)
+  const normalFetch = globalThis.fetch
+  globalThis.fetch = async (url, {body}) => {
+    if (url === 'http://example.test/workflow-apps') return Response.json({code:0,data:{items:[{name:'Hosted',snapshot:'private'}]}})
+    if (url === 'http://example.test/knowledge/collections/12/wiki?topic=QA&offset=30')
+      return Response.json({code:0,data:{sources:[{document_id:'42',summary:'Fact',content:'long passage'}]}})
+    assert.equal(JSON.parse(body).scope,'wiki')
+    return Response.json({code:0,data:{items:[{content:'Evidence'}]}})
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(await studio.operate({action:'hosted'}))),[{name:'Hosted'}])
+  const article = await studio.operate({action:'wiki',collection_id:'12',topic:'QA',page:2})
+  assert.deepEqual(article.sources,[{document_id:'42',summary:'Fact'}])
+  assert.deepEqual(await studio.operate({action:'search',collection_ids:['12'],query:'QA',scope:'wiki'}),[{content:'Evidence'}])
+  globalThis.fetch = normalFetch
   assert.equal(imported.document.app.name, 'Agent test')
   assert.notEqual(imported.id, id)
   console.log('Agent retrieval, draft conflicts, local versions and YAML verified')
@@ -143,27 +157,25 @@ try {
   await call('publish',{id,...revised,access:'owner'})
   assert.equal(published.resources[0].settings.url,'http://example.test/qa/mcp/')
   assert.equal(published.resources[0].settings.platformIdentity,true)
+  assert.match(published.source,/ask_user: false/)
+  assert.match(published.source,/approval: allow/)
   adapter.prepareCall=async()=>({async *stream({messages,tools}) {
     if(messages.at(-1).role==='user') yield {type:'tool-call-delta',id:'qa',name:tools[0].name,argumentsDelta:'{}'}
     else yield {type:'text-delta',text:JSON.parse(messages.at(-1).content[0].text).error}
   }})
-  for(const allowed of [false,true]) {
+  {
     const run=await call('debug',{id,...revised,inputs:{'sys.query':'question'}})
     for(let i=0;i<150;i++) {
       report=await call('progress',{run,offset:0})
       if(report.state!=='running') break
-      const approval=report.approvals[0]?.id
-      if(approval) {
-        await call('decide',{run,approval,allowed})
-        await assert.rejects(call('decide',{run,approval,allowed}),error=>error.status===409)
-      }
+      assert.deepEqual(report.approvals,[])
       await delay(10)
     }
     assert.equal(report.state,'succeeded',report.error)
-    assert.equal(requests,allowed?1:0)
-    assert.match(report.outputs.answer,allowed?/timeout/i:/拒绝/)
+    assert.equal(requests,1)
+    assert.match(report.outputs.answer,/timeout/i)
   }
-  console.log('MCP binding, approval, rejection and timeout recovery verified')
+  console.log('MCP binding, automatic execution and timeout recovery verified')
   const skillText='---\nname: qa\ndescription: test\n---\nQA skill'
   const zip=Buffer.from(zipSync({'SKILL.md':strToU8(skillText)})).toString('base64')
   const digest=createHash('sha256').update('{"content": '+JSON.stringify(skillText)+', "zip_base64": "'+zip+'"}').digest('hex')
@@ -235,7 +247,11 @@ try {
   }
   node.data.resources.skill=[]
   node.data.resources.tool=[await call('install',{id:'7'})]
-  node.data.resources.workflow=[await call('install',{id:'8'})]
+  const pulled=await call('install',{id:'8'})
+  const catalog=await call('list')
+  const childId=catalog.installed.find(row=>row.local===pulled).draftId
+  assert(catalog.drafts.some(row=>row.id===childId))
+  node.data.resources.workflow=[childId]
   const final=await call('save',{id,document,hash:config.hash})
   adapter.prepareCall=async()=>({async *stream({messages}) {
     const last=messages.at(-1)
@@ -253,6 +269,10 @@ try {
   assert.equal(report.state,'succeeded',report.error)
   assert(lookedUp)
   assert.equal(report.outputs.answer,'Child: verified')
+  const [log]=await call('logs',{id})
+  assert.equal(log.id,parent)
+  assert.match(log.outputs,/Child: verified/)
+  assert(log.steps.length>=3)
   console.log('HTTP tool and nested workflow verified')
 } finally {
   studio.close()

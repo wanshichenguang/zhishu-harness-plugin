@@ -20,6 +20,13 @@
 .searchForm > span { width: 300px; }
 .loading { padding: 48px 16px; text-align: center; color: var(--dsw-alias-label-secondary); }
 .toolbar input { max-width: 300px; }
+.map {border:1px solid var(--zs-line);border-radius:8px;overflow:hidden;flex:none}
+.map .toolbar {padding:10px 12px;border-bottom:1px solid var(--zs-line);font-size:13px}
+.map .toolbar select {margin-left:auto;width:auto;max-width:min(280px,100%)}
+.mapLabel {display:flex;gap:7px;align-items:center}
+.mapLabel span {flex:1;white-space:nowrap;text-align:left;overflow:hidden;text-overflow:ellipsis}
+.map :global(.react-flow__controls) button {padding:4px;width:28px;height:28px;min-height:0;color:var(--zs-accent)}
+.map :global(.react-flow__controls) button svg {width:14px;height:14px;fill:currentColor}
 .toolbar .danger { margin-left: auto; }
 .root input, .chrome input, .modal input, .modal textarea { border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; padding: 10px 12px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; min-width: 0; box-sizing: border-box; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 18px; }
