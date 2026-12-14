@@ -12,7 +12,7 @@ const overview = '智枢是一个知识库与 AI 工作流平台。它能把文�
 
 function contextMessage(signedIn) {
   const status = signedIn
-    ? '智枢账号已登录。可用 zhishu_platform 列出知识库、浏览知识百科和出处、检索原文、查询模型、列出托管应用、查看或读取本地工作流、获取模板和新建草稿。'
+    ? '智枢账号已登录。可用 zhishu_platform 列出知识库、浏览知识百科和出处、检索原文、查询模型参数和本地资源、列出托管应用、读取工作流和可调用的输入输出、获取模板和新建草稿。'
     : '智枢账号未登录。可以先讨论方案；需要操作平台时，请引导用户到「智枢 → 平台账号」登录，不要索要密码。'
   const text = [overview, status,
     '涉及智枢操作时，先用 skill 加载 zhishu-platform 操作手册。仅在用户要求创建时写入草稿，预览和发布由用户在画布完成。无关任务无需加载手册。',

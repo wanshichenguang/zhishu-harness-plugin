@@ -355,9 +355,17 @@ try {
   assert.doesNotMatch(published.source,/workflow-call/)
   assert.match(published.source,/group_name: score/)
   assert.match(published.source,/llm\.score\.output/)
+  const callable=await studio.operate({action:'interface',id:child.id})
+  assert.deepEqual(callable.outputs,plugin.outputs)
+  assert.deepEqual(callable.inputs[0].value_selector,[])
+  const copied=await studio.operate({action:'create',source:await studio.operate({action:'read',id:direct.id})})
+  assert.equal((await call('open',copied)).document.workflow.graph.nodes[1].data.workflow_id,child.id)
   const mcpLocal=await call('localCreate',{name:'MCP test',kind:'mcp',slug:'example',description:'QA',version:'1.0.0',
     content:JSON.stringify({mcpServers:{example:{url:'https://example.test/mcp',transport:'streamable-http'}}})})
   const submissions=[]
+  const inventory=await studio.operate({action:'resources'})
+  assert.equal(inventory.find(i=>i.id===mcpLocal).source,'local')
+  assert(!JSON.stringify(inventory).includes('example.test'))
   globalThis.fetch=async(url,init)=>{
     submissions.push(url)
     if(url.endsWith('/resources'))return Response.json({code:0,data:{id:'25',revision:1,state:'ready'}})

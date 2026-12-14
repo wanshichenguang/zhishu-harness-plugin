@@ -246,10 +246,22 @@ function openStudio(ctx, grant, expire) {
         case 'workflows': return db.prepare('SELECT id,name FROM drafts ORDER BY updated DESC LIMIT 100').all()
         case 'read': return exportWorkflowDsl(draft(input.id).document)
         case 'template': return exportWorkflowDsl(blankWorkflowDocument('advanced-chat', 'Chatbot'))
-        case 'models': return grant.catalog.map(({id, name}) => ({id,name,provider:'platform'}))
+        case 'models': return grant.catalog.map(({id,name,reasoning,reasoningAliases,maxTokens}) =>
+          ({id,name,provider:'platform',reasoning,reasoningAliases,maxTokens}))
+        case 'interface': {
+          const child=draft(input.id)
+          const {inputs,outputs}=childSchema(child.document)
+          return {type:'workflow-call',title:child.name,workflow_id:child.id,outputs,
+            inputs:inputs.map(field=>({...field,value_selector:field.name.startsWith('sys.')?field.name.split('.'):[]}))}
+        }
+        case 'resources': return db.prepare('SELECT id,info FROM installed ORDER BY rowid DESC LIMIT 100').all().map(row=>{
+          const {name,kind,version,state,draftId,own}=JSON.parse(row.info)
+          return {id:row.id,name,kind,version,state,draftId,source:own?'local':'market'}
+        })
         case 'create': {
           const doc = cleanDocument(readWorkflowDsl(z.string().min(1).max(200000).parse(input.source)).raw)
-          workflowGraph(platformWorkflowSource(workflowEngineSource(doc)), {}, false, 'save')
+          const compiled=expandCalls(doc,key=>draft(key).document,[])
+          workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, 'save')
           const {id,name} = create(doc)
           return {id,name,state:'draft'}
         }
@@ -420,12 +432,12 @@ function openStudio(ctx, grant, expire) {
 export function mountStudio(ctx, capture, expire) {
   ctx.effect(() => ctx.tools.register({
     name: 'zhishu_platform',
-    description: 'Use the signed-in Zhishu account. List collections, browse wiki topics and citations, search selected collections, list local drafts or hosted apps, read draft YAML, get a template and models, or create a NEW draft. Never publishes.',
+    description: 'Use the signed-in Zhishu account. Browse collections and wiki citations, search documents, list local drafts, resources or hosted apps, read a draft or its callable interface, get model settings and templates, or create a NEW draft. Never publishes.',
     parameters: { type:'object', additionalProperties:false, required:['action'], properties:{
-      action:{type:'string',enum:['collections','wiki','search','workflows','hosted','read','template','models','create']},
+      action:{type:'string',enum:['collections','wiki','search','workflows','hosted','read','interface','resources','template','models','create']},
       scope:{type:'string',enum:['auto','wiki','original']}, collection_id:{type:'string'}, topic:{type:'string'},
       page:{type:'integer'}, collection_ids:{type:'array',items:{type:'string'}}, query:{type:'string'},
-      id:{type:'string',description:'Draft ID for read'}, source:{type:'string',description:'Complete YAML for create'},
+      id:{type:'string',description:'Draft ID for read or interface'}, source:{type:'string',description:'Complete YAML for create'},
     } },
     output:{ schema:{type:'string'}, render:(_, text) => [{type:'text',text}] },
     async execute(input, exec) {
