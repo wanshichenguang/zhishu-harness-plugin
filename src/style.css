@@ -173,3 +173,27 @@
 .zs-info-line {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:end;gap:14px}
 .zs-main .zs-info-line button {padding:0;border:0}
 .zs-info-actions {display:flex;justify-content:flex-end;gap:10px}
+.zs-switch {display:flex;align-items:center;gap:3px;background:var(--zs-soft);padding:3px;border-radius:8px}
+.zs-main .zs-switch button {background:transparent;border:0;border-radius:6px;min-width:72px}
+.zs-main .zs-switch button[aria-pressed=true] {background:var(--zs-paper);box-shadow:0 1px 4px #17203922;color:var(--zs-accent);font-weight:600}
+.zs-main dialog.zs-resource-modal:modal {width:min(660px,94vw)}
+.zs-resource-modal .zs-fields {gap:15px}
+.zs-resource-modal .zs-fields textarea {width:100%;resize:vertical}
+.zs-main .zs-resource-modal label.zs-drop {border:1px dashed var(--zs-accent);background:var(--zs-tint);color:var(--zs-accent);padding:24px 12px;justify-items:center;border-radius:8px;cursor:pointer}
+.zs-resource-modal input[hidden] {display:none!important}
+.zs-resource-pair {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px}
+.zs-resource-modal .zs-schema-actions,.zs-main .zs-resource-modal label.zs-import {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.zs-resource-modal .zs-import {color:var(--zs-accent);cursor:pointer}
+.zs-resource-modal fieldset label {flex-wrap:wrap;overflow-wrap:anywhere;cursor:pointer}
+.zs-resource-modal fieldset label:has(input:checked) {background:var(--zs-tint);border-radius:5px}
+.zs-resource-modal fieldset small {margin-left:auto;color:var(--zs-muted)}
+.zs-resource-modal fieldset {border:1px solid var(--zs-line);border-radius:8px;max-height:160px;overflow:auto}
+.zs-main dialog.zs-resource-modal fieldset label {display:flex;align-items:center;padding:6px;gap:10px}
+.zs-main dialog.zs-resource-modal fieldset input[type=radio] {width:16px;accent-color:var(--zs-accent)}
+.zs-resource {display:flex;flex-direction:column;border:1px solid var(--zs-line);padding:16px;border-radius:8px;overflow-wrap:anywhere;min-width:0}
+.zs-resource>div,.zs-resource footer {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.zs-resource>div>svg {color:var(--zs-accent)}
+.zs-resource>div small {margin-left:auto}
+.zs-resource footer {margin-top:auto;border-top:1px solid var(--zs-line);padding-top:12px}
+.zs-resource footer small {margin-right:auto;color:var(--zs-muted)}
+.zs-resource p {line-height:1.65}

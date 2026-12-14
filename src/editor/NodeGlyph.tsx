@@ -10,6 +10,7 @@ const paths: Record<string, string> = {
   'loop-end': 'M9 4H5v16h4 M15 8l4 4-4 4 M19 12H9',
   'code': 'M8 5l-6 7 6 7 M16 5l6 7-6 7 M14 3l-4 18',
   'template-transform': 'M4 5h16 M12 5v15 M8 20h8',
+  'workflow-call':'M3 3h7v7H3z M14 14h7v7h-7z M6 10v7h8',
   'document-extractor': 'M6 3h8l5 5v13H6z M14 3v5h5 M9 13h7 M9 17h5',
   'knowledge-retrieval': 'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z M5 17a3 3 0 0 1 3-3h11 M9 8h6',
   'variable-aggregator': 'M4 6h6l4 6-4 6H4 M14 12h6',

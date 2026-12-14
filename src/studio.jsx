@@ -176,6 +176,11 @@ function Editor({ initial, catalog, et, t, leave, published }) {
       traces.set(data.id, { ...row, ...data, state: status[name], elapsed: time - row.start })
     }
     for (const row of [...traces.values()].reverse()) {
+      if(row.state==='running' && ['failed','cancelled'].includes(progress.state)) {
+        row.state=progress.state
+        row.error=progress.error
+        if(states.get(row.node_id)==='running') states.set(row.node_id,row.state)
+      }
       for (const [name, value] of Object.entries(row.node_run_result?.outputs ?? {})) values.push({ nodeId: row.node_id, name, value })
     }
     values.push({ nodeId: 'sys', name: 'query', value: query })
@@ -342,7 +347,7 @@ export const studioEn = {
   confirmLeave: 'Discard unsaved changes?',
 }
 
-async function studio(action, fields = {}) {
+export async function studio(action, fields = {}) {
   const response = await fetch('/api/zhishu/studio', { method: 'POST', redirect: 'error',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...fields }) })
   const data = await response.json().catch(() => null)
@@ -407,29 +412,6 @@ export function RunLogs({row,hosted=false,t}) {
               <pre>{pretty(step)}</pre></details>)}
             <h4>{t('logOut')}</h4><pre>{pretty(run.outputs)}</pre>
           </section></div>}
-    </Modal>}
-  </>
-}
-
-export function Installed({t}) {
-  const [open,toggle]=useState(false)
-  const [items,setItems]=useState(null)
-  const [error,report]=useState('')
-  async function refresh(key) {
-    report('')
-    try {
-      if(key) await studio('uninstall',{id:key})
-      setItems((await studio('list')).installed)
-    } catch(e){report(e.message)}
-  }
-  return <><button onClick={()=>{toggle(true);void refresh()}}><Settings2 size={15}/>{t('manage')}</button>
-    {open && <Modal open title={t('manage')} closeLabel={t('close')} onClose={()=>toggle(false)}>
-      {error && <p role="alert">{error}</p>}
-      {!items?.length && <p>{t(items?'empty':'loadingData')}</p>}
-      {items?.map(item=><div key={item.local} className="zs-row"><strong>{item.name}</strong>
-        <small>{t(item.kind==='prompt'?'promptType':item.kind)} · {item.version}</small>
-        {item.issue && <span role="alert">{item.issue}</span>}
-        <button onClick={()=>{if(window.confirm(t('uninstall')+' · '+item.name+'?')) void refresh(item.local)}}><Trash2 size={14}/>{t('uninstall')}</button></div>)}
     </Modal>}
   </>
 }

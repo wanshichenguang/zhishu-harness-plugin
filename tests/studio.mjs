@@ -305,6 +305,35 @@ try {
     }
   }
   console.log('Agent first chunk, latest ten turns and model parameters verified')
+  const direct=await call('create',{name:'Direct'})
+  const graphDirect=direct.document.workflow.graph
+  graphDirect.nodes[1].data={title:'Direct',type:'workflow-call',workflow_id:child.id,query_variable_selector:['sys','query']}
+  graphDirect.nodes[2].data.answer='{{#llm.output#}}'
+  const editDirect=await call('save',direct)
+  const directRun=await call('debug',{id:direct.id,...editDirect,inputs:{'sys.query':'direct'}})
+  for(let i=0;i<100;i++){
+    report=await call('progress',{run:directRun,offset:0})
+    if(report.state!=='running')break
+    await delay(10)
+  }
+  assert.equal(report.outputs?.answer,'Child: direct',report.error)
+  const mcpLocal=await call('localCreate',{name:'MCP test',kind:'mcp',slug:'example',description:'QA',version:'1.0.0',
+    content:JSON.stringify({mcpServers:{example:{url:'https://example.test/mcp',transport:'streamable-http'}}})})
+  const submissions=[]
+  globalThis.fetch=async(url,init)=>{
+    submissions.push(url)
+    if(url.endsWith('/resources'))return Response.json({code:0,data:{id:'25',revision:1,state:'ready'}})
+    assert.deepEqual(JSON.parse(init.body),{revision:1})
+    return Response.json({code:0,data:null})
+  }
+  assert.equal(await call('submitResource',{id:mcpLocal}),'pending')
+  assert.deepEqual(submissions,['http://example.test/resources','http://example.test/resources/25/submit'])
+  globalThis.fetch=async(url,init)=>{
+    assert.equal(init.method,'GET')
+    return Response.json({code:0,data:{id:'25',state:'rejected',revision:3}})
+  }
+  assert.equal(await call('reviewStatus',{id:mcpLocal}),'rejected')
+  console.log('Direct chatbot result and local resource review submission verified')
   for(const [template,expected] of [['docChat','document-extractor'],['webChat','http-request'],['knowledgeChat','knowledge-retrieval'],['blankChat',null]]) {
     const item=await call('create',{template,name:template})
     const {nodes,edges}=item.document.workflow.graph

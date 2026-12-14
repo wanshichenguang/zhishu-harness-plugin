@@ -1,7 +1,8 @@
 import { chatZh, chatEn } from './chat.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, BookOpen, Plug, Wrench, TextQuote, Workflow } from 'lucide-react'
-import { LocalWorkflows, MarketInstall, AppIcon, RunLogs, Installed } from './studio.jsx'
+import { LocalWorkflows, MarketInstall, AppIcon, RunLogs } from './studio.jsx'
+import {LocalResources, resourceZh, resourceEn} from './resources.jsx'
 
 export const businessZh = { ...chatZh,
   docChat:'文档总结',webChat:'网页抓取整理',infoDescription:'描述',imageUrl:'图片地址',pickTemplate:'创建工作流',
@@ -11,7 +12,7 @@ export const businessZh = { ...chatZh,
   logs:'运行日志', logIn:'输入', logOut:'输出', manage:'管理已安装',
   usage: '使用记录', tokens: '输入 / 输出', cost: '实际费用', time: '时间', modelName: '模型', state: '状态',
   leaveRun: '任务仍在平台运行，离开会关闭当前进度页。确定离开？',
-  gallery: '应用广场', market: '资源市场', plan: '方案起草', mine: '已托管工作流', search: '搜索',
+  ...resourceZh, gallery: '应用广场', market: '资源管理', plan: '方案起草', mine: '已托管工作流', search: '搜索',
   empty: '暂无符合条件的项目', run: '运行', cancel: '停止', back: '返回', open: '打开 Chatbot',
   loadingData: '正在读取…', offline: '请先在「平台账号」登录智枢。', previous: '上一页', next: '下一页',
   skill: '技能', mcp: 'MCP', tool: '工具', promptType: '提示词', download: '使用人数',
@@ -27,7 +28,7 @@ export const businessEn = { ...chatEn,
   logs:'Run logs', logIn:'Input', logOut:'Output', manage:'Manage installed',
   usage: 'Usage', tokens: 'Input / output', cost: 'Cost', time: 'Time', modelName: 'Model', state: 'Status',
   leaveRun: 'The run will continue on the platform. Leave this progress view?',
-  gallery: 'Apps', market: 'Marketplace', plan: 'Design', mine: 'Hosted workflows', search: 'Search',
+  ...resourceEn, gallery: 'Apps', market: 'Resources', plan: 'Design', mine: 'Hosted workflows', search: 'Search',
   empty: 'No matching items', run: 'Run', cancel: 'Stop', back: 'Back', open: 'Open Chatbot',
   loadingData: 'Loading…', offline: 'Sign in to Zhishu under Platform account.', previous: 'Previous', next: 'Next',
   skill: 'Skills', mcp: 'MCP', tool: 'Tools', promptType: 'Prompts', download: 'Users',
@@ -155,6 +156,7 @@ const categories = { skill:BookOpen, mcp:Plug, tool:Wrench, prompt:TextQuote, wo
 export function Business({ tab, t, running, setRunning, editorT }) {
   const [editing, setEditing] = useState(false)
   const market = tab === 'market'
+  const [local,setLocal]=useState(false)
   const [kind, choose] = useState('skill')
   const Category = categories[kind]
   const [query, search] = useState('')
@@ -165,7 +167,7 @@ export function Business({ tab, t, running, setRunning, editorT }) {
   const base = market ? '/resources' : '/workflow-apps'
   const path = selected ? base + '/' + selected.id : market ? base + '?' + new URLSearchParams({ kind, q: filter, page })
     : tab === 'gallery' ? base + '/catalog' : base
-  const { data, error } = useData(path, revision)
+  const { data, error } = useData(market&&local?null:path, revision)
   const rows = data?.items?.filter(row => market || [row.name,row.description,row.owner_name].join(' ').toLowerCase().includes(filter.toLowerCase()))
   const {data:catalog} = useData(tab === 'workflow' && !editing && !selected && data?.items?.some(row=>!row.icon)
     ? '/workflow-apps/catalog' : null,revision)
@@ -177,7 +179,7 @@ export function Business({ tab, t, running, setRunning, editorT }) {
     {(!selected || market || !data) && <div className="zs-row">
       {selected ? <button onClick={() => { if (!running || window.confirm(t('leaveRun'))) select(null) }}><ArrowLeft size={15}/>{t('back')}</button> : <>
         <h2>{t(tab === 'workflow' ? 'mine' : tab)}</h2>
-        {market && <Installed t={t}/>}
+        {market && <div className="zs-switch">{[false,true].map(value=><button key={String(value)} aria-pressed={local===value} onClick={()=>{setLocal(value);search('');filterBy('');go(1)}}>{t(value?'localTab':'marketTab')}</button>)}</div>}
         <form className="zs-row" onSubmit={event => {event.preventDefault(); filterBy(query.trim()); go(1)}}>
           <input type="search" placeholder={t('search')} value={query} maxLength={120} onChange={e => search(e.target.value)}/>
           <button title={t('search')} aria-label={t('search')}><Search size={16}/></button>
@@ -191,7 +193,7 @@ export function Business({ tab, t, running, setRunning, editorT }) {
         <Glyph size={16}/>{t(key === 'prompt' ? 'promptType' : key)}
       </button>)}
     </nav>}
-    {error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
+    {market && local ? <LocalResources key={kind} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/> : error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
       : !data ? <p role="status">{t('loadingData')}</p>
       : selected ? market ? <><h2>{selected.name} · {selected.version}</h2><p>{selected.description}</p>
         <MarketInstall selected={selected} t={t}/>

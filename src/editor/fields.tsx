@@ -9,7 +9,13 @@ import type { EditorGraph, EditorNode, Json, NodeData, Selector, VarType, Variab
 import { text } from './values.ts'
 
 /** One selectable model. */
-export interface ModelChoice { readonly id: string; readonly name: string }
+export interface ModelChoice {
+  readonly id: string
+  readonly name: string
+  readonly maxTokens?: number
+  readonly reasoning?: { defaultEffort?: string; efforts: readonly {id:string;name:string}[] }
+  readonly reasoningAliases?: Record<string,string>
+}
 /** Models the LLM and Agent nodes may select, grouped by provider. */
 export interface ModelChoices {
   readonly groups: readonly { readonly id: string; readonly name: string; readonly models: readonly ModelChoice[] }[]
@@ -287,7 +293,17 @@ export function ModelField() {
   return <Section title={t('model')} field="model">
     <select className={css.select} aria-label={t('model')} disabled={readonly} value={value} onChange={(event) => {
       const [provider = '', name = ''] = event.target.value.split('\u0000')
-      update(data => ({ ...data, model: { ...current, provider, name, ...data.type === 'llm' ? { mode: 'chat' } : {} } }))
+      const choice = models?.groups.find(g=>g.id===provider)?.models.find(m=>m.id===name)
+      const saved=current.completion_params
+      const params=saved && typeof saved==='object' && !Array.isArray(saved) ? {...saved} : {}
+      const level=params.reasoning_effort
+      if (typeof level==='string') {
+        const effective=choice?.reasoningAliases?.[level] ?? level
+        if (choice?.reasoning?.efforts.some(item=>item.id===effective)) params.reasoning_effort=effective
+        else delete params.reasoning_effort
+      }
+      if (choice?.maxTokens && typeof params.max_tokens==='number') params.max_tokens=Math.min(params.max_tokens,choice.maxTokens)
+      update(data => ({ ...data, model: { ...current, provider, name, completion_params:params, ...data.type === 'llm' ? { mode: 'chat' } : {} } }))
     }}>
       <option value="">{t('selectModel')}</option>
       {value && !models?.groups.some(group => group.id === current.provider && group.models.some(item => item.id === current.name))

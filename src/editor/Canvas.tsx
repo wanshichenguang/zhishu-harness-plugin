@@ -358,7 +358,20 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children }: CanvasP
 
   return <Context.Provider value={context}>
     <div ref={wrapper} className={css.canvas} tabIndex={0} onKeyDown={keyDown} aria-label={t('addNode')}>
-      <div className={css.flowArea} data-library={library && !readonly}>
+      <div className={css.flowArea} data-library={library && !readonly}
+        onDragOver={event=>{
+          if(readonly || !event.dataTransfer.types.includes('application/x-zhishu-node')) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect='copy'
+        }}
+        onDrop={event=>{
+          if(readonly) return
+          const type=event.dataTransfer.getData('application/x-zhishu-node')
+          const free=flow.screenToFlowPosition({x:event.clientX,y:event.clientY})
+          if(!pickerTypes({free}).includes(type)) return
+          event.preventDefault()
+          place(type,{free})
+        }}>
       <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onConnect={onConnect}
         onNodeDragStart={() => { dragOrigin.current = store.getSnapshot().document }}
         onNodeDragStop={() => { store.commit(dragOrigin.current as EditorDocument); dragOrigin.current = null }}

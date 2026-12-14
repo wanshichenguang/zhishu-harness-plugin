@@ -40,8 +40,16 @@ function EndPanel() {
 
 interface Message { role: 'system' | 'user' | 'assistant'; text: string; edition_type?: string }
 function ModelSettings() {
-  const { node, readonly, t, update } = usePanel()
-  const params = record(record(node.data.model).completion_params)
+  const { node, models, readonly, t, update } = usePanel()
+  const model=record(node.data.model)
+  const choice=models?.groups.find(g=>g.id===model.provider)?.models.find(m=>m.id===model.name)
+  const params = record(model.completion_params)
+  const levels=choice?.reasoning?.efforts ?? []
+  const labels:Record<string,string>={off:t('effortOff'),none:t('effortOff'),minimal:t('effortMinimal'),low:t('effortLow'),
+    medium:t('effortMedium'),high:t('effortHigh'),xhigh:t('effortExtra'),max:t('effortMax'),ultra:t('effortUltra')}
+  const selected=text(params.reasoning_effort,'')
+  const effective=choice?.reasoningAliases?.[selected] ?? selected
+  const defaultLevel=choice?.reasoning?.defaultEffort
   const setParam = (key:string,value:number|string) => {
     const next = Object.fromEntries(Object.entries(params).filter(([name]) => name !== key))
     if (value !== '' && !Number.isNaN(value)) next[key] = value
@@ -54,15 +62,15 @@ function ModelSettings() {
         value={typeof params.temperature === 'number' ? params.temperature : ''} onChange={e=>setParam('temperature',e.target.valueAsNumber)}/>
     </label>
     <label className={css.field}>{t('maxTokens')}
-      <input className={css.input} type="number" min="1" readOnly={readonly}
+      <input className={css.input} type="number" min="1" max={choice?.maxTokens} readOnly={readonly}
         value={typeof params.max_tokens === 'number' ? params.max_tokens : ''} onChange={e=>setParam('max_tokens',e.target.valueAsNumber)}/>
     </label>
-    <label className={css.field}>{t('effort')}
-      <select className={css.select} disabled={readonly} value={text(params.reasoning_effort,'')} onChange={e=>setParam('reasoning_effort',e.target.value)}>
-        <option value="">{t('effortAuto')}</option><option value="low">{t('effortLow')}</option>
-        <option value="medium">{t('effortMedium')}</option><option value="high">{t('effortHigh')}</option>
+    {levels.length>0 && <label className={css.field}>{t('effort')}
+      <select className={css.select} aria-label={t('effort')} disabled={readonly} value={effective} onChange={e=>setParam('reasoning_effort',e.target.value)}>
+        <option value="">{t('effortAuto')}{defaultLevel?' · '+(labels[defaultLevel]??defaultLevel):''}</option>
+        {levels.map(item=><option key={item.id} value={item.id}>{labels[item.id]??item.name}</option>)}
       </select>
-    </label>
+    </label>}
   </details>
 }
 
@@ -679,6 +687,21 @@ function AssignerPanel() {
   </Section>
 }
 
+function WorkflowCallPanel() {
+  const {node,agent,t,readonly}=usePanel()
+  const choose=useField('workflow_id'), query=useField('query_variable_selector')
+  return <>
+    <Section title={t('node.workflow-call')}>
+      <select aria-label={t('chooseChild')} className={css.select} disabled={readonly} value={text(node.data.workflow_id,'')} onChange={e=>choose(e.target.value)}>
+        <option value="">{t('chooseChild')}</option>
+        {agent?.choices.filter(row=>row.kind==='workflow').map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+      </select>
+    </Section>
+    <Section title={t('childQuery')}><VariablePicker value={list<string>(node.data.query_variable_selector)}
+      accept={type=>type==='string'} label={t('childQuery')} change={value=>query([...value])}/></Section>
+  </>
+}
+
 function AgentPanel() {
   const { node, readonly, t, update } = usePanel()
   const set = (key: string) => (value: Json) => { update(data => ({ ...data, [key]: value })) }
@@ -752,6 +775,7 @@ function AgentPanel() {
 
 /** Settings component per node type. */
 export const nodePanels: Readonly<Record<string, ComponentType>> = {
+  'workflow-call': WorkflowCallPanel,
   'start': StartPanel, 'end': EndPanel, 'llm': LlmPanel, 'if-else': IfElsePanel, 'code': CodePanel, 'template-transform': TemplatePanel,
   'http-request': HttpPanel, 'iteration': IterationPanel, 'loop': LoopPanel, 'loop-end': LoopEndPanel, 'variable-aggregator': AggregatorPanel,
   'assigner': AssignerPanel, 'dsh-agent': AgentPanel, 'document-extractor': DocumentExtractorPanel, 'knowledge-retrieval': KnowledgeRetrievalPanel, 'answer': AnswerPanel,

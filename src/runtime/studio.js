@@ -13,6 +13,8 @@ import { blankWorkflowDocument, normalizeWorkflowDocument, workflowDocumentHash,
 import { collectWorkflowPublication, platformWorkflowSource } from './workflow-publication.ts'
 import { workflowGraph } from './workflow-graph.ts'
 import { debugGraph } from './debug.js'
+import { expandCalls } from './children.js'
+import { localResources } from './resources.js'
 import { resolveMcp } from './mcp.js'
 import { appIcon } from '../app-icon.js'
 import { searchKnowledge } from './workflow-knowledge.ts'
@@ -144,6 +146,12 @@ function openStudio(ctx, grant, expire) {
       String(data.message || '平台请求失败').slice(0, 300), data.data?.reason)
     return data.data
   }
+  const localStore=localResources({db,grant,request,resource,bindSkill,workflow(key) {
+    const doc=draft(key)
+    const source=exportWorkflowDsl(expandCalls(doc.document,k=>draft(k).document,[key]))
+    workflowGraph(platformWorkflowSource(source),{},false,'save')
+    return source
+  }})
   async function install(key) {
     const record = await request('/resources/' + decimal.parse(key) + '/pull', 'POST', {})
     const info = z.object({ id: decimal, resource_id: decimal, slug: z.string(), name: title, kind: z.enum(['workflow','tool','mcp','prompt','skill']),
@@ -188,8 +196,9 @@ function openStudio(ctx, grant, expire) {
   async function publish(args) {
     const local = draft(args.id)
     if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
-    const source = exportWorkflowDsl(local.document)
-    workflowGraph(platformWorkflowSource(workflowEngineSource(local.document)), {}, false, 'save')
+    const compiled=expandCalls(local.document,key=>draft(key).document,[local.id])
+    const source = exportWorkflowDsl(compiled)
+    workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, 'save')
     const access = z.enum(['local','owner','signed-in']).parse(args.access)
     if (access !== 'local' && local.document.app.mode !== 'advanced-chat') fail('平台托管仅支持对话工作流')
     const snapshot = access === 'local' ? null : await collectWorkflowPublication(local.id, source, async key => {
@@ -258,7 +267,8 @@ function openStudio(ctx, grant, expire) {
         case 'list': return {
           drafts: db.prepare("SELECT id,name,updated,hash,json_extract(doc,'$.app') AS app FROM drafts ORDER BY updated DESC")
             .all().map(({app,...row})=>({ ...row, icon:appIcon(JSON.parse(app)) })),
-          models: grant.catalog.map(({ id, name }) => ({ id, name })),
+          models: grant.catalog.map(({ id, name, maxTokens, reasoning, reasoningAliases }) =>
+            ({ id, name, maxTokens, reasoning, reasoningAliases })),
           installed: db.prepare('SELECT id,info FROM installed').all().map(row => {
             const { zip, ...info } = JSON.parse(row.info)
             return { ...info, local: row.id, issue: loadIssues.get(row.id) }
@@ -338,10 +348,15 @@ function openStudio(ctx, grant, expire) {
           return JSON.parse(row.doc)
         }
         case 'publish': return publish(args)
+        case 'localCreate': return localStore.create(args)
+        case 'skillInfo': return localStore.inspect(args.zip)
+        case 'submitResource': return localStore.submit(id.parse(args.id))
+        case 'reviewStatus': return localStore.submit(id.parse(args.id),true)
         case 'install': return install(args.id)
         case 'resource': return resource(args.id).content
         case 'uninstall': {
           const key = id.parse(args.id)
+          if(localStore.busy.has(key)) fail('资源正在提交')
           skills.get(key)?.()
           skills.delete(key)
           loadIssues.delete(key)
@@ -352,6 +367,7 @@ function openStudio(ctx, grant, expire) {
         case 'debug': {
           const local = draft(args.id)
           if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
+          local.document=expandCalls(local.document,key=>draft(key).document,[local.id])
           return debugGraph(local, args, grant, request, runs, resource, attachSkills, record)
         }
         case 'stream': {

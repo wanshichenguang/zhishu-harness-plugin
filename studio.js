@@ -1,12 +1,12 @@
 // src/runtime/studio.js
 import { DatabaseSync } from "node:sqlite";
-import { createHash as createHash2, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash2, randomUUID as randomUUID5 } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { parseDocument as parseDocument4 } from "yaml";
-import { z as z17 } from "zod";
-import { unzipSync } from "fflate";
+import { parseDocument as parseDocument5 } from "yaml";
+import { z as z18 } from "zod";
+import { unzipSync as unzipSync2 } from "fflate";
 
 // src/runtime/errors.ts
 var PlatformError = class extends Error {
@@ -1200,7 +1200,11 @@ function bindHttp(record2, name, signal, limit) {
       }
       const url = destination(render2(options.url, true));
       if (url.origin !== base.origin) throw new Error("HTTP \u8BF7\u6C42\u5730\u5740\u53D1\u751F\u53D8\u5316");
-      for (const [k, v] of Object.entries(options.query)) url.searchParams.set(k, render2(v));
+      for (const [k, v] of Object.entries(options.query)) {
+        const key = /^\{\{([a-zA-Z_]\w*)\}\}$/.exec(v)?.[1];
+        if (key && Object.hasOwn(spec.input_schema.properties ?? {}, key) && !Object.hasOwn(args, key)) continue;
+        url.searchParams.set(k, render2(v));
+      }
       const headers = new Headers();
       for (const [k, v] of Object.entries(options.headers)) headers.set(k, render2(v));
       const body = JSON.stringify(substitute2(options.body));
@@ -2684,6 +2688,165 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
   return id2;
 }
 
+// src/runtime/children.js
+function expandCalls(doc, load, chain, budget = { left: 100 }) {
+  const graph = doc.workflow.graph;
+  if (!graph.nodes.some((n) => n.data.type === "workflow-call")) return doc;
+  const nodes = [], edges = graph.edges.map((edge) => ({ ...edge }));
+  for (const call of graph.nodes) {
+    let rewrite = function(value, field) {
+      if (Array.isArray(value)) {
+        if (field?.endsWith("selector") && value.length >= 2) return remap(value);
+        return value.map((item) => rewrite(item));
+      }
+      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, rewrite(v, k)]));
+      if (typeof value === "string") return value.replace(/\{\{#([^#]+)#\}\}/g, (_, path) => "{{#" + remap(path.split(".")).join(".") + "#}}");
+      return value;
+    };
+    if (call.data.type !== "workflow-call") {
+      nodes.push(call);
+      continue;
+    }
+    const key = call.data.workflow_id;
+    if (!key) throw new Error("\u8BF7\u5148\u9009\u62E9\u5B50\u5DE5\u4F5C\u6D41");
+    if (chain.includes(key) || chain.length >= 5) throw new Error("\u5DE5\u4F5C\u6D41\u5B58\u5728\u5FAA\u73AF\u5F15\u7528\u6216\u8D85\u8FC7\u4E94\u5C42");
+    if (call.parentId) throw new Error("\u8BF7\u5C06\u8C03\u7528\u5DE5\u4F5C\u6D41\u8282\u70B9\u653E\u5728\u4E3B\u753B\u5E03");
+    const child = expandCalls(load(key), load, [...chain, key], budget);
+    const g = child.workflow.graph;
+    const start = g.nodes.find((n) => n.data.type === "start");
+    const replies = g.nodes.filter((n) => n.data.type === "answer");
+    if (!start || replies.length !== 1 || start.data.variables?.length || child.workflow.environment_variables?.length || child.workflow.conversation_variables?.length || g.nodes.some((n) => n.parentId))
+      throw new Error(child.app.name + "\uFF1A\u76F4\u63A5\u8C03\u7528\u9700\u5355\u4E2A\u56DE\u590D\u8282\u70B9\u3001\u65E0\u81EA\u5B9A\u4E49\u8F93\u5165\u548C\u72EC\u7ACB\u53D8\u91CF\u7684\u5BF9\u8BDD\u5E94\u7528");
+    budget.left -= g.nodes.length;
+    if (budget.left < 0) throw new Error("\u5B50\u5DE5\u4F5C\u6D41\u5C55\u5F00\u540E\u8282\u70B9\u8FC7\u591A");
+    const reply = replies[0];
+    const prefix = call.id + "_";
+    const ids = new Map(g.nodes.map((n) => [n.id, n === reply ? call.id : prefix + n.id]));
+    const remap = (path) => path[0] === "sys" && path[1] === "query" ? [prefix + start.id, "output"] : [ids.get(path[0]) ?? path[0], ...path.slice(1)];
+    for (const edge of edges) if (edge.target === call.id) edge.target = ids.get(start.id);
+    for (const edge of g.edges) edges.push({ ...edge, id: prefix + edge.id, source: ids.get(edge.source), target: ids.get(edge.target) });
+    for (const n of g.nodes) {
+      let data = rewrite(n.data);
+      if (n === start) data = {
+        type: "template-transform",
+        template: "{{ question }}",
+        variables: [{ variable: "question", value_selector: call.data.query_variable_selector }]
+      };
+      if (n === reply) {
+        const variables = [];
+        const template = data.answer.replace(/\{\{#([^#]+)#\}\}/g, (_, path) => {
+          const variable = "answer" + variables.length;
+          variables.push({ variable, value_selector: path.split(".") });
+          return "{{ " + variable + " }}";
+        });
+        data = { type: "template-transform", template, variables };
+      }
+      data.title = child.app.name + " \xB7 " + n.data.title;
+      nodes.push({ ...n, id: ids.get(n.id), data });
+    }
+  }
+  if (nodes.length > 100 || new Set(nodes.map((n) => n.id)).size !== nodes.length) throw new Error("\u5B50\u5DE5\u4F5C\u6D41\u5C55\u5F00\u540E\u8282\u70B9\u8FC7\u591A\u6216\u6807\u8BC6\u91CD\u590D");
+  return { ...doc, workflow: { ...doc.workflow, graph: { ...graph, nodes, edges } } };
+}
+
+// src/runtime/resources.js
+import { z as z17 } from "zod";
+import { unzipSync } from "fflate";
+import { parseDocument as parseDocument4 } from "yaml";
+import { randomUUID as randomUUID4 } from "node:crypto";
+function fail(message) {
+  throw new PlatformError(422, message);
+}
+var meta = z17.object({
+  kind: z17.enum(["skill", "mcp", "tool", "prompt", "workflow"]),
+  slug: z17.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
+  name: z17.string().trim().min(1).max(120),
+  description: z17.string().max(2e3),
+  version: z17.string().regex(/^\d+\.\d+\.\d+$/)
+});
+function manifest(zip) {
+  const bytes = Buffer.from(z17.string().max(28e5).base64().parse(zip), "base64");
+  let found = false;
+  const files = unzipSync(bytes, { filter: (entry) => {
+    if (!/(^|\/)SKILL\.md$/i.test(entry.name)) return false;
+    if (found || entry.originalSize > 5e5) fail("\u6280\u80FD\u5305\u5E94\u5305\u542B\u4E00\u4EFD\u4E0D\u8D85\u8FC7 500 KB \u7684 SKILL.md");
+    found = true;
+    return true;
+  } });
+  if (!found) fail("ZIP \u4E2D\u6CA1\u6709 SKILL.md");
+  const content = new TextDecoder("utf-8", { fatal: true }).decode(Object.values(files)[0]).replaceAll("\r\n", "\n");
+  const header = content.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  if (!header) fail("SKILL.md \u7F3A\u5C11\u540D\u79F0\u548C\u63CF\u8FF0");
+  const parsed = parseDocument4(header[1]).toJS({ maxAliasCount: 0 });
+  return { content, slug: z17.string().min(1).parse(parsed?.name), description: z17.string().trim().min(1).max(2e3).parse(parsed?.description) };
+}
+function localResources({ db, grant, request: request2, resource: resource2, bindSkill, workflow }) {
+  const busy = /* @__PURE__ */ new Set();
+  return {
+    busy,
+    inspect(zip) {
+      const { slug, description } = manifest(zip);
+      return { slug, description };
+    },
+    async create(args) {
+      const info = meta.parse(args);
+      const family = "local:" + info.slug;
+      if (db.prepare("SELECT id FROM installed WHERE family=?").get(family)) fail("\u672C\u5730\u5DF2\u6709\u540C\u540D\u6807\u8BC6");
+      const key = randomUUID4();
+      info.own = true;
+      info.state = "local";
+      let content;
+      if (info.kind === "skill") {
+        const skill = manifest(args.zip);
+        if (skill.slug !== info.slug) fail("\u6280\u80FD\u6807\u8BC6\u9700\u4E0E SKILL.md \u4E2D\u7684 name \u4E00\u81F4");
+        content = skill.content;
+        info.zip = args.zip;
+        bindSkill(key, info, content);
+      } else if (info.kind === "workflow") {
+        info.draftId = args.draftId;
+        content = workflow(args.draftId);
+      } else {
+        content = z17.string().trim().min(1).max(2e6).parse(args.content);
+        const item = { kind: info.kind, content };
+        if (info.kind === "tool") bindHttp(item, info.slug, grant.controller.signal, 2e5);
+        if (info.kind === "mcp") await resolveMcp(item, grant, request2, grant.controller.signal);
+      }
+      grant.controller.signal.throwIfAborted();
+      db.prepare("INSERT INTO installed VALUES(?,?,?,?)").run(key, family, JSON.stringify(info), content);
+      return key;
+    },
+    async submit(key, inspectOnly = false) {
+      const row = resource2(key), info = row.resource;
+      if (!info?.own || busy.has(key)) fail("\u8D44\u6E90\u4E0D\u53EF\u91CD\u590D\u63D0\u4EA4");
+      if (inspectOnly && !info.id) fail("\u5C1A\u672A\u63D0\u4EA4\u8FC7\u6B64\u8D44\u6E90");
+      busy.add(key);
+      const save = () => db.prepare("UPDATE installed SET info=? WHERE id=?").run(JSON.stringify(info), key);
+      try {
+        const { kind, name, slug, description, version } = info;
+        const result = info.id ? await request2("/resources/" + info.id, "GET") : await request2(
+          "/resources",
+          "POST",
+          { kind, name, slug, description, version, ...kind === "skill" ? { zip_base64: info.zip } : { content: row.content } }
+        );
+        info.id = z17.string().regex(/^\d+$/).parse(String(result.id));
+        info.state = result.state;
+        info.revision = result.revision;
+        info.sha256 = result.sha256;
+        info.resource_id = result.resource_id;
+        save();
+        if (!inspectOnly && ["ready", "withdrawn", "rejected"].includes(info.state)) {
+          await request2("/resources/" + info.id + "/submit", "POST", { revision: info.revision });
+          info.state = "pending";
+          save();
+        }
+        return info.state;
+      } finally {
+        busy.delete(key);
+      }
+    }
+  };
+}
+
 // src/app-icon.js
 function appIcon(value) {
   const icon = typeof value?.icon === "string" ? { type: value.icon_type ?? "emoji", value: value.icon, background: value.icon_background } : value?.icon ?? value;
@@ -2697,15 +2860,15 @@ function appIcon(value) {
 }
 
 // src/runtime/studio.js
-function fail(message) {
+function fail2(message) {
   throw new PlatformError(422, message);
 }
-var id = z17.uuid();
-var title = z17.string().trim().min(1).max(120);
-var decimal = z17.string().regex(/^[1-9]\d{0,17}$/);
+var id = z18.uuid();
+var title = z18.string().trim().min(1).max(120);
+var decimal = z18.string().regex(/^[1-9]\d{0,17}$/);
 var cleanDocument = (value) => {
   const { document, secrets } = extractWorkflowSecrets(normalizeWorkflowDocument(value));
-  if (secrets.size) fail("\u8BF7\u79FB\u9664\u660E\u6587\u5BC6\u94A5\u540E\u518D\u4FDD\u5B58\u6216\u5BFC\u5165");
+  if (secrets.size) fail2("\u8BF7\u79FB\u9664\u660E\u6587\u5BC6\u94A5\u540E\u518D\u4FDD\u5B58\u6216\u5BFC\u5165");
   for (const { data } of document.workflow.graph.nodes) {
     if (data.type !== "dsh-agent") continue;
     delete data.approval;
@@ -2714,27 +2877,27 @@ var cleanDocument = (value) => {
   return document;
 };
 function verifiedPayload(record2) {
-  const payload = z17.strictObject({ content: z17.string().max(8e6), zip_base64: z17.string().max(28e5).optional() }).parse(record2.payload);
+  const payload = z18.strictObject({ content: z18.string().max(8e6), zip_base64: z18.string().max(28e5).optional() }).parse(record2.payload);
   const canonical2 = "{" + Object.keys(payload).sort().map((k) => JSON.stringify(k) + ": " + JSON.stringify(payload[k])).join(", ") + "}";
-  if (createHash2("sha256").update(canonical2).digest("hex") !== record2.sha256) fail("\u8D44\u6E90\u6458\u8981\u6821\u9A8C\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
-  if (record2.kind === "skill" !== Boolean(payload.zip_base64)) fail("\u8D44\u6E90\u7C7B\u578B\u4E0E\u6587\u4EF6\u683C\u5F0F\u4E0D\u5339\u914D");
+  if (createHash2("sha256").update(canonical2).digest("hex") !== record2.sha256) fail2("\u8D44\u6E90\u6458\u8981\u6821\u9A8C\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
+  if (record2.kind === "skill" !== Boolean(payload.zip_base64)) fail2("\u8D44\u6E90\u7C7B\u578B\u4E0E\u6587\u4EF6\u683C\u5F0F\u4E0D\u5339\u914D");
   return payload;
 }
 function unpackSkill(location, info, content) {
   const seen = /* @__PURE__ */ new Set();
   let total = 0;
-  const files = unzipSync(Buffer.from(info.zip, "base64"), { filter(entry) {
+  const files = unzipSync2(Buffer.from(info.zip, "base64"), { filter(entry) {
     const name = entry.name.replace(/\/$/, "");
     const key = name.toLowerCase();
     total += entry.originalSize;
-    if (seen.size >= 100 || total > 10485760 || entry.originalSize > 2097152 || name.length > 240 || seen.has(key) || name.split("/").some((p) => !p || /[. ]$|[\\:\0]|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p))) fail("\u6280\u80FD\u538B\u7F29\u5305\u683C\u5F0F\u65E0\u6548");
+    if (seen.size >= 100 || total > 10485760 || entry.originalSize > 2097152 || name.length > 240 || seen.has(key) || name.split("/").some((p) => !p || /[. ]$|[\\:\0]|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p))) fail2("\u6280\u80FD\u538B\u7F29\u5305\u683C\u5F0F\u65E0\u6548");
     seen.add(key);
     return !entry.name.endsWith("/");
   } });
   const roots = Object.keys(files).filter((name) => /(^|\/)skill\.md$/i.test(name));
-  if (roots.length !== 1) fail("\u672A\u627E\u5230\u552F\u4E00\u7684 SKILL.md");
+  if (roots.length !== 1) fail2("\u672A\u627E\u5230\u552F\u4E00\u7684 SKILL.md");
   const prefix = roots[0].slice(0, -8);
-  if (prefix && prefix !== info.slug + "/" || Object.keys(files).some((name) => !name.startsWith(prefix)) || new TextDecoder("utf-8", { fatal: true }).decode(files[roots[0]]).replaceAll("\r\n", "\n") !== content) fail("\u6280\u80FD\u5305\u5185\u5BB9\u4E0D\u5339\u914D");
+  if (prefix && prefix !== info.slug + "/" || Object.keys(files).some((name) => !name.startsWith(prefix)) || new TextDecoder("utf-8", { fatal: true }).decode(files[roots[0]]).replaceAll("\r\n", "\n") !== content) fail2("\u6280\u80FD\u5305\u5185\u5BB9\u4E0D\u5339\u914D");
   const root = mkdtempSync(join(location, "skill-"));
   const dispose = () => rmSync(root, { recursive: true, force: true });
   try {
@@ -2771,7 +2934,7 @@ function openStudio(ctx, grant, expire) {
   const check = () => grant.controller.signal.throwIfAborted();
   function draft(key) {
     const row = db.prepare("SELECT * FROM drafts WHERE id=?").get(id.parse(key));
-    if (!row) fail("\u8349\u7A3F\u4E0D\u5B58\u5728");
+    if (!row) fail2("\u8349\u7A3F\u4E0D\u5B58\u5728");
     return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name };
   }
   function record2(key, log) {
@@ -2780,7 +2943,7 @@ function openStudio(ctx, grant, expire) {
     db.prepare("DELETE FROM previews WHERE id IN (SELECT id FROM previews WHERE draft=? ORDER BY started DESC LIMIT -1 OFFSET 50)").run(key);
   }
   function create(document) {
-    const key = randomUUID4();
+    const key = randomUUID5();
     db.prepare("INSERT INTO drafts VALUES(?,?,?,?,?)").run(
       key,
       title.parse(document.app.name),
@@ -2794,14 +2957,14 @@ function openStudio(ctx, grant, expire) {
     const child = db.prepare("SELECT name,doc FROM drafts WHERE id=?").get(id.parse(key));
     if (child) return { id: key, kind: "workflow", name: child.name, content: exportWorkflowDsl(JSON.parse(child.doc)), studio: true };
     const row = db.prepare("SELECT * FROM installed WHERE id=?").get(id.parse(key));
-    if (!row) fail("\u8D44\u6E90\u5C1A\u672A\u5B89\u88C5");
+    if (!row) fail2("\u8D44\u6E90\u5C1A\u672A\u5B89\u88C5");
     const info = JSON.parse(row.info);
     return { id: row.id, kind: info.kind, name: info.name, resource: info, content: row.content };
   }
   function bindSkill(key, info, content) {
     if (info.kind !== "skill") return;
     const name = "zs-" + info.slug.replaceAll("_", "-");
-    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || name.length > 64) fail("\u6280\u80FD\u540D\u79F0\u4E0D\u7B26\u5408 Harness \u89C4\u8303");
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || name.length > 64) fail2("\u6280\u80FD\u540D\u79F0\u4E0D\u7B26\u5408 Harness \u89C4\u8303");
     const files = unpackSkill(location, info, content);
     try {
       skills.get(key)?.();
@@ -2851,23 +3014,29 @@ function openStudio(ctx, grant, expire) {
     );
     return data.data;
   }
+  const localStore = localResources({ db, grant, request: request2, resource: resource2, bindSkill, workflow(key) {
+    const doc = draft(key);
+    const source = exportWorkflowDsl(expandCalls(doc.document, (k) => draft(k).document, [key]));
+    workflowGraph(platformWorkflowSource(source), {}, false, "save");
+    return source;
+  } });
   async function install(key) {
     const record3 = await request2("/resources/" + decimal.parse(key) + "/pull", "POST", {});
-    const info = z17.object({
+    const info = z18.object({
       id: decimal,
       resource_id: decimal,
-      slug: z17.string(),
+      slug: z18.string(),
       name: title,
-      kind: z17.enum(["workflow", "tool", "mcp", "prompt", "skill"]),
-      state: z17.literal("published"),
-      description: z17.string(),
-      sha256: z17.string().regex(/^[a-f0-9]{64}$/),
-      version: z17.string()
+      kind: z18.enum(["workflow", "tool", "mcp", "prompt", "skill"]),
+      state: z18.literal("published"),
+      description: z18.string(),
+      sha256: z18.string().regex(/^[a-f0-9]{64}$/),
+      version: z18.string()
     }).parse(record3);
-    if (info.id !== key) fail("\u5E73\u53F0\u8FD4\u56DE\u7684\u7248\u672C\u4E0D\u5339\u914D");
+    if (info.id !== key) fail2("\u5E73\u53F0\u8FD4\u56DE\u7684\u7248\u672C\u4E0D\u5339\u914D");
     const { content, zip_base64 } = verifiedPayload(record3);
     if (zip_base64) info.zip = zip_base64;
-    const local = db.prepare("SELECT id FROM installed WHERE family=?").get(info.resource_id)?.id ?? randomUUID4();
+    const local = db.prepare("SELECT id FROM installed WHERE family=?").get(info.resource_id)?.id ?? randomUUID5();
     if (info.kind === "workflow") {
       const doc = cleanDocument(readWorkflowDsl(content).raw);
       info.draftId = create(doc).id;
@@ -2878,7 +3047,7 @@ function openStudio(ctx, grant, expire) {
     return local;
   }
   async function attachSkills(workflowId, source) {
-    const doc = parseDocument4(source);
+    const doc = parseDocument5(source);
     const { workflow } = doc.toJS({ maxAliasCount: 0 });
     const bound = /* @__PURE__ */ new Map();
     for (const [i, { data }] of workflow.graph.nodes.entries()) {
@@ -2887,14 +3056,14 @@ function openStudio(ctx, grant, expire) {
       for (const key of data.resources.skill) {
         if (!bound.has(key)) {
           const record3 = resource2(key);
-          if (record3.kind !== "skill") fail("\u8BF7\u91CD\u65B0\u9009\u62E9\u6280\u80FD");
+          if (record3.kind !== "skill") fail2("\u8BF7\u91CD\u65B0\u9009\u62E9\u6280\u80FD");
           const version = Number(record3.resource.id);
-          if (!Number.isSafeInteger(version)) fail("\u65E0\u6548\u7684\u6280\u80FD\u7248\u672C");
-          const asset = z17.object({
+          if (!Number.isSafeInteger(version)) fail2("\u65E0\u6548\u7684\u6280\u80FD\u7248\u672C");
+          const asset = z18.object({
             id,
-            sha256: z17.string().regex(/^[0-9a-f]{64}$/),
-            workflow_id: z17.literal(workflowId),
-            source_version_id: z17.coerce.number().pipe(z17.literal(version))
+            sha256: z18.string().regex(/^[0-9a-f]{64}$/),
+            workflow_id: z18.literal(workflowId),
+            source_version_id: z18.coerce.number().pipe(z18.literal(version))
           }).parse(await request2("/workflows/" + workflowId + "/skills", "POST", { source_version_id: version }));
           bound.set(key, asset);
         }
@@ -2906,18 +3075,19 @@ function openStudio(ctx, grant, expire) {
   }
   async function publish(args) {
     const local = draft(args.id);
-    if (local.hash !== args.hash) fail("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
-    const source = exportWorkflowDsl(local.document);
-    workflowGraph(platformWorkflowSource(workflowEngineSource(local.document)), {}, false, "save");
-    const access = z17.enum(["local", "owner", "signed-in"]).parse(args.access);
-    if (access !== "local" && local.document.app.mode !== "advanced-chat") fail("\u5E73\u53F0\u6258\u7BA1\u4EC5\u652F\u6301\u5BF9\u8BDD\u5DE5\u4F5C\u6D41");
+    if (local.hash !== args.hash) fail2("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
+    const compiled = expandCalls(local.document, (key) => draft(key).document, [local.id]);
+    const source = exportWorkflowDsl(compiled);
+    workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, "save");
+    const access = z18.enum(["local", "owner", "signed-in"]).parse(args.access);
+    if (access !== "local" && local.document.app.mode !== "advanced-chat") fail2("\u5E73\u53F0\u6258\u7BA1\u4EC5\u652F\u6301\u5BF9\u8BDD\u5DE5\u4F5C\u6D41");
     const snapshot = access === "local" ? null : await collectWorkflowPublication(local.id, source, async (key) => {
       const record3 = resource2(key);
       if (record3.kind === "mcp") record3.settings = await resolveMcp(record3, grant, request2, grant.controller.signal);
       return record3;
     }, attachSkills, true);
     check();
-    const version = randomUUID4();
+    const version = randomUUID5();
     db.prepare("INSERT INTO versions VALUES(?,?,?,?,?,NULL)").run(version, local.id, local.hash, JSON.stringify(local.document), Date.now());
     if (!snapshot) return { version };
     const listing = await request2("/workflow-apps", "GET");
@@ -2933,14 +3103,14 @@ function openStudio(ctx, grant, expire) {
       check();
       switch (input.action) {
         case "collections": {
-          const page = z17.number().int().min(1).max(1e4).default(1).parse(input.page);
+          const page = z18.number().int().min(1).max(1e4).default(1).parse(input.page);
           const result = await request2("/knowledge/collections?page_size=50&page=" + page, "GET", null, signal);
           return { page, total: result.total, items: result.items.map(({ id: id2, name, document_count }) => ({ id: id2, name, document_count })) };
         }
         case "wiki": {
           const id2 = decimal.parse(input.collection_id);
-          const page = z17.number().int().min(1).max(1e4).default(1).parse(input.page);
-          const topic = z17.string().max(80).default("").parse(input.topic);
+          const page = z18.number().int().min(1).max(1e4).default(1).parse(input.page);
+          const topic = z18.string().max(80).default("").parse(input.topic);
           const params = new URLSearchParams({ topic, offset: String((page - 1) * 30) });
           const data = await request2("/knowledge/collections/" + id2 + "/wiki?" + params, "GET", null, signal);
           return { ...data, page, sources: data.sources?.map(({ content, ...source }) => source) };
@@ -2954,7 +3124,7 @@ function openStudio(ctx, grant, expire) {
             query: input.query,
             source: "agent",
             scope: input.scope,
-            dataset_ids: z17.array(decimal).min(1).max(10).parse(input.collection_ids)
+            dataset_ids: z18.array(decimal).min(1).max(10).parse(input.collection_ids)
           }, request2, 2e5, signal);
         case "workflows":
           return db.prepare("SELECT id,name FROM drafts ORDER BY updated DESC LIMIT 100").all();
@@ -2965,13 +3135,13 @@ function openStudio(ctx, grant, expire) {
         case "models":
           return grant.catalog.map(({ id: id2, name }) => ({ id: id2, name, provider: "platform" }));
         case "create": {
-          const doc = cleanDocument(readWorkflowDsl(z17.string().min(1).max(2e5).parse(input.source)).raw);
+          const doc = cleanDocument(readWorkflowDsl(z18.string().min(1).max(2e5).parse(input.source)).raw);
           workflowGraph(platformWorkflowSource(workflowEngineSource(doc)), {}, false, "save");
           const { id: id2, name } = create(doc);
           return { id: id2, name, state: "draft" };
         }
         default:
-          fail("\u65E0\u6548\u7684\u667A\u67A2\u64CD\u4F5C");
+          fail2("\u65E0\u6548\u7684\u667A\u67A2\u64CD\u4F5C");
       }
     },
     close() {
@@ -2985,7 +3155,7 @@ function openStudio(ctx, grant, expire) {
         case "list":
           return {
             drafts: db.prepare("SELECT id,name,updated,hash,json_extract(doc,'$.app') AS app FROM drafts ORDER BY updated DESC").all().map(({ app, ...row }) => ({ ...row, icon: appIcon(JSON.parse(app)) })),
-            models: grant.catalog.map(({ id: id2, name }) => ({ id: id2, name })),
+            models: grant.catalog.map(({ id: id2, name, maxTokens, reasoning, reasoningAliases }) => ({ id: id2, name, maxTokens, reasoning, reasoningAliases })),
             installed: db.prepare("SELECT id,info FROM installed").all().map((row) => {
               const { zip, ...info } = JSON.parse(row.info);
               return { ...info, local: row.id, issue: loadIssues.get(row.id) };
@@ -2993,8 +3163,8 @@ function openStudio(ctx, grant, expire) {
           };
         case "create": {
           const doc = blankWorkflowDocument("advanced-chat", title.parse(args.name));
-          const template = z17.enum(["basicChat", "agentChat", "knowledgeChat", "blankChat", "webChat", "docChat"]).default("basicChat").parse(args.template);
-          doc.app.description = z17.string().trim().max(400).default("").parse(args.description);
+          const template = z18.enum(["basicChat", "agentChat", "knowledgeChat", "blankChat", "webChat", "docChat"]).default("basicChat").parse(args.template);
+          doc.app.description = z18.string().trim().max(400).default("").parse(args.description);
           const icon = appIcon(args.icon);
           Object.assign(doc.app, { icon_type: icon.type, icon: icon.value, icon_background: icon.background });
           const model2 = doc.workflow.graph.nodes.find((node2) => node2.id === "llm").data.model;
@@ -3065,7 +3235,7 @@ function openStudio(ctx, grant, expire) {
           return create(doc);
         }
         case "import":
-          return create(cleanDocument(readWorkflowDsl(z17.string().max(8e6).parse(args.source)).raw));
+          return create(cleanDocument(readWorkflowDsl(z18.string().max(8e6).parse(args.source)).raw));
         case "export":
           return exportWorkflowDsl(draft(args.id).document);
         case "open":
@@ -3073,13 +3243,13 @@ function openStudio(ctx, grant, expire) {
         case "save": {
           const doc = cleanDocument(args.document);
           const hash = workflowDocumentHash(doc);
-          const result = db.prepare("UPDATE drafts SET doc=?,name=?,updated=?,hash=? WHERE id=? AND hash=?").run(JSON.stringify(doc), title.parse(doc.app.name), Date.now(), hash, id.parse(args.id), z17.string().parse(args.hash));
+          const result = db.prepare("UPDATE drafts SET doc=?,name=?,updated=?,hash=? WHERE id=? AND hash=?").run(JSON.stringify(doc), title.parse(doc.app.name), Date.now(), hash, id.parse(args.id), z18.string().parse(args.hash));
           if (!result.changes) throw new PlatformError(409, "\u8349\u7A3F\u5DF2\u88AB\u5176\u4ED6\u7A97\u53E3\u4FEE\u6539\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
           return { hash };
         }
         case "remove": {
           const local = draft(args.id);
-          if (local.hash !== args.hash) fail("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
+          if (local.hash !== args.hash) fail2("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
           db.prepare("DELETE FROM drafts WHERE id=?").run(local.id);
           db.prepare("DELETE FROM versions WHERE draft=?").run(local.id);
           db.prepare("DELETE FROM previews WHERE draft=?").run(local.id);
@@ -3089,17 +3259,26 @@ function openStudio(ctx, grant, expire) {
           return db.prepare("SELECT id,created,url FROM versions WHERE draft=? ORDER BY created DESC").all(id.parse(args.id)).map((row) => moved && row.url?.startsWith("https://103.47.80.86:18080/") ? { ...row, url: row.url.replace("https://103.47.80.86:18080/", "https://175.178.235.165:18080/") } : row);
         case "version": {
           const row = db.prepare("SELECT doc FROM versions WHERE draft=? AND id=?").get(id.parse(args.id), id.parse(args.version));
-          if (!row) fail("\u7248\u672C\u4E0D\u5B58\u5728");
+          if (!row) fail2("\u7248\u672C\u4E0D\u5B58\u5728");
           return JSON.parse(row.doc);
         }
         case "publish":
           return publish(args);
+        case "localCreate":
+          return localStore.create(args);
+        case "skillInfo":
+          return localStore.inspect(args.zip);
+        case "submitResource":
+          return localStore.submit(id.parse(args.id));
+        case "reviewStatus":
+          return localStore.submit(id.parse(args.id), true);
         case "install":
           return install(args.id);
         case "resource":
           return resource2(args.id).content;
         case "uninstall": {
           const key = id.parse(args.id);
+          if (localStore.busy.has(key)) fail2("\u8D44\u6E90\u6B63\u5728\u63D0\u4EA4");
           skills.get(key)?.();
           skills.delete(key);
           loadIssues.delete(key);
@@ -3110,12 +3289,13 @@ function openStudio(ctx, grant, expire) {
           return db.prepare("SELECT body FROM previews WHERE draft=? ORDER BY started DESC").all(id.parse(args.id)).map((row) => JSON.parse(row.body));
         case "debug": {
           const local = draft(args.id);
-          if (local.hash !== args.hash) fail("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
+          if (local.hash !== args.hash) fail2("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
+          local.document = expandCalls(local.document, (key) => draft(key).document, [local.id]);
           return debugGraph(local, args, grant, request2, runs, resource2, attachSkills, record2);
         }
         case "stream": {
           const run = runs.get(id.parse(args.run));
-          if (!run) fail("\u8FD0\u884C\u8BB0\u5F55\u5DF2\u8FC7\u671F");
+          if (!run) fail2("\u8FD0\u884C\u8BB0\u5F55\u5DF2\u8FC7\u671F");
           let offset = 0, unsubscribe;
           const encoder = new TextEncoder();
           return new Response(new ReadableStream({
@@ -3146,24 +3326,24 @@ function openStudio(ctx, grant, expire) {
         }
         case "progress": {
           const run = runs.get(id.parse(args.run));
-          if (!run) fail("\u8FD0\u884C\u8BB0\u5F55\u5DF2\u8FC7\u671F");
+          if (!run) fail2("\u8FD0\u884C\u8BB0\u5F55\u5DF2\u8FC7\u671F");
           return {
             ...run.result,
             approvals: [...run.approvals.values()].map(({ id: id2, command }) => ({ id: id2, command })),
-            events: run.events.slice(z17.number().int().nonnegative().parse(args.offset))
+            events: run.events.slice(z18.number().int().nonnegative().parse(args.offset))
           };
         }
         case "decide": {
           const pending = runs.get(id.parse(args.run))?.approvals.get(id.parse(args.approval));
           if (!pending) throw new PlatformError(409, "\u5BA1\u6279\u5DF2\u5904\u7406\u6216\u5931\u6548");
-          pending.decide(z17.boolean().parse(args.allowed));
+          pending.decide(z18.boolean().parse(args.allowed));
           return true;
         }
         case "stop":
           runs.get(id.parse(args.run))?.controller.abort();
           return true;
         default:
-          fail("\u64CD\u4F5C\u4E0D\u5B58\u5728");
+          fail2("\u64CD\u4F5C\u4E0D\u5B58\u5728");
       }
     }
   };
@@ -3186,11 +3366,11 @@ function mountStudio(ctx, capture, expire) {
     output: { schema: { type: "string" }, render: (_, text) => [{ type: "text", text }] },
     async execute(input, exec) {
       const grant = await capture();
-      if (!grant?.studio) fail("\u8BF7\u5148\u5728\u667A\u67A2\u7684\u300C\u5E73\u53F0\u8D26\u53F7\u300D\u767B\u5F55");
-      const data = await grant.studio.operate(z17.object({ action: z17.string() }).loose().parse(input), exec.signal);
+      if (!grant?.studio) fail2("\u8BF7\u5148\u5728\u667A\u67A2\u7684\u300C\u5E73\u53F0\u8D26\u53F7\u300D\u767B\u5F55");
+      const data = await grant.studio.operate(z18.object({ action: z18.string() }).loose().parse(input), exec.signal);
       grant.controller.signal.throwIfAborted();
       const text = typeof data === "string" ? data : JSON.stringify(data);
-      if (text.length > 2e5) fail("\u5185\u5BB9\u8FC7\u957F\uFF0C\u8BF7\u5728\u667A\u67A2\u9762\u677F\u4E2D\u67E5\u770B");
+      if (text.length > 2e5) fail2("\u5185\u5BB9\u8FC7\u957F\uFF0C\u8BF7\u5728\u667A\u67A2\u9762\u677F\u4E2D\u67E5\u770B");
       return text;
     }
   }));
@@ -3208,7 +3388,7 @@ function mountStudio(ctx, capture, expire) {
         if (result instanceof Response) return result;
         return Response.json(result, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
-        const message = error instanceof z17.ZodError ? error.issues[0]?.message : error.message;
+        const message = error instanceof z18.ZodError ? error.issues[0]?.message : error.message;
         return Response.json({ message: String(message).slice(0, 350) }, { status: error instanceof PlatformError ? error.status : 422 });
       }
     }

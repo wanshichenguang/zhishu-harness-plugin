@@ -86,7 +86,11 @@ export function bindHttp(record, name, signal, limit) {
       }
       const url = destination(render(options.url,true))
       if (url.origin !== base.origin) throw new Error('HTTP 请求地址发生变化')
-      for (const [k,v] of Object.entries(options.query)) url.searchParams.set(k,render(v))
+      for (const [k,v] of Object.entries(options.query)) {
+        const key=/^\{\{([a-zA-Z_]\w*)\}\}$/.exec(v)?.[1]
+        if (key && Object.hasOwn(spec.input_schema.properties??{},key) && !Object.hasOwn(args,key)) continue
+        url.searchParams.set(k,render(v))
+      }
       const headers = new Headers()
       for (const [k,v] of Object.entries(options.headers)) headers.set(k,render(v))
       const body = JSON.stringify(substitute(options.body))

@@ -83,7 +83,7 @@ export function createAdapter(grant, catalog, expire) {
   })
   async function resolveModel(provider, id) {
     const model = models.find(row => row.id === id && row.provider === provider)
-    if (!model) throw new Error('Zhishu model unavailable')
+    if (!model) throw new Error('模型 ' + id + ' 已下架或不可用，请重新选择模型')
     return model
   }
   async function* stream(options) {
@@ -102,9 +102,11 @@ export function createAdapter(grant, catalog, expire) {
           ({ type: 'function', function: { name, description, parameters } })) : undefined }),
     })
     if (!response.ok || !response.body) {
-      await response.body?.cancel()
+      const detail = response.status === 422 ? await response.json().catch(()=>null) : null
+      if (!response.bodyUsed) await response.body?.cancel()
       if (response.status === 401 && !response.headers.has('x-model-request-id')) await expire()
-      throw new Error('Zhishu HTTP ' + response.status)
+      const message=typeof detail?.message==='string'?detail.message.slice(0,240):''
+      throw new Error('Zhishu HTTP ' + response.status + (message?'：'+message:''))
     }
     yield* translate(response.body)
   }

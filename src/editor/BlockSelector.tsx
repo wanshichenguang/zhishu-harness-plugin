@@ -53,7 +53,10 @@ export function BlockSelector({ types, anchor, pick, close, t, docked }: BlockSe
       {groups.map(entry => <div key={entry.group} role="group" aria-label={t(`class.${entry.group}`)}>
         <h4>{t(`class.${entry.group}`)}</h4>
         {entry.types.map(type => <button key={type} type="button" role="option" aria-selected={flat[active] === type} className={css.option}
-          data-kind={type} onClick={() => { pick(type) }}>
+          draggable={!!docked} onDragStart={event=>{
+            event.dataTransfer.setData('application/x-zhishu-node',type)
+            event.dataTransfer.effectAllowed='copy'
+          }} data-kind={type} onClick={() => { pick(type) }}>
           <span className={css.glyph}><NodeGlyph type={type} /></span>{t(`node.${type}` as EditorKey)}
         </button>)}
       </div>)}
