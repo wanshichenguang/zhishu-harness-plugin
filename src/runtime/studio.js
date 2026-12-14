@@ -13,7 +13,7 @@ import { blankWorkflowDocument, normalizeWorkflowDocument, workflowDocumentHash,
 import { collectWorkflowPublication, platformWorkflowSource } from './workflow-publication.ts'
 import { workflowGraph } from './workflow-graph.ts'
 import { debugGraph } from './debug.js'
-import { expandCalls } from './children.js'
+import { childSchema, expandCalls } from './children.js'
 import { localResources } from './resources.js'
 import { resolveMcp } from './mcp.js'
 import { appIcon } from '../app-icon.js'
@@ -264,6 +264,11 @@ function openStudio(ctx, grant, expire) {
     async invoke(args, signal) {
       check()
       switch (args.action) {
+        case 'plugins': return db.prepare('SELECT id,name,doc FROM drafts WHERE id<>? ORDER BY updated DESC')
+          .all(id.parse(args.id)).flatMap(({id,name,doc})=>{
+            try{return [{id,name,...childSchema(JSON.parse(doc))}]}
+            catch(error){return [{id,name,issue:error.message}]}
+          })
         case 'list': return {
           drafts: db.prepare("SELECT id,name,updated,hash,json_extract(doc,'$.app') AS app FROM drafts ORDER BY updated DESC")
             .all().map(({app,...row})=>({ ...row, icon:appIcon(JSON.parse(app)) })),

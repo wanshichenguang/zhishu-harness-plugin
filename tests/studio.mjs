@@ -317,6 +317,44 @@ try {
     await delay(10)
   }
   assert.equal(report.outputs?.answer,'Child: direct',report.error)
+  const typed=await call('open',{id:child.id})
+  const [entry,reply]=typed.document.workflow.graph.nodes
+  entry.data.variables=[{variable:'count',label:'Count',type:'number',required:true}]
+  reply.data.answer='Count: {{#start.count#}}'
+  reply.data.outputs=[{variable:'score',value_selector:['start','count']}]
+  await call('save',typed)
+  const choices=await call('plugins',{id:direct.id})
+  assert(!choices.some(row=>row.id===direct.id))
+  const plugin=choices.find(row=>row.id===child.id)
+  assert.deepEqual(plugin.outputs,[{name:'answer',type:'string'},{name:'score',type:'number'}])
+  assert.deepEqual(plugin.inputs.map(i=>i.name),['count'])
+  const typedParent=await call('open',{id:direct.id})
+  const [begin,invoke,finish]=typedParent.document.workflow.graph.nodes
+  begin.data.variables=[{variable:'amount',type:'number',label:'Amount',required:true}]
+  invoke.data={type:'workflow-call',title:'Child',workflow_id:child.id,inputs:plugin.inputs,outputs:plugin.outputs}
+  finish.data.answer='{{#llm.answer#}} / {{#llm.score#}}'
+  const missing=await call('save',typedParent)
+  await assert.rejects(call('debug',{id:direct.id,...missing,inputs:{amount:42}}),/Count/)
+  typedParent.hash=missing.hash
+  invoke.data.inputs[0].value_selector=['start','amount']
+  const bound=await call('save',typedParent)
+  const typedRun=await call('debug',{id:direct.id,...bound,inputs:{amount:42,'sys.query':'unused'}})
+  for(let i=0;i<100;i++){
+    report=await call('progress',{run:typedRun,offset:0})
+    if(report.state!=='running')break
+    await delay(10)
+  }
+  assert.equal(report.outputs?.answer,'Count: 42 / 42',report.error)
+  globalThis.fetch=async(url,init)=>{
+    assert.equal(url,'http://example.test/workflow-apps')
+    if(init.method==='GET')return Response.json({code:0,data:{items:[]}})
+    published=JSON.parse(init.body).snapshot
+    return Response.json({code:0,data:{review_state:'ready'}})
+  }
+  await call('publish',{id:direct.id,...bound,access:'owner'})
+  assert.doesNotMatch(published.source,/workflow-call/)
+  assert.match(published.source,/group_name: score/)
+  assert.match(published.source,/llm\.score\.output/)
   const mcpLocal=await call('localCreate',{name:'MCP test',kind:'mcp',slug:'example',description:'QA',version:'1.0.0',
     content:JSON.stringify({mcpServers:{example:{url:'https://example.test/mcp',transport:'streamable-http'}}})})
   const submissions=[]

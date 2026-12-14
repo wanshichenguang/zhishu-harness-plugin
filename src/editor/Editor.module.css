@@ -53,6 +53,13 @@
 .library .popover {position:static;min-height:0;width:190px;max-width:100%;max-height:none;box-shadow:none;border:0;padding:0 8px 8px}
 .library .popover input {position:sticky;top:0}
 .library .option {font-size:13px}
+.pluginTabs {display:flex;gap:3px;padding:3px;background:var(--dsw-alias-bg-subtle,#f1f3f5);border-radius:7px;margin-bottom:8px}
+.pluginTabs button {flex:1;padding:6px 0;background:none;color:inherit;cursor:pointer;border:none;border-radius:5px}
+.pluginTabs button[aria-selected=true] {color:var(--accent);font-weight:600;background:var(--dsw-alias-bg-base,#fff);box-shadow:0 1px 3px #0001}
+.pluginText {display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.pluginText small {font-size:11px;color:var(--dsw-alias-label-secondary,#667085)}
+.option[draggable=true] {cursor:grab}
+.option:disabled {opacity:.65;cursor:not-allowed}
 .edgePlus { position: absolute; pointer-events: all; width: 28px; height: 28px; display: grid; place-items: center; }
 .edgePlus .plus { position: static; }
 

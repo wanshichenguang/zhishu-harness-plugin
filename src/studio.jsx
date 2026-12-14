@@ -72,6 +72,12 @@ function Editor({ initial, catalog, et, t, leave, published }) {
   const policy = upload?.enabled && upload.allowed_file_types?.includes('image')
     ? {limit:upload.number_limits ?? 3, types:['image/png','image/jpeg','image/webp','image/gif']} : null
   const id = initial.id
+  const [plugins,setPlugins]=useState([])
+  useEffect(()=>{
+    let current=true
+    studio('plugins',{id}).then(rows=>{if(current)setPlugins(rows)},e=>{if(current)report(e.message)})
+    return ()=>{current=false}
+  },[id])
   const save = useCallback(() => {
     const operation = queue.current.then(async () => {
       const current = store.getSnapshot().document
@@ -116,11 +122,11 @@ function Editor({ initial, catalog, et, t, leave, published }) {
     return () => controller.abort()
   }, [needsKnowledge, knowledge, attempt, t])
   const models = useMemo(() => ({ groups: [{ id: 'platform', name: t('title'), models: catalog.models }] }), [catalog, t])
-  const agent = useMemo(() => ({ knowledge, knowledgeStatus: knowledgeIssue ? '' : t('loadingData'), choices: [
+  const agent = useMemo(() => ({ plugins,knowledge, knowledgeStatus: knowledgeIssue ? '' : t('loadingData'), choices: [
     ...catalog.drafts.filter(row => row.id !== id).map(row => ({id:row.id,name:row.name,kind:'workflow',source:'local'})),
     ...catalog.installed.filter(row=>!row.draftId && !row.issue).map(row => ({
     id: row.local, name: row.name, kind: row.kind, source: 'platform',
-  }))], readPrompt: key => studio('resource', { id: key }) }), [catalog, id, knowledge, knowledgeIssue, t])
+  }))], readPrompt: key => studio('resource', { id: key }) }), [catalog, id, knowledge, knowledgeIssue, t,plugins])
   const action = async fn => {
     report(''); wait(true)
     try { await fn() } catch (e) { report(e.message) } finally { wait(false) }

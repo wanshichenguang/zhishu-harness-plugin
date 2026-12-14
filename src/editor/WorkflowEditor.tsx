@@ -38,7 +38,7 @@ export function WorkflowEditor({ store, models, agent = null, readonly, t, run, 
   const node = graph.nodes.find(item => item.id === snapshot.selected && item.type !== 'custom-note'
     && item.type !== 'custom-iteration-start' && item.type !== 'custom-loop-start')
   return <div className={css.editor}>
-    <Canvas store={store} snapshot={snapshot} readonly={readonly} run={run} t={t} runStep={runStep}>{tools}</Canvas>
+    <Canvas store={store} snapshot={snapshot} plugins={agent?.plugins??[]} readonly={readonly} run={run} t={t} runStep={runStep}>{tools}</Canvas>
     {node && <NodePanel key={node.id} store={store} graph={graph} node={node} environment={documentScope(snapshot.document)}
       models={models} agent={agent} readonly={readonly} t={t} runStep={runStep} lastRun={lastRun}
       attention={snapshot.attention?.node === node.id ? snapshot.attention : null} />}

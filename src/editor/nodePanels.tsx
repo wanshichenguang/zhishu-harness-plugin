@@ -2,7 +2,7 @@
 import { useEffect, useState, type ComponentType } from 'react'
 const randomUUID = () => crypto.randomUUID()
 import css from './Editor.module.css'
-import { ConditionList, ModelField, Section, VariableMappings, VariablePicker, useField, usePanel, type Condition, type KnowledgeField } from './fields.tsx'
+import { ConditionList, ModelField, Section, VariableMappings, VariablePicker, useField, usePanel, pluginDefaults, type Condition, type KnowledgeField } from './fields.tsx'
 import { AgentResourcesField, PromptPicker } from './AgentPickers.tsx'
 import { CodeField } from './CodeField.tsx'
 import { StartPanel } from './StartInputs.tsx'
@@ -25,7 +25,7 @@ function EndPanel() {
   const { node, readonly, t } = usePanel()
   const set = useField('outputs')
   const outputs = list<Mapping>(node.data.outputs)
-  return <Section title={t('outputVariable')} field="outputs" actions={!readonly && <button type="button" className={css.link}
+  return <Section title={t(node.data.type==='answer'?'pluginReturn':'outputVariable')} field="outputs" actions={!readonly && <button type="button" className={css.link}
     onClick={() => { set([...outputs, { variable: `output${outputs.length + 1}`, value_selector: [] }] as unknown as Json) }}>+ {t('addOutput')}</button>}>
     {outputs.map((item, index) => <div key={index} className={css.row}>
       <input className={css.input} style={{ maxWidth: 120 }} aria-label={t('variableName')} value={item.variable} readOnly={readonly}
@@ -177,9 +177,9 @@ function MemoryField() {
 /** Dify's Answer node: the reply text, with variables; referenced model text streams as it is produced. */
 function AnswerPanel() {
   const { node, t, update } = usePanel()
-  return <Section title={t('answer')} hint={t('answerHint')} field="answer">
+  return <><Section title={t('answer')} hint={t('answerHint')} field="answer">
     <TextWithVariables label={t('answer')} value={text(node.data.answer, '')} change={(answer) => { update(data => ({ ...data, answer })) }} />
-  </Section>
+  </Section><EndPanel/></>
 }
 
 /** Dify's vision setting: a file variable whose images join the prompt, with the resolution to send them at. */
@@ -688,17 +688,35 @@ function AssignerPanel() {
 }
 
 function WorkflowCallPanel() {
-  const {node,agent,t,readonly}=usePanel()
-  const choose=useField('workflow_id'), query=useField('query_variable_selector')
+  const {node,agent,t,readonly,update}=usePanel()
+  const plugins=agent?.plugins??[]
+  const selected=plugins.find(p=>p.id===node.data.workflow_id)
+  const inputs=list<{name:string;label:string;type:string;required:boolean;value_selector:string[]}>(node.data.inputs)
+  const set=useField('inputs')
+  function choose(id:string){
+    const plugin=plugins.find(p=>p.id===id&&!p.issue)
+    if(!plugin)return
+    const defaults=pluginDefaults(plugin)
+    if(node.data.workflow_id===id)for(const field of defaults.inputs){
+      const old=inputs.find(f=>f.name===field.name&&f.type===field.type)
+      if(old)field.value_selector=old.value_selector
+    }
+    update(data=>({...data,...defaults}))
+  }
   return <>
-    <Section title={t('node.workflow-call')}>
-      <select aria-label={t('chooseChild')} className={css.select} disabled={readonly} value={text(node.data.workflow_id,'')} onChange={e=>choose(e.target.value)}>
-        <option value="">{t('chooseChild')}</option>
-        {agent?.choices.filter(row=>row.kind==='workflow').map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+    <Section title={t('node.workflow-call')} actions={selected&&!selected.issue&&!readonly&&<button type="button" className={css.link} onClick={()=>choose(selected.id)}>{t('pluginRefresh')}</button>}>
+      <select aria-label={t('chooseChild')} className={css.select} disabled={readonly} value={selected?.id??''} onChange={e=>choose(e.target.value)}>
+        <option disabled value="">{t('chooseChild')}</option>
+        {plugins.map(row=><option disabled={!!row.issue} key={row.id} value={row.id}>{row.name}</option>)}
       </select>
+      {(!selected||selected.issue)&&<p role="alert">{selected?.issue||t('pluginMissing')}</p>}
     </Section>
-    <Section title={t('childQuery')}><VariablePicker value={list<string>(node.data.query_variable_selector)}
-      accept={type=>type==='string'} label={t('childQuery')} change={value=>query([...value])}/></Section>
+    {!!inputs.length&&<Section title={t('pluginIn')}>{inputs.map((field,i)=><div key={field.name} style={{marginBottom:10}}>
+      <div style={{marginBottom:5,overflowWrap:'anywhere'}}>{field.label}{field.required?' *':''} <small>{field.type}</small></div>
+      <VariablePicker value={field.value_selector} label={field.label}
+        accept={type=>type===field.type||type==='any'||field.type==='any'||field.type==='array[any]'&&type.startsWith('array[')}
+        change={value=>set(replaceAt(inputs,i,{...field,value_selector:[...value]}))}/>
+    </div>)}</Section>}
   </>
 }
 

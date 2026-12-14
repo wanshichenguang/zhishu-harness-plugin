@@ -6,6 +6,7 @@ import ReactFlow, { Background, BaseEdge, EdgeLabelRenderer, getBezierPath, Hand
 import 'reactflow/dist/style.css'
 import css from './Editor.module.css'
 import { BlockSelector } from './BlockSelector.tsx'
+import { pluginDefaults,type StudioPlugin } from './fields.tsx'
 import { NodeGlyph } from './NodeGlyph.tsx'
 import { availableTypes, connect, copyNodes, createNode, insertNode, NODE_WIDTH, pasteNodes, removeEdges, removeNodes, sourceHandles,
   type Clipboard, type InsertAt } from './graph.ts'
@@ -177,6 +178,7 @@ const edgeTypes = { custom: InsertEdge }
 export interface CanvasProps {
   store: EditorStore
   snapshot: EditorSnapshot
+  plugins:readonly StudioPlugin[]
   readonly: boolean
   /** Node states of the run being shown. */
   run?: ReadonlyMap<string, NodeRunState> | undefined
@@ -199,7 +201,7 @@ export function Canvas(props: CanvasProps) {
   return <ReactFlowProvider><Inner {...props} /></ReactFlowProvider>
 }
 
-function Inner({ store, snapshot, readonly, run, t, runStep, children }: CanvasProps) {
+function Inner({ store, snapshot, readonly, run, t, runStep, children, plugins }: CanvasProps) {
   const flow = useReactFlow()
   const graph = snapshot.document.workflow.graph
   const [measured, setMeasured] = useState<ReadonlyMap<string, { width: number; height: number }>>(new Map())
@@ -259,11 +261,13 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children }: CanvasP
     const { source, sourceHandle, target } = connection as { source: string; sourceHandle: string; target: string }
     store.apply(current => connect(current, source, sourceHandle, target) ?? current)
   }
-  const place = (type: string, at: Picker['at']) => {
-    const title = t(`node.${type}` as EditorKey)
+  const place = (type: string, at: Picker['at'], pluginId?:string) => {
+    const plugin=type==='workflow-call'?plugins.find(item=>item.id===pluginId&&!item.issue):undefined
+    if(type==='workflow-call'&&!plugin)return
+    const title = plugin?.name??t(`node.${type}` as EditorKey)
     let created = ''
     store.apply((current) => {
-      const defaults = type === 'llm' && snapshot.document.app.mode === CHAT_MODE ? chatModelDefaults() : null
+      const defaults = plugin?pluginDefaults(plugin):type === 'llm' && snapshot.document.app.mode === CHAT_MODE ? chatModelDefaults() : null
       if ('free' in at) {
         const made = createNode(current, type, title, at.free)
         created = (made[0] as EditorNode).id
@@ -370,7 +374,7 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children }: CanvasP
           const free=flow.screenToFlowPosition({x:event.clientX,y:event.clientY})
           if(!pickerTypes({free}).includes(type)) return
           event.preventDefault()
-          place(type,{free})
+          place(type,{free},event.dataTransfer.getData('application/x-zhishu-plugin'))
         }}>
       <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onConnect={onConnect}
         onNodeDragStart={() => { dragOrigin.current = store.getSnapshot().document }}
@@ -393,10 +397,10 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children }: CanvasP
           {t('addNode')} <span>{library ? '−' : '+'}</span>
         </button>
         {library && <BlockSelector docked types={pickerTypes({free:{x:0,y:0}})} anchor={{x:0,y:0}} t={t} close={() => setLibrary(false)}
-          pick={type => {
+          plugins={plugins} pick={(type,key) => {
             const point = centre()
             while (graph.nodes.some(node => Math.abs(node.position.x - point.x) < NODE_WIDTH && Math.abs(node.position.y - point.y) < 110)) point.y += 130
-            place(type, {free:point})
+            place(type, {free:point},key)
             if ((wrapper.current?.clientWidth ?? 0) < 800) setLibrary(false)
           }}/>}
       </aside>}
@@ -429,7 +433,7 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children }: CanvasP
       {search && <NodeSearch graph={graph} t={t} close={() => { setSearch(false) }}
         pick={(id) => { setSelectedEdge(null); store.select(id) }} />}
       {picker && <BlockSelector types={pickerTypes(picker.at)} anchor={picker.anchor} t={t} close={() => { setPicker(null) }}
-        pick={(type) => { place(type, picker.at) }} />}
+        plugins={plugins} pick={(type,key) => { place(type, picker.at,key) }} />}
       {menu && <div className={css.contextMenu} role="menu" style={{ left: menu.x, top: menu.y }} onPointerLeave={() => { setMenu(null) }}>
         {menuNode ? <>
           {runStep && <button type="button" role="menuitem" onClick={() => { setMenu(null); runStep(menuNode.id) }}>{t('runStep')}</button>}

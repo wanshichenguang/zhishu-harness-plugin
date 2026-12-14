@@ -47,7 +47,13 @@ export interface KnowledgeChoices {
   readonly fields: (ids: readonly string[]) => Promise<KnowledgeField[]>
 }
 /** Toolbox entries offered to Agent nodes, how to read a saved prompt, and the account's platform knowledge. */
+export type StudioPlugin = {id:string;name:string;issue?:string;inputs:{name:string;label:string;type:string;required:boolean}[];outputs:{name:string;type:string}[]}
+export function pluginDefaults(plugin:StudioPlugin) {
+  return {workflow_id:plugin.id,title:plugin.name,outputs:plugin.outputs,inputs:plugin.inputs.map(field=>({...field,
+    value_selector:field.name.startsWith('sys.')?field.name.split('.'):[] as string[]}))}
+}
 export interface AgentResources {
+  readonly plugins: readonly StudioPlugin[]
   readonly choices: readonly AgentChoice[]
   readonly readPrompt: (id: string) => Promise<string>
   /** Absent when not signed in to the platform. */
