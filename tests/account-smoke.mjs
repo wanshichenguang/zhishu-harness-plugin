@@ -1,5 +1,6 @@
 /** Run with a disposable DSH_HOME, a packaged plugin already installed, and the official CLI entry as argv[2]. */
 import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { zipSync, strToU8 } from 'fflate'
 import { spawn } from 'node:child_process'
@@ -16,12 +17,12 @@ assert(home && !home.startsWith('..') && !isAbsolute(home), 'A disposable profil
 const user = { id: '1', email: 'qa@example.test', display_name: 'QA Zhishu' }
 let chats = 0
 let loaded = false
-let cancelled = false
-let hostedTurns = 0
+let finishStream
+let continuePreview
 let previewTurns = 0
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l+kAAAAASUVORK5CYII='
 let collectionRequests = 0
-let interaction = 'approval'
+const chatBuild=process.env.ZHISHU_WEB_DIST
 const content = '---\nname: qa-skill\ndescription: QA description\n---\nQA preview'
 const zip_base64 = Buffer.from(zipSync({ 'SKILL.md': strToU8(content), 'references/help.md': strToU8('QA guide') })).toString('base64')
 const sha256 = createHash('sha256').update('{"content": ' + JSON.stringify(content) + ', "zip_base64": "' + zip_base64 + '"}').digest('hex')
@@ -31,12 +32,23 @@ const server = createServer(async (req, res) => {
   const path = req.url.slice('/api/v1/client'.length)
   const reply = value => res.end(JSON.stringify({ code: 0, data: value, request_id: 'test', message: '' }))
   if (path === '/auth/login' && JSON.parse(data).password === 'test-only') return reply({ user, access_token: 'dummy-grant' })
-  if (req.headers.authorization !== 'Bearer dummy-grant') return res.writeHead(401).end()
+  if(req.url.startsWith('/chatbot/') || /^\/assets\/[\w.-]+$/.test(req.url)) {
+    if(!chatBuild) return res.end('<h1>Chatbot</h1>')
+    const file=req.url.startsWith('/chatbot/')?'index.html':req.url.slice(1)
+    res.setHeader('Content-Type',file.endsWith('.html')?'text/html':file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript':'application/octet-stream')
+    return res.end(readFileSync(resolve(chatBuild,file)))
+  }
+  if(path.endsWith('/chat-exchange')) {
+    assert.equal(JSON.parse(data).ticket,'x'.repeat(43))
+    return reply({access_token:'dsh-chat.mock'})
+  }
+  if(path.endsWith('/chat-ticket') && req.headers.authorization==='Bearer dummy-grant') return reply({ticket:'x'.repeat(43)})
+  if (!['Bearer dummy-grant','Bearer dsh-chat.mock'].includes(req.headers.authorization)) return res.writeHead(401).end()
   if (path === '/me') return reply(user)
   if (path === '/model-requests?page=1') return reply({ total:1, items:[{ id:'11', model_id:'qa', state:'succeeded',
     input_tokens:120, output_tokens:17, actual_cny:'0.021', created_at:new Date().toISOString() }] })
   const app = { id: 'df5056aa-556d-4049-9b9a-235290fceb08', name: 'Example chatbot', description: 'Test',
-    chat_images:{types:['image/png'],limit:3},
+    show_workflow_steps:true,version:{id:'df5056aa-556d-4049-9b9a-235290fceb08',number:2},chat_images:{types:['image/png'],limit:3},
     inputs: [{ variable: 'sys.query', label: 'Message', type: 'paragraph', required: true }] }
   if (path === '/workflow-apps' && req.method === 'POST') {
     const body = JSON.parse(data)
@@ -54,31 +66,19 @@ const server = createServer(async (req, res) => {
     steps:[{title:'QA step',state:'succeeded'}],activity:{0:[{role:'tool',content:'QA tool response'}]}
   }]})
   if (path === '/workflow-apps/' + app.id) return reply(app)
-  if (path === '/workflow-apps/' + app.id + '/runs') {
-    const request = JSON.parse(data)
-    assert.equal(request.inputs['sys.query'], hostedTurns ? 'Follow up' : 'QA request')
-    assert.equal(request.previous_run_id,hostedTurns ? app.id : undefined)
-    if (hostedTurns) assert.equal(request.files[0].data,pixel)
-    hostedTurns++
-    return reply({ id: app.id, state: 'running' })
+  const runPath='/workflow-apps/'+app.id+'/runs'
+  const run={id:app.id,conversation_id:app.id,inputs:{'sys.query':'QA request'},state:'running',outputs:{}}
+  if(path===runPath) {
+    assert.equal(req.headers.authorization,'Bearer dsh-chat.mock')
+    assert.equal(JSON.parse(data).inputs['sys.query'],'QA request')
+    return reply(run)
   }
-  if (path.endsWith('/runs/' + app.id + '/cancel')) { cancelled = true; return reply({}) }
-  const runPath = '/workflow-apps/' + app.id + '/runs/' + app.id
-  if (path === runPath + '/approvals/' + app.id) {
-    assert.deepEqual(JSON.parse(data), { allowed:false })
-    interaction = 'question'
-    return reply(null)
+  if(path.startsWith(runPath+'/'+app.id+'/events?')) {
+    res.writeHead(200,{'Content-Type':'text/event-stream'})
+    finishStream=()=>res.end('event: status\ndata: '+JSON.stringify({...run,state:'succeeded',outputs:{answer:'Workflow complete'}})+'\n\n')
+    return res.write('event: live_text\ndata: {"text":"Streaming now"}\n\n')
   }
-  if (path === runPath + '/questions/' + app.id) {
-    assert.deepEqual(JSON.parse(data), { answer:'QA summary' })
-    interaction = 'done'
-    return reply(null)
-  }
-  if (path === runPath && interaction !== 'done') return reply({ id:app.id, state:'running',
-    approvals:interaction === 'approval' ? [{approval_id:app.id,command:'QA command'}] : [],
-    questions:interaction === 'question' ? [{question_id:app.id,question:'Choose format',options:['QA summary','Full text']}] : [] })
-  if (path.endsWith('/runs/' + app.id)) return reply(cancelled ? { id: app.id, state: 'cancelled' }
-    : { id: app.id, conversation_id:app.id, state: 'succeeded', can_continue:true, outputs: { answer: 'Workflow complete' } })
+  if(path===runPath+'/'+app.id+'/artifacts') return reply({items:[]})
   const skill = { name: 'QA skill', id: '2', resource_id: '12', slug: 'qa-skill', kind: 'skill', state: 'published',
     description: 'QA description', sha256, version: '1.0', download_users: 3 }
   if (path.startsWith('/resources?')) return reply({ items: [skill], total: 1 })
@@ -128,7 +128,9 @@ const server = createServer(async (req, res) => {
   if (path !== '/chat/completions') return res.writeHead(404).end()
   const body = JSON.parse(data)
   if (JSON.stringify(body.messages).includes('Test preview')) {
-    assert.equal(JSON.stringify(body.messages).split('Test preview').length,2)
+    assert.equal(JSON.stringify(body.messages).split('Test preview').length,previewTurns ? 3 : 2)
+    assert.equal(body.max_tokens,20000)
+    assert.equal(body.temperature,0.7)
     if (previewTurns) {
       const parts = body.messages.at(-1).content
       assert.equal(parts[0].text,'Test preview image')
@@ -139,6 +141,10 @@ const server = createServer(async (req, res) => {
   assert(body.stream && body.model === 'qa' && req.headers['idempotency-key'])
   chats++
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  if(previewTurns===1 && JSON.stringify(body.messages).includes('Test preview')) {
+    res.write('data: '+JSON.stringify({choices:[{delta:{content:'**Preview streaming**\n\n'}}]})+'\n\n')
+    await new Promise(resolve=>{continuePreview=resolve})
+  }
   if (body.stop?.includes('interrupt')) return res.end('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n')
   const tool = body.messages.find(msg => msg.tool_call_id === 'call_zhishu')
   if (tool) loaded = tool.content.includes('# 智枢平台操作手册') && tool.content.includes('collection_ids')
@@ -275,6 +281,10 @@ try {
   await tab('工作流')
   const studio = page.locator('.zs-studio')
   await exact('新建工作流').click()
+  assert.equal(await page.locator('.zs-templates button').count(),6)
+  if(process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'create.png')})
+  await exact('基础问答').click()
+  if(process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'create-info.png')})
   await page.getByLabel('工作流名称').fill('QA draft')
   await exact('确认').click()
   await studio.locator('.react-flow__node').nth(2).waitFor()
@@ -284,12 +294,15 @@ try {
   await studio.locator('dialog[open] button[title="#E0F2FE"]').click()
   await studio.locator('dialog[open]').getByText('确认').click()
   await studio.locator('.react-flow__node[data-id="llm"]').click()
+  await studio.getByText('模型设置',{exact:true}).click()
   if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({ path: resolve(process.env.ZHISHU_SCREENSHOTS, 'canvas.png') })
   await studio.getByText('预览', {exact:true}).click()
   const preview = studio.locator('.zs-debug')
   const picture = { name:'pixel.png', mimeType:'image/png', buffer:Buffer.from(pixel,'base64') }
   await preview.locator('.zs-write textarea').fill('Test preview')
   await preview.locator('.zs-write textarea').press('Enter')
+  await preview.locator('strong').filter({hasText:'Preview streaming'}).waitFor()
+  continuePreview()
   await studio.locator('.zs-debug').getByText('Sample title', {exact:true}).waitFor()
   assert.equal(await studio.locator('.zs-debug .zs-trace').count(), 3)
   await preview.locator('input[type=file]').setInputFiles(picture)
@@ -298,6 +311,11 @@ try {
   await preview.getByRole('button',{name:'发送',exact:true}).click()
   await preview.getByText('Sample title',{exact:true}).nth(1).waitFor()
   assert.equal(previewTurns,2)
+  await preview.locator('.zs-question img').click()
+  await preview.locator('.zs-zoom img').click()
+  await studio.getByText('运行日志',{exact:true}).click()
+  await studio.locator('.zs-log-body nav button').nth(1).waitFor()
+  await page.keyboard.press('Escape')
   if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'chat-preview.png')})
   await preview.getByRole('button',{name:'新对话'}).click()
   assert.equal(await preview.locator('article').count(),0)
@@ -321,40 +339,43 @@ try {
   if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'workflows.png')})
   await exact('Example chatbot').click()
   const hosted = page.locator('.zs-hosted')
-  await hosted.locator('.zs-write textarea').fill('QA request')
-  await hosted.getByRole('button',{name:'发送',exact:true}).click()
-  await exact('QA command').waitFor()
-  await exact('拒绝').click()
-  await exact('QA summary').click()
-  await exact('提交回答').click()
-  await exact('Workflow complete').waitFor()
-  assert.equal(interaction,'done')
-  await hosted.getByText('工作流步骤 · 1').click()
-  await exact('QA step').waitFor()
-  await exact('模型执行过程').click()
-  await exact('工具结果').click()
-  await exact('QA tool response').waitFor()
-  await exact('对话历史').click()
-  await hosted.getByText('QA history').click()
-  await hosted.locator('.zs-history').waitFor({state:'hidden'})
-  await hosted.locator('input[type=file]').setInputFiles(picture)
-  await hosted.locator('.zs-write img').waitFor()
-  await hosted.locator('.zs-write textarea').fill('Follow up')
-  await hosted.locator('.zs-write textarea').press('Enter')
-  await hosted.getByRole('button',{name:'停止',exact:true}).click()
-  await exact('已停止').waitFor()
-  assert(cancelled)
-  assert.equal(hostedTurns,2)
-  assert.equal(await hosted.locator('article').count(),2)
-  if (process.env.ZHISHU_SCREENSHOTS) {
-    await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'gallery-chat.png')})
-    await page.setViewportSize({width:390,height:810})
-    await page.keyboard.press('Escape')
-    await hosted.locator('.zs-write textarea').click({trial:true})
-    await hosted.getByRole('button',{name:'返回',exact:true}).click({trial:true})
-    await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'gallery-mobile.png'),animations:'disabled'})
-    await page.setViewportSize({width:1280,height:810})
-  }
+  const web=hosted.frameLocator('iframe')
+  if(chatBuild) {
+    await web.locator('.shared-dock textarea').fill('QA request')
+    await web.locator('.shared-dock textarea').press('Enter')
+    await web.getByText('Streaming now',{exact:true}).waitFor()
+    finishStream()
+    await web.getByText('Workflow complete',{exact:true}).waitFor()
+    await web.getByText('QA history',{exact:true}).click()
+    await web.locator('.shared-node-steps summary').first().click()
+    await web.getByText('QA step',{exact:true}).waitFor()
+    await page.evaluate(()=>{
+      const click=HTMLAnchorElement.prototype.click
+      HTMLAnchorElement.prototype.click=function() {
+        if(this.hash.startsWith('#zhishu-chat=')) window.chatOpenUrl=this.href
+        else click.call(this)
+      }
+    })
+    await hosted.getByRole('button',{name:'打开 Chatbot'}).click()
+    await page.waitForFunction(()=>window.chatOpenUrl)
+    const href=await page.evaluate(()=>window.chatOpenUrl)
+    assert.match(href,/&thread=df5056aa-556d-4049-9b9a-235290fceb08$/)
+    const browser=await chromium.launch({channel:'chrome'})
+    try {
+      const external=await browser.newPage()
+      external.setDefaultTimeout(8000)
+      await external.goto(href)
+      await external.getByText('Workflow complete',{exact:true}).waitFor()
+      assert.equal(new URL(external.url()).hash,'')
+    } finally {await browser.close()}
+    if(process.env.ZHISHU_SCREENSHOTS) {
+      await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'gallery-chat.png')})
+      await page.setViewportSize({width:390,height:810})
+      await web.locator('.shared-dock textarea').click({trial:true})
+      await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'gallery-mobile.png')})
+      await page.setViewportSize({width:1280,height:810})
+    }
+  } else await web.getByText('Chatbot',{exact:true}).waitFor()
   await tab('应用广场')
   await exact('Example chatbot').waitFor()
   await tab('资源市场')

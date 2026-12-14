@@ -43,7 +43,7 @@ async function model(grant, payload, signal, chunk, images) {
   return { text, usage, ...(payload.json_schema ? { structured_output: JSON.parse(text) } : {}) }
 }
 
-async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested) {
+async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history) {
   const { tool, mcp, workflow } = node.resources
   if (node.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node.timeout_seconds * 1000)])
@@ -75,11 +75,11 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
       })
     }
     workspace.bind(node.resources.skill.map(key => node.skill_assets[key]), available, signal)
-    return agentLoop(node, inputs, grant, request, resource, signal, chunk, available)
+    return agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history)
   })
 }
 
-async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available) {
+async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history) {
   const { skill, knowledge = [] } = node.resources
   const render = text => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference) => {
     const mapping = node.variables?.find(item => item.value_selector.join('.') === reference)
@@ -97,20 +97,25 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
   })
   const system = [render(node.instructions ?? ''), ...instructions].filter(Boolean).join('\n\n')
   const messages = [{ role: 'user', content: [{ type: 'text', text: render(node.task) + '\n' + JSON.stringify(inputs) }] }]
+  if (node.context.turns) messages.unshift(...history.slice(-node.context.turns).flatMap(turn=>[
+    {role:'user',content:[{type:'text',text:turn.query}]},
+    {role:'assistant',content:[{type:'text',text:turn.answer}]},
+  ]))
+  const params=node.model.completion_params ?? {}
   const prepared = await grant.adapter.prepareCall('zhishu', node.model.name, signal)
   const steps = []
   for (let step = 0; step < node.max_steps; step++) {
     signal.throwIfAborted()
     let text = '', reasoning = ''
     const calls = []
-    for await (const item of prepared.stream({ model: node.model.name, system, messages, tools, signal })) {
-      if (item.type === 'text-delta') text += item.text
+    for await (const item of prepared.stream({ model: node.model.name, system, messages, tools, signal,
+      temperature:params.temperature, maxTokens:params.max_tokens, reasoningEffort:params.reasoning_effort })) {
+      if (item.type === 'text-delta') { text += item.text; chunk?.(item.text) }
       if (item.type === 'reasoning-delta') reasoning += item.text
       if (item.type === 'tool-call-delta') calls.push({ type: 'tool-call', name: item.name, id: item.id, arguments: item.argumentsDelta })
       if (text.length + reasoning.length > outputBytes || calls.length > 16) throw new Error('Agent 输出过长')
     }
     if (!calls.length) {
-      chunk?.(text)
       return { text, steps }
     }
     messages.push({ role:'assistant', content: [...(reasoning ? [{type:'reasoning', text:reasoning}] : []),
@@ -171,7 +176,9 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   const result = { state: 'running' }
   const workspace = previewWorkspace(request, id)
   const approvals = new Map()
-  runs.set(id, { controller, result, events, approvals })
+  const listeners = new Set()
+  const notify = () => { for (const send of listeners) send() }
+  runs.set(id, { controller, result, events, approvals, listeners })
   function approve(label, args, lifetime) {
     lifetime.throwIfAborted()
     const key = randomUUID()
@@ -183,6 +190,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
         approvals.delete(key)
         resolve(allowed)
       } })
+      notify()
     })
   }
   let size = 0
@@ -193,6 +201,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       throw new Error('运行记录超过限制')
     }
     events.push({ name, data, time: Date.now() })
+    notify()
   }
   let children = 0
   function execute(graph, workflow, inputs, chain, signal) {
@@ -222,7 +231,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       if (service === 'llm') return model(grant, payload, abort, chunk, images)
       if (service === 'agent') {
         const data = agentNodeSchema.parse(graph.nodes.find(row => row.id === nodeId).data)
-        return previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested)
+        return previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [])
       }
       throw new Error('请使用平台运行此节点：' + service)
     },
@@ -251,6 +260,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       record(local.id,{id,created_at:started,finished_at:Date.now(),state:result.state,error:result.error,
         inputs:excerpt(inputs),outputs:excerpt(result.outputs),steps:[...steps.values()].slice(0,200)})
     } catch { result.warning = '本次运行日志未保存' }
+    notify()
   })
   return id
 }

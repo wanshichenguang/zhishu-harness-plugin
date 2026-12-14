@@ -56,43 +56,30 @@ function Pictures({ files, remove, t }) {
     </span>)}</div>
 }
 
-function HostedSteps({ turn, t }) {
-  const messages = Object.values(turn.activity ?? {}).flat()
-  return <>
-    {!!turn.steps?.length && <details className="zs-steps">
-      <summary>{t('steps')} · {turn.steps.length}</summary>
-      {turn.steps.map((step,i) => {
-        const duration = Date.parse(step.finishedAt) - Date.parse(step.startedAt)
-        return <div className="zs-row" key={i}><strong>{step.title}</strong>
-          {Number.isFinite(duration) && <small>{(duration/1000).toFixed(2)} s</small>}
-          <small>{t(step.state) || step.state}</small></div>
-      })}
-    </details>}
-    {!!messages.length && <details className="zs-steps">
-      <summary>{t('activity')}</summary>
-      {messages.map((message,i) => message.role === 'tool'
-        ? <details key={i}><summary>{t('toolResult')}</summary><pre>{outputText(message.content)}</pre></details>
-        : message.content.map((block,j) => block.type === 'tool-call'
-          ? <details key={i+'-'+j}><summary>{block.name ?? block.toolName}</summary><pre>{outputText(block.input ?? block.arguments ?? block.args)}</pre></details>
-          : <p key={i+'-'+j}>{block.text ?? block.reasoning}</p>))}
-    </details>}
-  </>
-}
-
 function Reply({ turn, t, trace }) {
-  return <>
+  const [zoom,setZoom]=useState(null)
+  const parts=(turn.text || '').split(/(<think>[\s\S]*?(?:<\/think>|$))/g)
+  const steps=turn.traces ?? []
+  const tools=steps.flatMap(row=>row.node_run_result?.outputs?.steps ?? []).filter(step=>step?.name)
+  return <div onClick={event=>{if(event.target.tagName==='IMG')setZoom(event.target.src)}}>
     <div className="zs-question"><Pictures files={turn.files} t={t}/>{turn.query}</div>
-    <HostedSteps turn={turn} t={t}/>
-    {turn.traces?.length > 0 && <details className="zs-steps" open={turn.state==='failed' || undefined}>
-      <summary>{t('steps')} · {turn.traces.length}</summary>{turn.traces.map(trace)}
+    {!!steps.length && <details className="zs-steps" open={turn.state==='failed' || undefined}>
+      <summary>{turn.state==='succeeded'?<CheckCircle2 size={14}/>:turn.state==='failed'?<CircleAlert size={14}/>:<LoaderCircle size={14}/>}
+        {t('steps')} · {steps.length}</summary>{steps.map(trace)}
     </details>}
-    {turn.state && <div className="zs-turn-state" role="status">
-      {turn.state==='succeeded'?<CheckCircle2 size={13}/>:turn.state==='failed'?<CircleAlert size={13}/>:<LoaderCircle size={13}/>}
-      {t(turn.state)}</div>}
-    {turn.text && <MarkdownText text={turn.text}/>}
+    {!!tools.length && <details className="zs-steps"><summary>{t('activity')}</summary>
+      {tools.map((step,i)=><details key={i}><summary>{step.name}</summary><pre>{outputText(step.arguments)}</pre><pre>{outputText(step.result)}</pre></details>)}
+    </details>}
+    {parts.map((part,i)=>part.startsWith('<think>')?
+      <details className="zs-steps" key={i} open={!part.endsWith('</think>') && turn.state==='running'}>
+        <summary>{t('activity')}</summary><MarkdownText text={part.slice(7).replace(/<\/think>$/,'')}/>
+      </details>:part && <MarkdownText key={i} text={part}/>)}
+    {turn.state && turn.state!=='succeeded' && <div className="zs-turn-state" role="status">{t(turn.state)}</div>}
     {turn.error && <div role="alert">{typeof turn.error==='string'?turn.error:JSON.stringify(turn.error)}</div>}
     {turn.warning && <div role="alert">{turn.warning}</div>}
-  </>
+    {zoom && <dialog className="zs-zoom" ref={el=>{if(el&&!el.open)el.showModal()}} onCancel={()=>setZoom(null)}
+      onClick={e=>{e.stopPropagation();setZoom(null)}}><img alt="" src={zoom} referrerPolicy="no-referrer"/></dialog>}
+  </div>
 }
 
 export function Chat({ t, chat, current, fields, policy, active, busy, send, stop, reset, trace, children, intro, error, maxLength }) {
@@ -101,6 +88,12 @@ export function Chat({ t, chat, current, fields, policy, active, busy, send, sto
   const [reading, load] = useState(false)
   const [expanded, expand] = useState(fields.some(field=>field.required))
   const follow = useRef(true)
+  useEffect(()=>{
+    const view=transcript.current
+    const resize=new ResizeObserver(()=>{if(follow.current)view.scrollTop=view.scrollHeight})
+    for (const article of view.children) resize.observe(article)
+    return ()=>resize.disconnect()
+  },[chat.turns.length])
   useEffect(()=>{
     const view = transcript.current
     if (view && follow.current) view.scrollTop = view.scrollHeight
@@ -138,9 +131,11 @@ export function Chat({ t, chat, current, fields, policy, active, busy, send, sto
     send(inputs,chat.files)
   }
   return <div className="zs-chat">
-    <div role="log" className="zs-transcript" ref={transcript} onScroll={e=>{
+    <div role="log" className="zs-transcript" ref={transcript}
+      onWheel={e=>{if(e.deltaY<0)follow.current=false}}
+      onClick={e=>{if(e.target.closest('summary'))follow.current=false}} onScroll={e=>{
       const v = e.currentTarget
-      follow.current = v.scrollHeight-v.scrollTop-v.clientHeight < 72
+      follow.current = v.scrollHeight-v.scrollTop-v.clientHeight <= 8
     }}>
       {!chat.turns.length && intro}
       {chat.turns.map((turn,index)=><article key={turn.id}>

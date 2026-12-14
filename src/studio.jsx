@@ -29,12 +29,16 @@ function IconPicker({ app, t, close, save }) {
   return <Modal open title={t('avatar')} onClose={close} closeLabel={t('close')}>
     <div className="zs-icon-picker">
       <AppIcon value={icon} size={52}/>
+      <label className="zs-fields">{t('imageUrl')}
+        <input type="url" placeholder="https://…" maxLength={2048} value={icon.type==='image'?icon.value:''}
+          onChange={e=>change(e.target.value?{type:'image',value:e.target.value}:appIcon())}/>
+      </label>
       <div className="zs-swatches">{ICON_EMOJIS.map(value=>
         <button key={value} title={value} aria-pressed={value===icon.value} onClick={()=>change({ type:'emoji', value, background })}>{value}</button>)}</div>
       <div className="zs-swatches">{ICON_BACKGROUNDS.map(color=>
         <button aria-label={color} title={color} key={color} aria-pressed={background===color} disabled={icon.type==='image'}
           style={{backgroundColor:color}} onClick={()=>change({...icon,background:color})}/>)}</div>
-      <button className="zs-primary" onClick={()=>save(icon)}>{t('confirm')}</button>
+      <button className="zs-primary" disabled={icon.type==='image' && !URL.canParse(icon.value) || icon.type==='image' && appIcon(icon).type!=='image'} onClick={()=>save(icon)}>{t('confirm')}</button>
     </div>
   </Modal>
 }
@@ -136,19 +140,30 @@ function Editor({ initial, catalog, et, t, leave, published }) {
   })
   useEffect(() => {
     if (!run) return
-    let cancelled = false, timer, offset = 0
+    const ctrl=new AbortController()
     async function read() {
       try {
-        const reply = await studio('progress', { run, offset })
-        if (cancelled) return
-        offset += reply.events.length
-        update(old => ({ ...reply, events: [...old.events, ...reply.events] }))
-        if (reply.state === 'running') timer = setTimeout(read, 220)
-        else follow(null)
-      } catch (e) { if (!cancelled) { report(e.message); follow(null) } }
+        const response=await fetch('/api/zhishu/studio',{method:'POST',signal:ctrl.signal,
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'stream',run})})
+        if (!response.ok) throw new Error('HTTP '+response.status)
+        const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
+        let buffer=''
+        while(!ctrl.signal.aborted) {
+          const {value,done}=await reader.read()
+          if(done) throw new Error(t('streamLost'))
+          buffer+=value
+          const frames=buffer.split('\n\n')
+          buffer=frames.pop()
+          for(const frame of frames) {
+            const reply=JSON.parse(frame.slice(6))
+            update(old=>({...reply,events:[...old.events,...reply.events]}))
+            if(reply.state!=='running') {follow(null);return}
+          }
+        }
+      } catch (e) { if (!ctrl.signal.aborted) { report(e.message); follow(null) } }
     }
     void read()
-    return () => { cancelled = true; clearTimeout(timer) }
+    return () => ctrl.abort()
   }, [run])
   const { traces, states, values } = useMemo(() => {
     const traces = new Map(), states = new Map(), values = []
@@ -211,6 +226,7 @@ function Editor({ initial, catalog, et, t, leave, published }) {
         store.updateDocument(old => ({ ...old, app: { ...old.app, name } }))
       }}/>
       <small>{t(doc === saved ? 'saved' : 'dirty')}</small>
+      <RunLogs row={initial} t={t}/>
       <Icon icon={Save} label={t('save')} onClick={() => action(save)} disabled={busy}/>
       <Icon icon={Undo2} label={t('undo')} onClick={() => store.undo()} disabled={!snapshot.canUndo}/>
       <Icon icon={Redo2} label={t('redo')} onClick={() => store.redo()} disabled={!snapshot.canRedo}/>
@@ -423,6 +439,7 @@ export function LocalWorkflows({ t, editorT, setEditing, published }) {
   const [draft, open] = useState(null)
   const [error, report] = useState('')
   const [creating, modal] = useState(false)
+  const [template,setTemplate]=useState('')
   const [icon, setIcon] = useState(() => appIcon())
   const [picking, pick] = useState(false)
   const file = useRef(null)
@@ -450,7 +467,7 @@ export function LocalWorkflows({ t, editorT, setEditing, published }) {
         if (source) await show('import', { source: await source.text() })
       }}/>
       <button disabled={busy || !list} onClick={() => file.current.click()}><Upload size={14}/>{t('importFile')}</button>
-      <button className="zs-primary" disabled={busy || !list} onClick={() => {setIcon(appIcon());modal(true)}}><Plus size={14}/>{t('create')}</button>
+      <button className="zs-primary" disabled={busy || !list} onClick={() => {setTemplate('');report('');modal(true)}}><Plus size={14}/>{t('create')}</button>
     </div>
     {error && !creating && <p role="alert">{error}</p>}
     {list && !list.drafts.length && <p>{t('emptyDraft')}</p>}
@@ -462,12 +479,28 @@ export function LocalWorkflows({ t, editorT, setEditing, published }) {
         if (window.confirm(t('remove') + ' · ' + row.name + '?')) show('remove', { id: row.id, hash: row.hash })
       }}/>
     </div>)}</div>
-    <Modal open={creating} onClose={() => modal(false)} closeLabel={t('close')} title={t('create')}>
-      <form className="zs-fields" onSubmit={e => {e.preventDefault(); void show('create', { icon, name: new FormData(e.currentTarget).get('name') })}}>
-        <button type="button" onClick={()=>pick(true)}><AppIcon value={icon}/>{t('avatar')}</button>
-        <label>{t('name')}<input name="name" required autoFocus maxLength={120}/></label>
+    <Modal open={creating && !template} className="zs-gallery-picker" onClose={()=>modal(false)} closeLabel={t('close')} title={t('pickTemplate')}>
+      <div className="zs-templates">{[['blankChat','📄',5],['basicChat','💬',3],['knowledgeChat','📚',1],['docChat','📝',8],['webChat','🌐',11],['agentChat','🤖',0]].map(([key,value,color])=>{
+        const preset={type:'emoji',value,background:ICON_BACKGROUNDS[color]}
+        return <button type="button" key={key} onClick={()=>{setTemplate(key);setIcon(preset);report('')}}>
+          <AppIcon value={preset}/><strong>{t(key)}</strong><small>{t(key+'Hint')}</small>
+        </button>
+      })}</div>
+    </Modal>
+    <Modal open={creating && !!template} onClose={()=>modal(false)} closeLabel={t('close')} title={template?t(template):''}>
+      <form className="zs-fields" key={template} onSubmit={e => {
+        e.preventDefault()
+        const values=new FormData(e.currentTarget)
+        void show('create',{template,icon,name:values.get('name'),description:values.get('description')})
+      }}>
+        <div className="zs-info-line">
+          <button type="button" title={t('avatar')} aria-label={t('avatar')} onClick={()=>pick(true)}><AppIcon value={icon} size={48}/></button>
+          <label>{t('name')}<input name="name" defaultValue={template==='blankChat'?'':t(template)} required autoFocus maxLength={120}/></label>
+        </div>
+        <label>{t('infoDescription')}<textarea name="description" rows={3} maxLength={400} defaultValue={template==='blankChat'?'':t(template+'Hint')}/></label>
         {error && <span role="alert">{error}</span>}
-        <button className="zs-primary" disabled={busy}>{t('confirm')}</button>
+        <div className="zs-info-actions"><button type="button" disabled={busy} onClick={()=>setTemplate('')}>{t('back')}</button>
+          <button className="zs-primary" disabled={busy}>{t('confirm')}</button></div>
       </form>
     </Modal>
     {picking && <IconPicker app={icon} t={t} close={()=>pick(false)} save={value=>{setIcon(value);pick(false)}}/>}

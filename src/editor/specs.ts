@@ -124,7 +124,7 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
     validate: data => [...list(data.outputs).length ? [] : ['outputs-required' as const],
       ...nameIssues(list(data.outputs).map(item => string(record(item).variable)))] },
   'llm': { type: 'llm', classification: 'transform', sort: 1, recoverable: true,
-    defaults: () => ({ model: { provider: '', name: '', mode: 'chat', completion_params: { temperature: 0.7 } },
+    defaults: () => ({ model: { provider: '', name: '', mode: 'chat', completion_params: { temperature: 0.7, max_tokens:20000 } },
       prompt_template: [{ role: 'system', text: '' }], context: { enabled: false, variable_selector: [] }, vision: { enabled: false } }),
     outputs: data => [{ name: 'text', type: 'string' }, { name: 'reasoning_content', type: 'string' }, { name: 'usage', type: 'object' },
       ...data.structured_output_enabled === true
@@ -240,7 +240,7 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
         ...authorization.type === 'api-key' && !string(record(authorization.config).api_key) ? ['api-key-required' as const] : []]
     } },
   'dsh-agent': { type: 'dsh-agent', classification: 'agent', sort: 1, recoverable: true,
-    defaults: () => ({ model: { provider: '', name: '' }, instructions: '', task: '{{#sys.query#}}', variables: [], max_steps: 20, timeout_seconds: 3600,
+    defaults: () => ({ model: { provider: '', name: '', completion_params:{temperature:0.7,max_tokens:20000} }, context:{enabled:false,turns:10}, instructions: '', task: '{{#sys.query#}}', variables: [], max_steps: 20, timeout_seconds: 3600,
       execution: { environment: 'sandbox', sandbox: 'platform' },
       resources: { skill: [], tool: [], mcp: [], prompt: [], workflow: [] } }),
     outputs: named([['text', 'string']]), references: data => [...mappings(data.variables), ...textReferences(data.task, data.instructions)],

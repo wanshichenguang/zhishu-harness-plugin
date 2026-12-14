@@ -60,8 +60,10 @@ export function MarkdownText({ text, pathImages }) {
   const html = useMemo(() => {
     const md = new MarkdownIt({ html: false })
     md.renderer.rules.image = (tokens, i) => {
-      const src = pathImages?.resolve(tokens[i].attrGet('src') || '')
+      const raw = tokens[i].attrGet('src') || ''
+      const src = pathImages ? pathImages.resolve(raw) : raw
       const alt = md.utils.escapeHtml(tokens[i].content)
+      if (!pathImages && /^https:\/\//i.test(src)) return '<img loading="lazy" referrerpolicy="no-referrer" alt="'+alt+'" src="'+md.utils.escapeHtml(src)+'">'
       return /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(src)
         ? '<img alt="' + alt + '" src="' + src + '">' : alt
     }

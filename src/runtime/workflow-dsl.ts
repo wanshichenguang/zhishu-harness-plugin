@@ -83,7 +83,7 @@ export function blankWorkflowDocument(mode: WorkflowAppMode, name: string): Work
   const nodes = [node('start', 'start', 'Start', 80, { variables: [] })]
   const edges: Record<string, unknown>[] = []
   if (mode === 'advanced-chat') {
-    nodes.push(node('llm', 'llm', 'LLM', 400, { model: { provider: '', name: '', mode: 'chat', completion_params: { temperature: 0.7 } },
+    nodes.push(node('llm', 'llm', 'LLM', 400, { model: { provider: '', name: '', mode: 'chat', completion_params: { temperature: 0.7, max_tokens:20000 } },
       ...chatModelDefaults() }))
     nodes.push(node('answer', 'answer', 'Answer', 720, { answer: '{{#llm.text#}}', variables: [] }))
     const edge = (source: string, target: string) => ({ id: `${source}-source-${target}-target`, source, sourceHandle: 'source', target,
@@ -159,13 +159,14 @@ export function workflowEngineSource(document: WorkflowDocument): string {
     if (data.type === 'llm' && memory.success
       && typeof memory.data.query_prompt_template === 'string' && memory.data.query_prompt_template.trim() === '{{#sys.query#}}') {
       if (Array.isArray(data.prompt_template)) {
-        data.prompt_template = data.prompt_template.filter((value) => {
+        const remaining = data.prompt_template.filter((value) => {
           const prompt = record.safeParse(value)
           return !prompt.success || prompt.data.role !== 'user' || prompt.data.edition_type === 'jinja2'
             || typeof prompt.data.text !== 'string' || (prompt.data.text.trim() !== '{{#sys.query#}}'
               && !(prompt.data.text.trim() === '{{#context#}}' && data.context?.enabled
                 && data.context.variable_selector?.join('.') === 'sys.query'))
         })
+        if (remaining.length) data.prompt_template = remaining
       }
     }
   }

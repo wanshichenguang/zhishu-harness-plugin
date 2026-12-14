@@ -159,3 +159,17 @@
   .zs-page .zs-item { grid-template-columns:auto minmax(0,1fr) auto; gap:8px }
   .zs-item > small { grid-column:2; grid-row:2 }
 }
+.zs-main dialog:modal {width:min(560px,92vw);max-width:92vw;padding:24px;box-sizing:border-box}
+.zs-main dialog.zs-logs:modal {width:min(960px,94vw);max-width:94vw}
+.zs-main dialog:modal>.zs-row:first-child {margin-bottom:20px}
+.zs-main dialog:modal .zs-fields {gap:16px}
+.zs-main dialog:modal .zs-fields label {gap:8px}
+.zs-main dialog:modal .zs-fields input {min-width:0;width:100%;box-sizing:border-box}
+.zs-main dialog.zs-gallery-picker:modal {width:min(760px,92vw)}
+.zs-templates {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(196px,100%),1fr));gap:12px}
+.zs-main .zs-templates button {display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:8px;padding:16px;white-space:normal;text-align:left;border-radius:8px}
+.zs-templates small {font-size:12px;color:var(--zs-muted);line-height:1.6}
+.zs-main .zs-templates button:hover {border-color:var(--zs-accent);box-shadow:0 4px 12px #10182814}
+.zs-info-line {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:end;gap:14px}
+.zs-main .zs-info-line button {padding:0;border:0}
+.zs-info-actions {display:flex;justify-content:flex-end;gap:10px}

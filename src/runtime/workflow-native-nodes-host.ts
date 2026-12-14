@@ -103,7 +103,8 @@ export async function modelNode(nodeId: string, d: WorkflowNodeData, ctx: Native
     const first = messages.findIndex(m => m.role !== 'system')
     messages.splice(first < 0 ? messages.length : first, 0, ...history)
     const query = memory.query_prompt_template ? substitute(memory.query_prompt_template, ctx.read) : display(ctx.read(['sys', 'query']))
-    if (query) messages.push({ role: 'user', content: query })
+    const last = messages.at(-1)
+    if (query && !(last?.role === 'user' && last.content === query)) messages.push({ role: 'user', content: query })
   }
   const vision = workflowVision(d)
   if (vision) {

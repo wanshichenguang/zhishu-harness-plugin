@@ -39,16 +39,37 @@ function EndPanel() {
 }
 
 interface Message { role: 'system' | 'user' | 'assistant'; text: string; edition_type?: string }
+function ModelSettings() {
+  const { node, readonly, t, update } = usePanel()
+  const params = record(record(node.data.model).completion_params)
+  const setParam = (key:string,value:number|string) => {
+    const next = Object.fromEntries(Object.entries(params).filter(([name]) => name !== key))
+    if (value !== '' && !Number.isNaN(value)) next[key] = value
+    update(data => ({ ...data, model: { ...record(data.model), completion_params: next } }))
+  }
+  return <details className={css.modelSettings}>
+    <summary>{t('modelSettings')}</summary>
+    <label className={css.field}>{t('temperature')}
+      <input className={css.input} type="number" step="0.1" min="0" max="2" readOnly={readonly}
+        value={typeof params.temperature === 'number' ? params.temperature : ''} onChange={e=>setParam('temperature',e.target.valueAsNumber)}/>
+    </label>
+    <label className={css.field}>{t('maxTokens')}
+      <input className={css.input} type="number" min="1" readOnly={readonly}
+        value={typeof params.max_tokens === 'number' ? params.max_tokens : ''} onChange={e=>setParam('max_tokens',e.target.valueAsNumber)}/>
+    </label>
+    <label className={css.field}>{t('effort')}
+      <select className={css.select} disabled={readonly} value={text(params.reasoning_effort,'')} onChange={e=>setParam('reasoning_effort',e.target.value)}>
+        <option value="">{t('effortAuto')}</option><option value="low">{t('effortLow')}</option>
+        <option value="medium">{t('effortMedium')}</option><option value="high">{t('effortHigh')}</option>
+      </select>
+    </label>
+  </details>
+}
+
 function LlmPanel() {
   const { node, environment, readonly, t, update } = usePanel()
   const messages = Array.isArray(node.data.prompt_template) ? list<Message>(node.data.prompt_template) : null
-  const model = record(node.data.model), params = record(model.completion_params)
   const setPrompts = (next: Message[]) => { update(data => ({ ...data, prompt_template: next as unknown as Json })) }
-  const setParam = (key: string, value: number | undefined) => {
-    const next = Object.fromEntries(Object.entries(params).filter(([name]) => name !== key))
-    if (value !== undefined && !Number.isNaN(value)) next[key] = value
-    update(data => ({ ...data, model: { ...record(data.model), completion_params: next } }))
-  }
   const context = record(node.data.context)
   const contextSet = context.enabled === true && Array.isArray(context.variable_selector) && context.variable_selector.length >= 2
   const changeContext = (selector: readonly string[]) => {
@@ -70,14 +91,7 @@ function LlmPanel() {
   const structured = node.data.structured_output_enabled === true
   return <>
     <ModelField />
-    <Section title={t('temperature')}>
-      <div className={css.row}>
-        <input className={css.input} type="number" step="0.1" min="0" max="2" aria-label={t('temperature')} readOnly={readonly}
-          value={typeof params.temperature === 'number' ? params.temperature : ''} onChange={(event) => { setParam('temperature', event.target.valueAsNumber) }} />
-        <input className={css.input} type="number" min="1" aria-label={t('maxTokens')} placeholder={t('maxTokens')} readOnly={readonly}
-          value={typeof params.max_tokens === 'number' ? params.max_tokens : ''} onChange={(event) => { setParam('max_tokens', event.target.valueAsNumber) }} />
-      </div>
-    </Section>
+    <ModelSettings />
     <Section title={t('context')} hint={t('contextHint')} actions={!readonly && contextSet && <>
       {!usesContext && <button type="button" className={css.link} onClick={() => {
         // Dify reads the context where the system prompt says {{#context#}}; insert it there.
@@ -670,6 +684,7 @@ function AgentPanel() {
   const set = (key: string) => (value: Json) => { update(data => ({ ...data, [key]: value })) }
   return <>
     <ModelField />
+    <ModelSettings />
     <Section title={t('agentInstructions')} actions={!readonly && <PromptPicker insert={(content, replace, id) => {
       update(data => ({ ...data,
         instructions: replace ? content : [text(data.instructions, ''), content].filter(Boolean).join('\n\n'),

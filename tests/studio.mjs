@@ -274,6 +274,45 @@ try {
   assert.match(log.outputs,/Child: verified/)
   assert(log.steps.length>=3)
   console.log('HTTP tool and nested workflow verified')
+  const bot=await call('create',{name:'Chat',template:'agentChat'})
+  const agent=bot.document.workflow.graph.nodes[1].data
+  agent.model.completion_params.reasoning_effort='high'
+  const changed=await call('save',bot)
+  const gate=Promise.withResolvers()
+  adapter.prepareCall=async()=>({async *stream(args) {
+    assert.equal(args.messages.length,21)
+    assert.equal(args.messages[0].content[0].text,'turn2')
+    assert.equal(args.reasoningEffort,'high')
+    assert.equal(args.temperature,0.7)
+    assert.equal(args.maxTokens,20000)
+    yield {type:'text-delta',text:'first'}
+    await gate.promise
+    yield {type:'text-delta',text:' second'}
+  }})
+  const live=await call('debug',{id:bot.id,...changed,inputs:{'sys.query':'hello'},
+    history:Array.from({length:12},(_,i)=>({query:'turn'+i,answer:'answer'}))})
+  const controller=new AbortController()
+  const response=await studio.invoke({action:'stream',run:live},controller.signal)
+  const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
+  for(;;){
+    const {value,done}=await reader.read()
+    assert(!done)
+    const state=JSON.parse(value.slice(6))
+    if(state.events.some(e=>e.name==='AnswerChunk' && e.data.text==='first')) gate.resolve()
+    if(state.state!=='running'){
+      assert.equal(state.outputs?.answer,'first second',state.error)
+      break
+    }
+  }
+  console.log('Agent first chunk, latest ten turns and model parameters verified')
+  for(const [template,expected] of [['docChat','document-extractor'],['webChat','http-request'],['knowledgeChat','knowledge-retrieval'],['blankChat',null]]) {
+    const item=await call('create',{template,name:template})
+    const {nodes,edges}=item.document.workflow.graph
+    assert.equal(nodes[1]?.data.type??null,expected)
+    assert.equal(edges.length,nodes.length-1)
+    assert.equal(nodes.at(-1).data.type,expected?'answer':'start')
+    if(expected) assert.equal(nodes.at(-2).data.memory.window.size,10)
+  }
 } finally {
   studio.close()
   globalThis.fetch = original

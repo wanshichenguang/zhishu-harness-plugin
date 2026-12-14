@@ -4,7 +4,10 @@ export const agentNodeSchema = z.object({
   context: workflowContextSchema,
   instructions: z.string().max(64000).optional(),
   task: z.string().trim().min(1).max(64000),
-  model: z.object({ provider: z.string().min(1), name: z.string().min(1) }),
+  model: z.object({ provider: z.string().min(1), name: z.string().min(1), completion_params: z.object({
+    temperature:z.number().min(0).max(2).optional(), max_tokens:z.number().int().positive().optional(),
+    reasoning_effort:z.string().optional(),
+  }).optional() }),
   max_steps: z.number().int().min(1).max(100),
   timeout_seconds: z.number().int().min(1).max(3600),
   approval: z.enum(['ask', 'allow']),

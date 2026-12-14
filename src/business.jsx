@@ -1,10 +1,13 @@
-import { Chat, useChat, outputText, chatZh, chatEn } from './chat.jsx'
-import { useEffect, useState } from 'react'
-import { Play, Square, Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, BookOpen, Plug, Wrench, TextQuote, Workflow, Check, X, Send, SkipForward } from 'lucide-react'
-import { MarkdownText } from './controls.jsx'
+import { chatZh, chatEn } from './chat.jsx'
+import { useEffect, useRef, useState } from 'react'
+import { Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, BookOpen, Plug, Wrench, TextQuote, Workflow } from 'lucide-react'
 import { LocalWorkflows, MarketInstall, AppIcon, RunLogs, Installed } from './studio.jsx'
 
 export const businessZh = { ...chatZh,
+  docChat:'文档总结',webChat:'网页抓取整理',infoDescription:'描述',imageUrl:'图片地址',pickTemplate:'创建工作流',
+  basicChatHint:'由模型直接回答用户的问题。',blankChatHint:'空白画布，只有开始节点。',agentChatHint:'由 Agent 回复消息，可挂载工具和技能。',
+  knowledgeChatHint:'先检索知识库，再依据检索到的内容回答。',docChatHint:'上传文档，提取正文并整理成要点摘要。',webChatHint:'抓取一个网址的内容，整理成简短摘要。',
+  streamLost:'预览连接已断开，请查看运行日志。', template:'选择模板', basicChat:'基础问答', agentChat:'智能助手', knowledgeChat:'知识库问答', blankChat:'空白对话',
   logs:'运行日志', logIn:'输入', logOut:'输出', manage:'管理已安装',
   usage: '使用记录', tokens: '输入 / 输出', cost: '实际费用', time: '时间', modelName: '模型', state: '状态',
   leaveRun: '任务仍在平台运行，离开会关闭当前进度页。确定离开？',
@@ -17,6 +20,10 @@ export const businessZh = { ...chatZh,
   reviewCommand: 'Agent 请求执行以下命令', allowOnce: '允许一次', denyOnce: '拒绝', answerNow: '提交回答', skipQuestion: '跳过', enterAnswer: '输入回答',
 }
 export const businessEn = { ...chatEn,
+  docChat:'Document summary',webChat:'Web digest',infoDescription:'Description',imageUrl:'Image URL',pickTemplate:'Create workflow',
+  basicChatHint:'Answer with a language model.',blankChatHint:'Start with a single Start node.',agentChatHint:'An Agent with tools and skills.',
+  knowledgeChatHint:'Answer using retrieved passages.',docChatHint:'Extract and summarize an uploaded file.',webChatHint:'Fetch and summarize a web page.',
+  streamLost:'Preview disconnected. Check run logs.', template:'Template', basicChat:'Basic chat', agentChat:'Agent', knowledgeChat:'Knowledge Q&A', blankChat:'Blank chat',
   logs:'Run logs', logIn:'Input', logOut:'Output', manage:'Manage installed',
   usage: 'Usage', tokens: 'Input / output', cost: 'Cost', time: 'Time', modelName: 'Model', state: 'Status',
   leaveRun: 'The run will continue on the platform. Leave this progress view?',
@@ -93,126 +100,53 @@ export function Usage({ t }) {
   </section>
 }
 
-function Question({ item, busy, respond, t }) {
-  const [answer, edit] = useState('')
-  const submit = value => respond('questions/' + item.question_id, { answer: value })
-  return <form className="zs-fields zs-interaction" onSubmit={e => { e.preventDefault(); if (answer.trim()) submit(answer.trim()) }}>
-    <label htmlFor={item.question_id}>{item.question}</label>
-    {item.options?.length > 0 && <div className="zs-row">{item.options.map((text, i) =>
-      <button type="button" key={i} disabled={busy} aria-pressed={answer === text} onClick={() => edit(text)}>{text}</button>)}</div>}
-    <textarea id={item.question_id} value={answer} onChange={e => edit(e.target.value)} maxLength={16000} rows={3}
-      disabled={busy} placeholder={t('enterAnswer')}/>
-    <div className="zs-row">
-      <button disabled={busy || !answer.trim()} className="zs-primary"><Send size={14}/>{t('answerNow')}</button>
-      <button type="button" disabled={busy} onClick={() => submit(null)}><SkipForward size={14}/>{t('skipQuestion')}</button>
-    </div>
-  </form>
-}
-
 function Run({ app, t, setRunning, back }) {
-  const conversations = '/workflow-apps/' + app.id + '/conversations'
-  const [history, showHistory] = useState(false)
-  const [offset, setOffset] = useState(0)
-  const {data: threads, error: historyError} = useData(history ? conversations + '?offset=' + offset : null, offset)
-  const [run, setRun] = useState(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [retry, refresh] = useState(0)
-  const url = '/workflow-apps/' + app.id + '/runs'
-  const active = ['queued','running'].includes(run?.state)
+  const frame = useRef(null)
+  const [src, setSrc] = useState('')
+  const [error, report] = useState('')
+  const [thread, select] = useState('')
+  const [revision, retry] = useState(0)
+  const [opening, wait] = useState(false)
+  const path = '/workflow-apps/' + app.id + '/chat-ticket'
   useEffect(() => {
-    setRunning(active || busy)
-    return () => setRunning(false)
-  }, [active, busy, setRunning])
-  const fields = app.inputs ?? []
-  const unsupported = fields.some(field => ['file','file-list'].includes(field.type))
-  useEffect(() => {
-    if (!active || busy) return
     const ctrl = new AbortController()
-    const timer = setTimeout(() => {
-      call('GET', url + '/' + run.id, null, ctrl.signal).then(value => {
-        if (!ctrl.signal.aborted) { setRun(value); setError('') }
-      })
-        .catch(e => { if (!ctrl.signal.aborted) setError(e.message) })
-    }, 1000)
-    return () => { clearTimeout(timer); ctrl.abort() }
-  }, [active, busy, run, retry, url])
-  const chat = useChat()
-  const query = fields.find(field=>field.variable==='sys.query')
-  useEffect(() => {
-    if (!run?.conversation_id || active || run.steps || run.activity) return
-    const ctrl = new AbortController()
-    call('GET', conversations + '/' + run.conversation_id, null, ctrl.signal).then(data => {
-      const match = data.items.find(item => item.id === run.id)
-      if (!ctrl.signal.aborted && match) setRun(last => last?.id === match.id ? match : last)
-    }).catch(() => { if (!ctrl.signal.aborted) setError(t('traceUnavailable')) })
-    return () => ctrl.abort()
-  }, [run?.id, run?.conversation_id, active, conversations])
-  async function restore(id) {
-    setBusy(true); setError('')
+    report(''); setSrc('')
+    call('POST',path,{},ctrl.signal).then(({url})=>{
+      if (!ctrl.signal.aborted) setSrc(url)
+    },e=>{if(!ctrl.signal.aborted) report(e.message)})
+    return ()=>ctrl.abort()
+  },[path,revision])
+  useEffect(()=>{
+    if(!src) return
+    function receive(event) {
+      if(event.source!==frame.current?.contentWindow || event.origin!==new URL(src).origin ||
+          event.data?.type!=='zhishu-chat' || event.data.id!==app.id) return
+      setRunning(event.data.active===true)
+      select(event.data.thread || '')
+    }
+    window.addEventListener('message',receive)
+    return ()=>{window.removeEventListener('message',receive);setRunning(false)}
+  },[app.id,src,setRunning])
+  async function openChat() {
+    wait(true); report('')
     try {
-      const {items} = await call('GET', conversations + '/' + id)
-      if (!items.length) return
-      chat.restore(items.map(row => ({...row, query:row.inputs?.['sys.query'] ?? row.inputs?.query, text:outputText(row.outputs)})))
-      setRun(items.at(-1)); showHistory(false)
-    } catch(e) { setError(e.message) }
-    finally { setBusy(false) }
-  }
-  const current = {steps:run?.steps, activity:run?.activity,state:run?.state, text:outputText(run?.outputs), error:run?.error,
-    waiting:(run?.questions?.length || 0)+(run?.approvals?.length || 0)}
-  async function submit(inputs, files) {
-    if (busy || active) return
-    setBusy(true); setError('')
-    try {
-      const result = await call('POST', url, { request_key:crypto.randomUUID(), inputs, files,
-        ...(run?.can_continue ? { previous_run_id:run.id } : {}) })
-      chat.begin(inputs['sys.query'], current)
-      setRun(result)
-    } catch(e) { setError(e.message) }
-    finally { setBusy(false) }
-  }
-  async function respond(path, body) {
-    setBusy(true); setError('')
-    const current = url + '/' + run.id
-    try {
-      try { await call('POST', current + '/' + path, body) }
-      catch (error) { if (error.status !== 409) throw error }
-      setRun(old => ({ ...old, approvals: [], questions: [] }))
-      setRun(await call('GET', current))
-    } catch (e) { setError(e.message) }
-    finally { setBusy(false) }
+      const {url}=await call('POST',path,{})
+      const link=document.createElement('a')
+      link.href=url+(thread?'&thread='+encodeURIComponent(thread):'')
+      link.target='_blank'; link.rel='noopener noreferrer'
+      link.click()
+    } catch(e) {report(e.message)} finally {wait(false)}
   }
   return <section className="zs-hosted">
     <header>
       <button type="button" title={t('back')} aria-label={t('back')} onClick={back}><ArrowLeft size={16}/></button>
-      <AppIcon value={app.icon} size={32}/><h2>{app.name}</h2>
-      <button disabled={active || busy} aria-expanded={history} onClick={() => { setOffset(0);showHistory(!history) }}>{t('history')}</button>
-      {/^https?:\/\//.test(app.web_url) && <a href={app.web_url} target="_blank" rel="noopener noreferrer" title={t('open')}>
-        <ExternalLink size={15}/><span>{t('open')}</span></a>}
+      <h2>{app.name}</h2>
+      <button disabled={opening} onClick={openChat}><ExternalLink size={15}/>{t('open')}</button>
     </header>
-    {history && <div className="zs-history">
-      {historyError ? historyError.message : !threads ? t('loadingData') : !threads.items.length ? t('noChats') :
-        threads.items.map(row => <button disabled={busy} key={row.id} onClick={() => restore(row.id)}>{row.title || t('again')}<small>{new Date(row.updated_at).toLocaleString()}</small></button>)}
-      {offset > 0 && <button onClick={() => setOffset(offset - 50)}>{t('previous')}</button>}
-      {threads?.more && <button onClick={() => setOffset(offset + 50)}>{t('moreChats')}</button>}
-    </div>}
-    {unsupported ? <p>{t('needsChat')}</p> : <Chat chat={chat} t={t} fields={fields.filter(field=>field!==query)}
-      policy={app.chat_images} maxLength={query?.max_length} active={active} busy={busy || (active && run.cancel_requested)}
-      send={submit} current={current} reset={()=>{setRun(null);setError('')}}
-      intro={<div className="zs-welcome"><AppIcon value={app.icon} size={56}/><strong>{app.name}</strong>
-        {app.description && <p>{app.description}</p>}</div>}
-      error={error && <div role="alert">{error} {active && <button onClick={()=>{setError('');refresh(retry+1)}}>{t('retry')}</button>}</div>}
-      stop={()=>respond('cancel',{})}>
-    {active && !run.cancel_requested && run.approvals?.map(item => <section key={item.approval_id} className="zs-interaction">
-      <strong>{t('reviewCommand')}</strong><pre>{item.command}</pre>
-      <div className="zs-row">
-        <button disabled={busy} onClick={() => respond('approvals/' + item.approval_id, { allowed:false })}><X size={14}/>{t('denyOnce')}</button>
-        <button disabled={busy} onClick={() => respond('approvals/' + item.approval_id, { allowed:true })}><Check size={14}/>{t('allowOnce')}</button>
-      </div>
-    </section>)}
-    {active && !run.cancel_requested && run.questions?.map(item =>
-      <Question key={item.question_id} item={item} busy={busy} respond={respond} t={t}/>)}
-    </Chat>}
+    {error && <div role="alert">{error} {!src && <button onClick={()=>retry(revision+1)}>{t('retry')}</button>}</div>}
+    {src ? <iframe title={app.name} ref={frame} src={src} referrerPolicy="origin"
+      sandbox="allow-forms allow-scripts allow-same-origin allow-downloads allow-popups" /> :
+      !error && <p role="status">{t('loadingData')}</p>}
   </section>
 }
 

@@ -25,6 +25,7 @@ import { createHash } from "node:crypto";
 // src/chat-defaults.ts
 function chatModelDefaults() {
   return {
+    memory: { window: { enabled: true, size: 10 }, query_prompt_template: "{{#sys.query#}}" },
     prompt_template: [{ role: "user", text: "{{#context#}}" }],
     context: { enabled: true, variable_selector: ["sys", "query"] },
     vision: { enabled: true, configs: { variable_selector: ["sys", "files"], detail: "high" } }
@@ -97,7 +98,7 @@ function blankWorkflowDocument(mode, name) {
   const edges = [];
   if (mode === "advanced-chat") {
     nodes.push(node2("llm", "llm", "LLM", 400, {
-      model: { provider: "", name: "", mode: "chat", completion_params: { temperature: 0.7 } },
+      model: { provider: "", name: "", mode: "chat", completion_params: { temperature: 0.7, max_tokens: 2e4 } },
       ...chatModelDefaults()
     }));
     nodes.push(node2("answer", "answer", "Answer", 720, { answer: "{{#llm.text#}}", variables: [] }));
@@ -161,10 +162,11 @@ function workflowEngineSource(document) {
     const memory = record.safeParse(data.memory);
     if (data.type === "llm" && memory.success && typeof memory.data.query_prompt_template === "string" && memory.data.query_prompt_template.trim() === "{{#sys.query#}}") {
       if (Array.isArray(data.prompt_template)) {
-        data.prompt_template = data.prompt_template.filter((value) => {
+        const remaining = data.prompt_template.filter((value) => {
           const prompt = record.safeParse(value);
           return !prompt.success || prompt.data.role !== "user" || prompt.data.edition_type === "jinja2" || typeof prompt.data.text !== "string" || prompt.data.text.trim() !== "{{#sys.query#}}" && !(prompt.data.text.trim() === "{{#context#}}" && data.context?.enabled && data.context.variable_selector?.join(".") === "sys.query");
         });
+        if (remaining.length) data.prompt_template = remaining;
       }
     }
   }
@@ -361,7 +363,11 @@ var agentNodeSchema = z5.object({
   context: workflowContextSchema,
   instructions: z5.string().max(64e3).optional(),
   task: z5.string().trim().min(1).max(64e3),
-  model: z5.object({ provider: z5.string().min(1), name: z5.string().min(1) }),
+  model: z5.object({ provider: z5.string().min(1), name: z5.string().min(1), completion_params: z5.object({
+    temperature: z5.number().min(0).max(2).optional(),
+    max_tokens: z5.number().int().positive().optional(),
+    reasoning_effort: z5.string().optional()
+  }).optional() }),
   max_steps: z5.number().int().min(1).max(100),
   timeout_seconds: z5.number().int().min(1).max(3600),
   approval: z5.enum(["ask", "allow"]),
@@ -1350,7 +1356,8 @@ async function modelNode(nodeId, d, ctx) {
     const first = messages.findIndex((m) => m.role !== "system");
     messages.splice(first < 0 ? messages.length : first, 0, ...history);
     const query = memory.query_prompt_template ? substitute(memory.query_prompt_template, ctx.read) : display(ctx.read(["sys", "query"]));
-    if (query) messages.push({ role: "user", content: query });
+    const last = messages.at(-1);
+    if (query && !(last?.role === "user" && last.content === query)) messages.push({ role: "user", content: query });
   }
   const vision = workflowVision(d);
   if (vision) {
@@ -2407,7 +2414,7 @@ async function model(grant, payload, signal, chunk, images) {
   }
   return { text, usage, ...payload.json_schema ? { structured_output: JSON.parse(text) } : {} };
 }
-async function previewAgent(node2, inputs, grant, request2, resource2, abort, chunk, workspace, nested) {
+async function previewAgent(node2, inputs, grant, request2, resource2, abort, chunk, workspace, nested, history) {
   const { tool, mcp, workflow } = node2.resources;
   if (node2.model.provider !== "platform") throw new Error("\u8BF7\u9009\u62E9\u667A\u67A2\u5E73\u53F0\u6A21\u578B");
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node2.timeout_seconds * 1e3)]);
@@ -2443,10 +2450,10 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
       });
     }
     workspace.bind(node2.resources.skill.map((key) => node2.skill_assets[key]), available, signal);
-    return agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available);
+    return agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available, history);
   });
 }
-async function agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available) {
+async function agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available, history) {
   const { skill, knowledge = [] } = node2.resources;
   const render2 = (text) => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference2) => {
     const mapping = node2.variables?.find((item) => item.value_selector.join(".") === reference2);
@@ -2467,20 +2474,36 @@ async function agentLoop(node2, inputs, grant, request2, resource2, signal, chun
   });
   const system = [render2(node2.instructions ?? ""), ...instructions].filter(Boolean).join("\n\n");
   const messages = [{ role: "user", content: [{ type: "text", text: render2(node2.task) + "\n" + JSON.stringify(inputs) }] }];
+  if (node2.context.turns) messages.unshift(...history.slice(-node2.context.turns).flatMap((turn) => [
+    { role: "user", content: [{ type: "text", text: turn.query }] },
+    { role: "assistant", content: [{ type: "text", text: turn.answer }] }
+  ]));
+  const params = node2.model.completion_params ?? {};
   const prepared = await grant.adapter.prepareCall("zhishu", node2.model.name, signal);
   const steps = [];
   for (let step = 0; step < node2.max_steps; step++) {
     signal.throwIfAborted();
     let text = "", reasoning = "";
     const calls = [];
-    for await (const item of prepared.stream({ model: node2.model.name, system, messages, tools, signal })) {
-      if (item.type === "text-delta") text += item.text;
+    for await (const item of prepared.stream({
+      model: node2.model.name,
+      system,
+      messages,
+      tools,
+      signal,
+      temperature: params.temperature,
+      maxTokens: params.max_tokens,
+      reasoningEffort: params.reasoning_effort
+    })) {
+      if (item.type === "text-delta") {
+        text += item.text;
+        chunk?.(item.text);
+      }
       if (item.type === "reasoning-delta") reasoning += item.text;
       if (item.type === "tool-call-delta") calls.push({ type: "tool-call", name: item.name, id: item.id, arguments: item.argumentsDelta });
       if (text.length + reasoning.length > outputBytes || calls.length > 16) throw new Error("Agent \u8F93\u51FA\u8FC7\u957F");
     }
     if (!calls.length) {
-      chunk?.(text);
       return { text, steps };
     }
     messages.push({ role: "assistant", content: [
@@ -2542,7 +2565,11 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
   const result = { state: "running" };
   const workspace = previewWorkspace(request2, id2);
   const approvals = /* @__PURE__ */ new Map();
-  runs.set(id2, { controller, result, events, approvals });
+  const listeners = /* @__PURE__ */ new Set();
+  const notify = () => {
+    for (const send of listeners) send();
+  };
+  runs.set(id2, { controller, result, events, approvals, listeners });
   function approve(label, args2, lifetime) {
     lifetime.throwIfAborted();
     const key = randomUUID3();
@@ -2557,6 +2584,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
         approvals.delete(key);
         resolve(allowed);
       } });
+      notify();
     });
   }
   let size = 0;
@@ -2567,6 +2595,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
       throw new Error("\u8FD0\u884C\u8BB0\u5F55\u8D85\u8FC7\u9650\u5236");
     }
     events.push({ name, data, time: Date.now() });
+    notify();
   };
   let children = 0;
   function execute(graph2, workflow, inputs2, chain, signal2) {
@@ -2602,7 +2631,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
         if (service === "llm") return model(grant, payload, abort, chunk, images);
         if (service === "agent") {
           const data = agentNodeSchema.parse(graph2.nodes.find((row) => row.id === nodeId).data);
-          return previewAgent(data, payload.inputs, grant, request2, resource2, abort, chunk, workspace, nested);
+          return previewAgent(data, payload.inputs, grant, request2, resource2, abort, chunk, workspace, nested, root && !args.node ? history : []);
         }
         throw new Error("\u8BF7\u4F7F\u7528\u5E73\u53F0\u8FD0\u884C\u6B64\u8282\u70B9\uFF1A" + service);
       }
@@ -2650,6 +2679,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
     } catch {
       result.warning = "\u672C\u6B21\u8FD0\u884C\u65E5\u5FD7\u672A\u4FDD\u5B58";
     }
+    notify();
   });
   return id2;
 }
@@ -2963,11 +2993,75 @@ function openStudio(ctx, grant, expire) {
           };
         case "create": {
           const doc = blankWorkflowDocument("advanced-chat", title.parse(args.name));
+          const template = z17.enum(["basicChat", "agentChat", "knowledgeChat", "blankChat", "webChat", "docChat"]).default("basicChat").parse(args.template);
+          doc.app.description = z17.string().trim().max(400).default("").parse(args.description);
           const icon = appIcon(args.icon);
           Object.assign(doc.app, { icon_type: icon.type, icon: icon.value, icon_background: icon.background });
           const model2 = doc.workflow.graph.nodes.find((node2) => node2.id === "llm").data.model;
           model2.provider = "platform";
           model2.name = grant.catalog[0]?.id ?? "";
+          const graph = doc.workflow.graph;
+          const [, llm, answer] = graph.nodes;
+          if (template === "agentChat") {
+            llm.id = "agent";
+            llm.data = {
+              type: "dsh-agent",
+              title: "Agent",
+              model: model2,
+              context: { enabled: false, turns: 10 },
+              instructions: "\u4F60\u662F\u4E00\u4E2A\u4E50\u4E8E\u52A9\u4EBA\u7684\u52A9\u624B\u3002\u56DE\u7B54\u7B80\u6D01\u51C6\u786E\uFF1B\u9700\u8981\u65F6\u518D\u4F7F\u7528\u53EF\u7528\u5DE5\u5177\uFF0C\u4E0D\u8981\u81C6\u9020\u5DE5\u5177\u7ED3\u679C\u3002",
+              task: "{{#sys.query#}}",
+              max_steps: 20,
+              timeout_seconds: 3600,
+              resources: { skill: [], tool: [], mcp: [], prompt: [], workflow: [] },
+              execution: { environment: "sandbox", sandbox: "platform" }
+            };
+            answer.data.answer = "{{#agent.text#}}";
+          } else if (template === "knowledgeChat") {
+            graph.nodes.splice(1, 0, { id: "retrieval", type: "custom", position: { x: 400, y: 280 }, data: {
+              type: "knowledge-retrieval",
+              title: "\u77E5\u8BC6\u68C0\u7D22",
+              query_variable_selector: ["sys", "query"],
+              dataset_ids: [],
+              retrieval_mode: "multiple",
+              multiple_retrieval_config: {},
+              metadata_filtering_mode: "disabled"
+            } });
+            llm.data.context.variable_selector = ["retrieval", "result"];
+            llm.data.prompt_template = [{ role: "system", text: "\u8BF7\u6839\u636E\u4EE5\u4E0B\u77E5\u8BC6\u5E93\u5185\u5BB9\u56DE\u7B54\u7528\u6237\u95EE\u9898\uFF0C\u65E0\u6CD5\u786E\u8BA4\u65F6\u8BF4\u660E\u539F\u56E0\u3002\n{{#context#}}" }];
+            llm.position.x += 320;
+            answer.position.x += 320;
+          } else if (template === "docChat" || template === "webChat") {
+            const file = template === "docChat";
+            graph.nodes[0].data.variables = [{ variable: file ? "document" : "url", label: file ? "\u6587\u6863" : "\u7F51\u5740", type: file ? "file" : "text-input", required: true }];
+            graph.nodes.splice(1, 0, { id: file ? "extract" : "fetch", type: "custom", position: { x: 400, y: 280 }, data: file ? { type: "document-extractor", title: "\u63D0\u53D6\u6587\u672C", variable_selector: ["start", "document"], is_array_file: false, parser: "anydoc" } : {
+              type: "http-request",
+              title: "\u6293\u53D6\u7F51\u9875",
+              method: "get",
+              url: "{{#start.url#}}",
+              authorization: { type: "no-auth", config: null },
+              headers: "",
+              params: "",
+              body: { type: "none", data: [] },
+              timeout: { max_connect_timeout: 0, max_read_timeout: 0, max_write_timeout: 0 }
+            } });
+            llm.data.title = file ? "\u603B\u7ED3" : "\u6574\u7406\u6210\u6458\u8981";
+            llm.data.context = { enabled: false, variable_selector: [] };
+            llm.data.prompt_template = [{ role: "system", text: file ? "\u8BF7\u628A\u4E0B\u9762\u7684\u6587\u6863\u6574\u7406\u6210\u6458\u8981\uFF1A\u5148\u7ED9\u51FA\u4E09\u5230\u4E94\u6761\u8981\u70B9\uFF0C\u518D\u7ED9\u51FA\u4E0D\u8D85\u8FC7\u4E00\u767E\u5B57\u7684\u7ED3\u8BBA\u3002\u4FDD\u7559\u5173\u952E\u6570\u5B57\u4E0E\u4E13\u6709\u540D\u8BCD\uFF0C\u4E0D\u8981\u7F16\u9020\u539F\u6587\u6CA1\u6709\u7684\u5185\u5BB9\u3002\n\n\u6587\u6863\u5185\u5BB9\uFF1A\n{{#extract.text#}}" : "\u8BF7\u628A\u4E0B\u9762\u7684\u7F51\u9875\u5185\u5BB9\u6574\u7406\u6210\u4E00\u4EFD\u4E2D\u6587\u6458\u8981\uFF1A\u5148\u7528\u4E00\u53E5\u8BDD\u8BF4\u660E\u9875\u9762\u4E3B\u9898\uFF0C\u518D\u5217\u51FA\u4E09\u5230\u4E94\u6761\u8981\u70B9\u3002\u9875\u9762\u91CC\u6CA1\u6709\u7684\u4FE1\u606F\u4E0D\u8981\u8865\u5145\u3002\n\n\u7F51\u9875\u5185\u5BB9\uFF1A\n{{#fetch.body#}}" }];
+            llm.position.x += 320;
+            answer.position.x += 320;
+          } else if (template === "blankChat") graph.nodes.splice(1);
+          graph.viewport.zoom = graph.nodes.length > 3 ? 0.7 : 1;
+          graph.edges = graph.nodes.slice(1).map((target, i) => {
+            const source = graph.nodes[i];
+            return {
+              ...graph.edges[0],
+              id: source.id + "-" + target.id,
+              source: source.id,
+              target: target.id,
+              data: { sourceType: source.data.type, targetType: target.data.type }
+            };
+          });
           return create(doc);
         }
         case "import":
@@ -3018,6 +3112,37 @@ function openStudio(ctx, grant, expire) {
           const local = draft(args.id);
           if (local.hash !== args.hash) fail("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
           return debugGraph(local, args, grant, request2, runs, resource2, attachSkills, record2);
+        }
+        case "stream": {
+          const run = runs.get(id.parse(args.run));
+          if (!run) fail("\u8FD0\u884C\u8BB0\u5F55\u5DF2\u8FC7\u671F");
+          let offset = 0, unsubscribe;
+          const encoder = new TextEncoder();
+          return new Response(new ReadableStream({
+            start(controller) {
+              const close = () => {
+                unsubscribe();
+                controller.close();
+              };
+              const send = () => {
+                const events = run.events.slice(offset);
+                offset += events.length;
+                const approvals = [...run.approvals.values()].map(({ id: id2, command }) => ({ id: id2, command }));
+                controller.enqueue(encoder.encode("data: " + JSON.stringify({ ...run.result, events, approvals }) + "\n\n"));
+                if (run.result.state !== "running") close();
+              };
+              unsubscribe = () => {
+                run.listeners.delete(send);
+                signal.removeEventListener("abort", close);
+              };
+              signal.addEventListener("abort", close, { once: true });
+              run.listeners.add(send);
+              send();
+            },
+            cancel() {
+              unsubscribe();
+            }
+          }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
         }
         case "progress": {
           const run = runs.get(id.parse(args.run));
@@ -3080,6 +3205,7 @@ function mountStudio(ctx, capture, expire) {
       try {
         const result = await grant.studio.invoke(await request2.json(), request2.signal);
         grant.controller.signal.throwIfAborted();
+        if (result instanceof Response) return result;
         return Response.json(result, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         const message = error instanceof z17.ZodError ? error.issues[0]?.message : error.message;

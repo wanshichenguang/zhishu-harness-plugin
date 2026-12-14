@@ -266,11 +266,48 @@ function openStudio(ctx, grant, expire) {
         }
         case 'create': {
           const doc = blankWorkflowDocument('advanced-chat', title.parse(args.name))
+          const template=z.enum(['basicChat','agentChat','knowledgeChat','blankChat','webChat','docChat']).default('basicChat').parse(args.template)
+          doc.app.description=z.string().trim().max(400).default('').parse(args.description)
           const icon = appIcon(args.icon)
           Object.assign(doc.app,{icon_type:icon.type,icon:icon.value,icon_background:icon.background})
           const model = doc.workflow.graph.nodes.find(node => node.id === 'llm').data.model
           model.provider = 'platform'
           model.name = grant.catalog[0]?.id ?? ''
+          const graph=doc.workflow.graph
+          const [,llm,answer]=graph.nodes
+          if (template==='agentChat') {
+            llm.id='agent'
+            llm.data={type:'dsh-agent',title:'Agent',model,context:{enabled:false,turns:10},instructions:'你是一个乐于助人的助手。回答简洁准确；需要时再使用可用工具，不要臆造工具结果。',task:'{{#sys.query#}}',
+              max_steps:20,timeout_seconds:3600,resources:{skill:[],tool:[],mcp:[],prompt:[],workflow:[]},
+              execution:{environment:'sandbox',sandbox:'platform'}}
+            answer.data.answer='{{#agent.text#}}'
+          } else if (template==='knowledgeChat') {
+            graph.nodes.splice(1,0,{id:'retrieval',type:'custom',position:{x:400,y:280},data:{type:'knowledge-retrieval',
+              title:'知识检索',query_variable_selector:['sys','query'],dataset_ids:[],retrieval_mode:'multiple',
+              multiple_retrieval_config:{},metadata_filtering_mode:'disabled'}})
+            llm.data.context.variable_selector=['retrieval','result']
+            llm.data.prompt_template=[{role:'system',text:'请根据以下知识库内容回答用户问题，无法确认时说明原因。\n{{#context#}}'}]
+            llm.position.x+=320;answer.position.x+=320
+          } else if(template==='docChat'||template==='webChat') {
+            const file=template==='docChat'
+            graph.nodes[0].data.variables=[{variable:file?'document':'url',label:file?'文档':'网址',type:file?'file':'text-input',required:true}]
+            graph.nodes.splice(1,0,{id:file?'extract':'fetch',type:'custom',position:{x:400,y:280},data:file?
+              {type:'document-extractor',title:'提取文本',variable_selector:['start','document'],is_array_file:false,parser:'anydoc'}:
+              {type:'http-request',title:'抓取网页',method:'get',url:'{{#start.url#}}',authorization:{type:'no-auth',config:null},
+                headers:'',params:'',body:{type:'none',data:[]},timeout:{max_connect_timeout:0,max_read_timeout:0,max_write_timeout:0}}})
+            llm.data.title=file?'总结':'整理成摘要'
+            llm.data.context={enabled:false,variable_selector:[]}
+            llm.data.prompt_template=[{role:'system',text:file?
+              '请把下面的文档整理成摘要：先给出三到五条要点，再给出不超过一百字的结论。保留关键数字与专有名词，不要编造原文没有的内容。\n\n文档内容：\n{{#extract.text#}}':
+              '请把下面的网页内容整理成一份中文摘要：先用一句话说明页面主题，再列出三到五条要点。页面里没有的信息不要补充。\n\n网页内容：\n{{#fetch.body#}}'}]
+            llm.position.x+=320;answer.position.x+=320
+          } else if(template==='blankChat') graph.nodes.splice(1)
+          graph.viewport.zoom=graph.nodes.length>3?0.7:1
+          graph.edges=graph.nodes.slice(1).map((target,i)=>{
+            const source=graph.nodes[i]
+            return {...graph.edges[0],id:source.id+'-'+target.id,source:source.id,target:target.id,
+              data:{sourceType:source.data.type,targetType:target.data.type}}
+          })
           return create(doc)
         }
         case 'import': return create(cleanDocument(readWorkflowDsl(z.string().max(8000000).parse(args.source)).raw))
@@ -316,6 +353,29 @@ function openStudio(ctx, grant, expire) {
           const local = draft(args.id)
           if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
           return debugGraph(local, args, grant, request, runs, resource, attachSkills, record)
+        }
+        case 'stream': {
+          const run = runs.get(id.parse(args.run))
+          if (!run) fail('运行记录已过期')
+          let offset = 0, unsubscribe
+          const encoder = new TextEncoder()
+          return new Response(new ReadableStream({
+            start(controller) {
+              const close = () => { unsubscribe(); controller.close() }
+              const send = () => {
+                const events = run.events.slice(offset)
+                offset += events.length
+                const approvals = [...run.approvals.values()].map(({id,command})=>({id,command}))
+                controller.enqueue(encoder.encode('data: '+JSON.stringify({...run.result,events,approvals})+'\n\n'))
+                if (run.result.state !== 'running') close()
+              }
+              unsubscribe = () => { run.listeners.delete(send); signal.removeEventListener('abort',close) }
+              signal.addEventListener('abort',close,{once:true})
+              run.listeners.add(send)
+              send()
+            },
+            cancel() { unsubscribe() },
+          }),{headers:{'Content-Type':'text/event-stream','Cache-Control':'no-store'}})
         }
         case 'progress': {
           const run = runs.get(id.parse(args.run))
@@ -366,6 +426,7 @@ export function mountStudio(ctx, capture, expire) {
       try {
         const result = await grant.studio.invoke(await request.json(), request.signal)
         grant.controller.signal.throwIfAborted()
+        if (result instanceof Response) return result
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
       } catch (error) {
         const message = error instanceof z.ZodError ? error.issues[0]?.message : error.message
