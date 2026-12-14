@@ -36,7 +36,7 @@ function alreadyInjected(session) {
  * @param {import('@deepseek-ai/cordis').Context} ctx - Plugin context.
  */
 export function apply(ctx) {
-  const signedIn = mountAccount(ctx, process.env.ZHISHU_PLATFORM_URL || 'https://103.47.80.86:18080')
+  const signedIn = mountAccount(ctx, process.env.ZHISHU_PLATFORM_URL || 'https://175.178.235.165:18080')
   ctx.on('agent/pre-step', async ({agent, step, signal}, next) => {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision

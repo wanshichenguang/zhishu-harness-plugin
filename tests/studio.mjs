@@ -36,6 +36,16 @@ const grant = { base:'http://example.test', controller:new AbortController(), us
 const studio = factory.open(grant)
 const call = (action, args = {}) => studio.invoke({action, ...args})
 try {
+  const previous = factory.open({ ...grant, base: 'https://103.47.80.86:18080/api/v1/client' })
+  const oldDraft = await previous.invoke({ action: 'create', name: 'Migration' })
+  previous.close()
+  const base = 'https://175.178.235.165:18080/api/v1/client'
+  const otherUser = factory.open({ ...grant, base, user: { id: 'other' } })
+  assert.equal((await otherUser.invoke({ action: 'list' })).drafts.length, 0)
+  otherUser.close()
+  const migrated = factory.open({ ...grant, base })
+  assert.equal((await migrated.invoke({ action: 'list' })).drafts[0].id, oldDraft.id)
+  migrated.close()
   const {id, document, hash} = await call('create', { name:'Agent test' })
   const node = document.workflow.graph.nodes.find(n => n.id === 'llm')
   node.data = { type:'dsh-agent', title:'Agent', model:node.data.model, task:'Find {{#sys.query#}}',

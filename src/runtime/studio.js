@@ -1,7 +1,7 @@
 /** Account-scoped workflow drafts, immutable versions and resource installations. */
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parseDocument } from 'yaml'
@@ -66,8 +66,14 @@ function unpackSkill(location, info, content) {
 }
 
 function openStudio(ctx, grant, expire) {
-  const account = createHash('sha256').update(grant.base + ':' + grant.user.id).digest('hex')
-  const location = join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'zhishu', account)
+  const root = join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'zhishu')
+  const directory = base => join(root, createHash('sha256').update(base + ':' + grant.user.id).digest('hex'))
+  const location = directory(grant.base)
+  const moved = grant.base === 'https://175.178.235.165:18080/api/v1/client'
+  if (moved && !existsSync(location)) {
+    const previous = directory('https://103.47.80.86:18080/api/v1/client')
+    if (existsSync(join(previous, 'studio.sqlite'))) renameSync(previous, location)
+  }
   mkdirSync(location, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(location, 'studio.sqlite'))
   db.exec(`PRAGMA busy_timeout=3000;
@@ -254,6 +260,8 @@ function openStudio(ctx, grant, expire) {
           return true
         }
         case 'versions': return db.prepare('SELECT id,created,url FROM versions WHERE draft=? ORDER BY created DESC').all(id.parse(args.id))
+          .map(row => moved && row.url?.startsWith('https://103.47.80.86:18080/')
+            ? { ...row, url: row.url.replace('https://103.47.80.86:18080/', 'https://175.178.235.165:18080/') } : row)
         case 'version': {
           const row = db.prepare('SELECT doc FROM versions WHERE draft=? AND id=?').get(id.parse(args.id), id.parse(args.version))
           if (!row) fail('版本不存在')
