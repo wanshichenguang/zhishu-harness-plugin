@@ -48,7 +48,7 @@ function skillTree(files){
     folder.set(name,{name,path})
   }
   function sorted(folder){
-    const rank=item=>item.children?1:item.path===entry?0:2
+    const rank=item=>item.children?0:item.path===entry?2:1
     return [...folder.values()].sort((a,b)=>rank(a)-rank(b)||order.compare(a.name,b.name))
       .map(item=>item.children?{name:item.name,children:sorted(item.children)}:item)
   }

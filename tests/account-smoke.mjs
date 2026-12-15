@@ -25,7 +25,7 @@ let collectionRequests = 0
 const chatBuild=process.env.ZHISHU_WEB_DIST
 const content = '---\nname: qa-skill\ndescription: QA description\n---\nQA preview'
 const skillFiles={
-  'qa-skill/notes10.md':'Later','qa-skill/references/help.md':'QA guide','qa-skill/SKILL.md':content,
+  'qa-skill/notes10.md':'Later','qa-skill/references/help.md':'QA guide','qa-skill/SKILL.md':content,'qa-skill/tips.md':'Tips',
   'qa-skill/assets/client/main.js':'Example','qa-skill/notes2.md':'Earlier','qa-skill/agents/config.yaml':'name: example',
 }
 const zip_base64=Buffer.from(zipSync(Object.fromEntries(Object.entries(skillFiles).map(([path,body])=>[path,strToU8(body)])))).toString('base64')
@@ -547,7 +547,7 @@ try {
   await dialog.getByRole('heading',{name:'qa-skill',exact:true}).waitFor()
   const tree=dialog.locator('.zs-skill-tree')
   assert.equal(await tree.locator('details[open]').count(),0)
-  assert.deepEqual(await tree.locator(':scope > button,:scope > details > summary').allTextContents(),['SKILL.md','agents','assets','references','notes2.md','notes10.md'])
+  assert.deepEqual(await tree.locator(':scope > button,:scope > details > summary').allTextContents(),['agents','assets','references','notes2.md','notes10.md','tips.md','SKILL.md'])
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'skill-tree.png')})
   await tree.getByText('assets',{exact:true}).click()
   assert.equal(await tree.locator('details[open]').count(),1)
