@@ -6,6 +6,11 @@ import {parse} from 'yaml'
 import {DependencyDialog,dependencyZh,dependencyEn} from './dependencies.jsx'
 import {SkillViewer,skillZh,skillEn,skillStatus,skillOrigin} from './skill-viewer.jsx'
 
+/** Both ZIP import and the market require the skill slug to match SKILL.md's name. */
+export function resourceTitle(row){
+  return row.kind==='skill'?row.slug:row.name
+}
+
 export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
   const [data,load]=useState(null),[creating,create]=useState(false),[busy,wait]=useState(false),[error,report]=useState('')
   const [native,setNative]=useState([]),[skillIssue,skillError]=useState('')
@@ -20,7 +25,7 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
         setPlan({...preview,local:row.local})
         return
       }
-      if(window.confirm(row.name+' · v'+row.version+'\n\n'+t('reviewConfirm')))await refresh('submitResource',row,preview?.confirmation)
+      if(window.confirm(resourceTitle(row)+' · v'+row.version+'\n\n'+t('reviewConfirm')))await refresh('submitResource',row,preview?.confirmation)
     }catch(e){report(e.message)}finally{wait(false)}
   }
   async function refresh(action,row,confirmation){
@@ -64,22 +69,23 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
     <div className="zs-grid">{rows?.map(row=><article key={row.local} className="zs-resource">
       <button className="zs-resource-body" onClick={()=>show(row)}>
         <span className="zs-resource-icon"><Glyph size={19}/></span>
-        <span><strong>{row.name}</strong><small>{row.slug} · v{row.version}</small></span>
+        <span><strong title={resourceTitle(row)}>{resourceTitle(row)}</strong>
+          <small>{kind==='skill'?(row.name!==row.slug?row.name+' · ':''):row.slug+' · '}v{row.version}</small>
+        </span>
         <p>{row.description||t('noDescription')}</p>
-        {kind==='skill'&&<small>Harness · /zs-{row.slug.replaceAll('_','-')}</small>}
         {kind==='mcp'&&<small>{row.transport==='sse'?'SSE':'Streamable HTTP'} · {row.toolCount==null?t('testConnection'):t('operations')+' '+row.toolCount}</small>}
       </button>
       {row.issue && <span role="alert">{row.issue}</span>}
       <footer><small>{t(!row.own?'fromMarket':({pending:'pendingReview',published:'sharedResource',rejected:'rejectedResource',withdrawn:'withdrawnResource'})[row.state]??'localOnly')}</small>
         {row.own&&row.state!=='published'&&<button className="zs-share-resource" disabled={busy} onClick={()=>submit(row)}><CloudUpload size={14}/>{t('shareMarket')}</button>}
         <button disabled={busy} onClick={()=>show(row)}>{t('manageResource')}</button>
-        <button title={t('uninstall')} aria-label={t('uninstall')} disabled={busy} onClick={()=>{if(window.confirm(t('uninstall')+' · '+row.name+'?'))void refresh('uninstall',row)}}><Trash2 size={15}/></button>
+        <button title={t('uninstall')} aria-label={t('uninstall')} disabled={busy} onClick={()=>{if(window.confirm(t('uninstall')+' · '+resourceTitle(row)+'?'))void refresh('uninstall',row)}}><Trash2 size={15}/></button>
       </footer>
     </article>)}
     {others.map(skill=><article className="zs-resource zs-native" key={skill.name}>
       <button className="zs-resource-body" onClick={()=>show({native:skill})}>
         <span className="zs-resource-icon"><Glyph size={19}/></span>
-        <span><strong title={skill.name}>/{skill.name}</strong><small>{skillOrigin(skill,t)}</small></span>
+        <span><strong title={skill.name}>{skill.name}</strong><small>{skillOrigin(skill,t)}</small></span>
         <p>{skill.description||t('noDescription')}</p>
       </button>
       <footer><small>{skillStatus(skill,t)}</small>
@@ -89,7 +95,7 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
       await refresh('submitResource',plan,plan.confirmation)
       setPlan(null)
     }}/>
-    {detail?.native&&<Modal open title={'/'+detail.native.name} closeLabel={t('close')} onClose={()=>show(null)} className="zs-resource-modal zs-skill-modal">
+    {detail?.native&&<Modal open title={detail.native.name} closeLabel={t('close')} onClose={()=>show(null)} className="zs-resource-modal zs-skill-modal">
       <SkillViewer native={detail.native} t={t}/>
       <div className="zs-row zs-import-skill"><small>{t('nativeHint')}</small><button onClick={()=>{show(null);create({})}}><Upload size={15}/>{t('importSkill')}</button></div>
     </Modal>}
@@ -186,7 +192,7 @@ function Creator({kind,title,t,close,done,initial}) {
       done()
     }catch(e){report(e.message)}finally{wait(false)}
   }
-  return <Modal open title={row?t('newVersion')+' · '+row.name:t('newResource')+title} closeLabel={t('close')} onClose={()=>{if(!busy)close()}} className="zs-resource-modal">
+  return <Modal open title={row?t('newVersion')+' · '+resourceTitle(row):t('newResource')+title} closeLabel={t('close')} onClose={()=>{if(!busy)close()}} className="zs-resource-modal">
     <form className="zs-fields" onSubmit={submit}>
       {kind==='skill'&&<label className="zs-drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();void upload(e.dataTransfer.files[0])}}>
         {filename?<FileArchive size={24}/>:<UploadCloud size={24}/>}{filename||t('uploadZip')}
@@ -281,9 +287,10 @@ function ResourceDetail({row,t,close,next,share}){
     wait(true);report('')
     try{await studio(action,{id:row.local,version});close()}catch(e){report(e.message)}finally{wait(false)}
   }
-  return <Modal open title={row.name} closeLabel={t('close')} onClose={close} className={row.kind==='skill'?'zs-resource-modal zs-skill-modal':'zs-resource-modal'}>
+  return <Modal open title={resourceTitle(row)} closeLabel={t('close')} onClose={close} className={row.kind==='skill'?'zs-resource-modal zs-skill-modal':'zs-resource-modal'}>
     <div className="zs-fields">
-      <div className="zs-row"><strong>{row.slug} · v{row.version}</strong><small>{t('activeVersion')}</small>
+      <div className="zs-row"><strong>{row.kind==='skill'?row.name:row.slug} · v{row.version}</strong><small>{t('activeVersion')}</small>
+        {row.kind==='skill'&&!row.issue&&<small>{t('skillCommand')} <code>/zs-{row.slug.replaceAll('_','-')}</code></small>}
         {row.own&&row.state!=='published'&&<button className="zs-share-resource" disabled={busy} onClick={share}><CloudUpload size={14}/>{t('shareMarket')}</button>}
         {row.own&&row.kind!=='workflow'&&data&&<button className="zs-primary" onClick={()=>next(data.source)}>{t('newVersion')}</button>}</div>
       {row.description&&<p>{row.description}</p>}

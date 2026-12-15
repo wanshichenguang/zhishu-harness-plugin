@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, BookOpen, Plug, Wrench, TextQuote, Workflow } from 'lucide-react'
 import { LocalWorkflows, MarketInstall, AppIcon, ShareDraft } from './studio.jsx'
 import {call} from './requests.js'
-import {ResourcePreview,LocalResources, resourceZh, resourceEn} from './resources.jsx'
+import {ResourcePreview,LocalResources, resourceTitle, resourceZh, resourceEn} from './resources.jsx'
 import {logZh,logEn,RunLogs} from './logs.jsx'
 
 export const businessZh = { ...chatZh,...logZh,
@@ -188,14 +188,14 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
     {workspace?null:
       market && local ? <LocalResources harnessSkills={harnessSkills} key={kind} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/> : error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
       : !data ? <p role="status">{t('loadingData')}</p>
-      : selected ? market ? <section className="zs-market-detail"><div className="zs-market-head"><Category size={24}/><div><h2>{selected.name} · {selected.version}</h2><p>{selected.description}</p><small>{selected.owner_name} · {t("download")} {selected.download_users}</small></div></div>
+      : selected ? market ? <section className="zs-market-detail"><div className="zs-market-head"><Category size={24}/><div><h2>{resourceTitle(selected)} · {selected.version}</h2><p>{selected.description}</p><small>{selected.owner_name} · {t("download")} {selected.download_users}</small></div></div>
         <MarketInstall selected={selected} t={t}/>
         <ResourcePreview data={data} kind={kind} marketId={selected.id} t={t}/></section> : <Run app={data} t={t} setRunning={setRunning} back={()=>{if (!running || window.confirm(t("leaveRun"))) select(null)}}/>
       : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : <div className="zs-grid">{rows.map(row =>
         <div key={row.id} className={tab==='workflow'?'zs-log-card':'zs-plain-card'}>
         <button className={market?"zs-item zs-market-item":"zs-item"} onClick={() => select(row)}>
           {market ? <Category size={18}/> : <AppIcon value={row.icon ?? icons.get(row.id)}/>}
-          <span><strong>{row.name}</strong><small>{row.description}</small></span>
+          <span><strong>{market?resourceTitle(row):row.name}</strong><small>{row.description}</small></span>
           <small>{[row.owner_name, typeof row.version === 'object' ? row.version?.number && t('version')+' '+row.version.number : row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
           <ChevronRight size={15}/></button>
         {tab==='workflow' && <>{row.workflow_id&&<ShareDraft id={row.workflow_id} t={t}/>}<RunLogs hosted row={row} t={t}/></>}</div>)}</div>}

@@ -1,15 +1,17 @@
-import {useEffect,useState} from 'react'
+import {useEffect,useMemo,useState} from 'react'
 import {BookOpen, Check, ChevronRight, Code2, Copy, FileText, Folder, Files} from 'lucide-react'
 import {MarkdownText} from './controls.jsx'
 import {call,studio} from './requests.js'
 import './skill-viewer.css'
 
 export const skillZh={
+  skillCommand:'调用命令',
   filter_directory:'仅目录可见',directoryOnly:'未在 Harness 启用',skillTree:'技能文件',skillRaw:'源文件',skillRead:'阅读',
   skillCopy:'复制全文',skillCopied:'已复制',skillFailed:'复制失败，请手动选择文本',skillUnavailable:'该文件不支持文本预览',
   originProject:'当前项目',originUser:'用户目录',originBundle:'Harness 内置',originPlugin:'插件注册',skillHeader:'技能信息',
 }
 export const skillEn={
+  skillCommand:'Command',
   filter_directory:'Catalog only',directoryOnly:'Not active in Harness',skillTree:'Skill files',skillRaw:'Source',skillRead:'Read',
   skillCopy:'Copy file',skillCopied:'Copied',skillFailed:'Unable to copy. Select the text manually.',skillUnavailable:'Preview unavailable for this file',
   originProject:'Project',originUser:'User directory',originBundle:'Bundled with Harness',originPlugin:'Plugin',skillHeader:'Metadata',
@@ -27,24 +29,41 @@ export function skillOrigin(skill,t){
   return match?t(match[1]==='user'?'originUser':'originProject')+' · .'+match[2]+'/skills':String(source||'Harness')
 }
 
-function FileList({files,selected,select,prefix=''}) {
-  const groups=new Map(),leaves=[]
+const order=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'})
+const isEntry=path=>/(^|\/)skill\.md$/i.test(path)
+
+// Strip a ZIP's optional wrapper directory only for display. Keep the lookup paths intact.
+function skillTree(files){
+  const entry=files.find(isEntry)
+  const prefix=entry?.slice(0,entry.lastIndexOf('/')+1)??''
+  const root=new Map()
   for(const path of files){
-    const relative=path.slice(prefix.length),i=relative.indexOf('/')
-    if(i<0){leaves.push(path);continue}
-    const dir=relative.slice(0,i)
-    if(!groups.has(dir))groups.set(dir,[])
-    groups.get(dir).push(path)
+    const parts=(path.startsWith(prefix)?path.slice(prefix.length):path).split('/')
+    let folder=root
+    for(const dir of parts.slice(0,-1)){
+      if(!folder.has(dir))folder.set(dir,{name:dir,children:new Map()})
+      folder=folder.get(dir).children
+    }
+    const name=parts.at(-1)
+    folder.set(name,{name,path})
   }
-  return <>
-    {leaves.map(path=><button key={path} title={path} aria-pressed={selected===path} onClick={()=>select(path)}>
-      <FileText size={15}/><span>{path.slice(prefix.length)}</span>
-    </button>)}
-    {[...groups].map(([dir,children])=><details key={dir} open>
-      <summary><ChevronRight size={13}/><Folder size={15}/><span>{dir}</span></summary>
-      <div><FileList files={children} prefix={prefix+dir+'/'} selected={selected} select={select}/></div>
-    </details>)}
-  </>
+  function sorted(folder){
+    const rank=item=>item.children?1:item.path===entry?0:2
+    return [...folder.values()].sort((a,b)=>rank(a)-rank(b)||order.compare(a.name,b.name))
+      .map(item=>item.children?{name:item.name,children:sorted(item.children)}:item)
+  }
+  return sorted(root)
+}
+
+function FileList({items,selected,select}) {
+  return items.map(({name,path,children})=>children?
+    <details key={name}>
+      <summary title={name}><ChevronRight size={13}/><Folder size={15}/><span>{name}</span></summary>
+      <div><FileList items={children} selected={selected} select={select}/></div>
+    </details>:
+    <button key={path} title={path} aria-pressed={selected===path} onClick={()=>select(path)}>
+      <FileText size={15}/><span>{name}</span>
+    </button>)
 }
 
 const noImages={resolve:()=>''}
@@ -75,13 +94,14 @@ function Document({file,content,t}){
 /** Resolve each selection through its original catalog, never an absolute client path. */
 export function SkillViewer({native,local,marketId,data,t}){
   const [files,setFiles]=useState([]),[file,choose]=useState(''),[page,show]=useState(null),[error,report]=useState('')
+  const tree=useMemo(()=>skillTree(files),[files])
   const name=native?.name,sessionId=native?.sessionId
   useEffect(()=>{
     const controller=new AbortController(),signal=controller.signal
     async function read(){
       if(!marketId)return studio('skillPreview',{name,sessionId,id:local,file},signal)
       const paths=data.files?.length?data.files:['SKILL.md']
-      const entry=paths.find(path=>/(^|\/)skill\.md$/i.test(path))??paths[0]
+      const entry=paths.find(isEntry)??paths[0]
       const selected=file||entry
       const result=selected===entry&&data.content!=null?data:await call('GET','/resources/'+marketId+'/file?'+new URLSearchParams({path:selected}),undefined,signal)
       return {files:paths,file:selected,content:result.content,reason:result.reason}
@@ -103,7 +123,7 @@ export function SkillViewer({native,local,marketId,data,t}){
         {native.path&&<code>{native.path}</code>}
       </div>}
       <div className="zs-skill-bar"><Files size={16}/><strong>{t('skillTree')}</strong>{files.length}</div>
-      <div className="zs-skill-tree"><FileList files={files} selected={page?.file||file} select={choose}/></div>
+      <div className="zs-skill-tree"><FileList items={tree} selected={page?.file||file} select={choose}/></div>
     </aside>
     {error?<p role="alert">{error}</p>:!page?<p role="status">{t('loadingData')}</p>:typeof page.content!=='string'?
       <p role="status">{page.reason||t('skillUnavailable')}</p>:<Document key={page.file} {...page} t={t}/>}

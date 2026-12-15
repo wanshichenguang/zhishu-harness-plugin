@@ -15,9 +15,13 @@
 .zs-skill-tree {padding:0 8px 14px;font-size:13px}
 .zs-main .zs-skill-tree :is(button,summary) {display:flex;justify-content:flex-start;width:100%;font-weight:450;gap:6px;align-items:center;min-height:34px;border:0;cursor:pointer;padding:4px;border-radius:7px}
 .zs-main .zs-skill-tree button {padding-left:22px}
+.zs-skill-tree summary>svg:first-child {color:var(--zs-muted)}
+.zs-skill-tree summary>svg:nth-child(2) {color:var(--zs-accent)}
+.zs-main .zs-skill-tree summary::-webkit-details-marker {display:none}
 .zs-main .zs-skill-tree button[aria-pressed=true] {background:var(--zs-tint);color:var(--zs-accent);font-weight:600}
 .zs-skill-tree details[open]>summary>svg:first-child {transform:rotate(90deg)}
 .zs-skill-tree details>div {padding-left:6px;margin-left:10px;border-left:1px solid var(--zs-line)}
+.zs-main .zs-skill-tree details>div>button {padding-left:12px}
 .zs-skill-tree summary:hover {background:var(--zs-soft)}
 .zs-skill-document {display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr);min-height:0}
 .zs-skill-document .zs-skill-bar {border-bottom:1px solid var(--zs-line)}

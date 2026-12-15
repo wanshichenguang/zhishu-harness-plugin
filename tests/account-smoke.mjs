@@ -24,7 +24,11 @@ const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AA
 let collectionRequests = 0
 const chatBuild=process.env.ZHISHU_WEB_DIST
 const content = '---\nname: qa-skill\ndescription: QA description\n---\nQA preview'
-const zip_base64 = Buffer.from(zipSync({ 'SKILL.md': strToU8(content), 'references/help.md': strToU8('QA guide') })).toString('base64')
+const skillFiles={
+  'qa-skill/notes10.md':'Later','qa-skill/references/help.md':'QA guide','qa-skill/SKILL.md':content,
+  'qa-skill/assets/client/main.js':'Example','qa-skill/notes2.md':'Earlier','qa-skill/agents/config.yaml':'name: example',
+}
+const zip_base64=Buffer.from(zipSync(Object.fromEntries(Object.entries(skillFiles).map(([path,body])=>[path,strToU8(body)])))).toString('base64')
 const sha256 = createHash('sha256').update('{"content": ' + JSON.stringify(content) + ', "zip_base64": "' + zip_base64 + '"}').digest('hex')
 const server = createServer(async (req, res) => {
   let data = ''
@@ -112,8 +116,8 @@ const server = createServer(async (req, res) => {
   const skill = { name: 'QA skill', id: '2', resource_id: '12', slug: 'qa-skill', kind: 'skill', state: 'published',
     description: 'QA description', sha256, version: '1.0', download_users: 3 }
   if (path.startsWith('/resources?')) return reply({ items: [skill], total: 1 })
-  if (path === '/resources/2' || path === '/resources/2/pull') return reply({ ...skill, payload: { content, zip_base64 },skill_files:[{path:'SKILL.md'},{path:'references/help.md'}] })
-  if (path === '/resources/2/file?path=references%2Fhelp.md') return reply({content:'QA guide'})
+  if (path === '/resources/2' || path === '/resources/2/pull') return reply({ ...skill, payload: { content, zip_base64 },skill_files:Object.keys(skillFiles).map(path=>({path})) })
+  if (path === '/resources/2/file?path=qa-skill%2Freferences%2Fhelp.md') return reply({content:'QA guide'})
   const collection = { id: '12', name: 'Example knowledge', owner_id: '1', embedding_model:'qwen3-vl-embedding', document_count:1,word_count:60, indexing_technique: 'high_quality',
     share_state: 'private', description: 'QA', metadata: [], revision: 1,
     processing: { image_mode: 'embedding', description_prompts: [], background: '' },
@@ -490,6 +494,7 @@ try {
   await dialog.locator('input[type=file]').setInputFiles({name:'qa-skill.zip',mimeType:'application/zip',buffer:Buffer.from(zip_base64,'base64')})
   await dialog.getByText('qa-skill.zip').waitFor()
   assert.equal(await dialog.getByLabel('唯一标识').inputValue(),'qa-skill')
+  await dialog.getByLabel('资源名称').fill('QA display alias')
   await exact('保存到本地').click()
   await page.locator('.zs-resource').getByText('qa-skill',{exact:true}).waitFor()
   await page.locator('.zs-categories').getByText('工具',{exact:true}).click()
@@ -539,18 +544,27 @@ try {
   await page.locator('.zs-categories').getByText('技能',{exact:true}).click()
   await page.locator('.zs-resource').filter({hasText:'qa-skill'}).getByRole('button',{name:'管理'}).click()
   await dialog.getByText('QA preview').first().waitFor()
+  await dialog.getByRole('heading',{name:'qa-skill',exact:true}).waitFor()
+  const tree=dialog.locator('.zs-skill-tree')
+  assert.equal(await tree.locator('details[open]').count(),0)
+  assert.deepEqual(await tree.locator(':scope > button,:scope > details > summary').allTextContents(),['SKILL.md','agents','assets','references','notes2.md','notes10.md'])
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'skill-tree.png')})
+  await tree.getByText('assets',{exact:true}).click()
+  assert.equal(await tree.locator('details[open]').count(),1)
+  await tree.getByText('references',{exact:true}).click()
   await dialog.getByRole('button',{name:'help.md'}).click()
   await dialog.getByText('QA guide').waitFor()
+  assert.equal(await tree.locator('details[open]').count(),2)
   await dialog.getByRole('button',{name:'关闭'}).click()
   page.once('dialog',d=>d.accept())
   await page.locator('.zs-resource').getByRole('button',{name:'移除'}).click()
   await page.locator('.zs-resource').getByText('qa-skill',{exact:true}).waitFor({state:'hidden'})
-  await exact('/zhishu-platform').or(page.locator('.zs-resource-list [role=alert]')).first().waitFor()
+  await exact('zhishu-platform').or(page.locator('.zs-resource-list [role=alert]')).first().waitFor()
   assert.deepEqual(await page.locator('.zs-resource-list [role=alert]').allTextContents(),[])
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'skills.png')})
   console.log('visible skills',await page.locator('.zs-native').count())
   await exact('Harness 可用').click()
-  await exact('/zhishu-platform').click()
+  await exact('zhishu-platform').click()
   await dialog.getByRole('heading',{name:'智枢平台操作手册'}).waitFor()
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'skill-detail.png')})
   await dialog.getByRole('button',{name:'源文件'}).click()
@@ -559,8 +573,10 @@ try {
   await page.locator('.zs-switch').getByText('市场').click()
   assert.equal(await page.locator('.zs-categories button').count(),5)
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'market.png')})
-  await exact('QA skill').click()
+  await page.locator('.zs-market-item').getByText('qa-skill',{exact:true}).click()
   await page.getByText('QA preview').first().waitFor()
+  assert.equal(await page.locator('.zs-skill-tree details[open]').count(),0)
+  await page.locator('.zs-skill-tree').getByText('references',{exact:true}).click()
   await page.getByRole('button',{name:'help.md'}).click()
   await page.getByText('QA guide').waitFor()
   await exact('安装').click()
@@ -646,9 +662,9 @@ try {
   console.log('skill and chat verified')
   await account()
   await tab('资源管理')
-  await exact('/zhishu-platform').waitFor()
+  await exact('zhishu-platform').waitFor()
   await exact('Harness 可用').click()
-  await exact('/zhishu-platform').click()
+  await exact('zhishu-platform').click()
   await dialog.getByRole('heading',{name:'智枢平台操作手册'}).waitFor()
   await dialog.getByRole('button',{name:'关闭'}).click()
   await tab('平台账号')
