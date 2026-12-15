@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { mountStudio } from '../studio.js'
 import { zipSync, strToU8 } from 'fflate'
 import { randomUUID } from 'node:crypto'
+import { parse } from 'yaml'
 
 const folder = mkdtempSync(join(tmpdir(), 'zs-studio-'))
 process.env.DSH_HOME = folder
@@ -70,6 +71,18 @@ try {
   assert.equal(report.state, 'succeeded', report.error)
   assert.equal(report.outputs.answer, '42')
   assert.equal(count, 2)
+  const selectedAdapter = adapter.prepareCall
+  adapter.prepareCall = async () => ({ async *stream({system, messages, tools}) {
+    assert.doesNotMatch(JSON.stringify({system,messages,tools}), /knowledge|知识库/i)
+    yield {type:'text-delta', text:'No retrieval'}
+  } })
+  const detached = structuredClone(document)
+  detached.workflow.graph.nodes.find(n=>n.id==='llm').data.resources.knowledge=[]
+  const detachedVersion = await call('save',{id,document:detached,hash:saved.hash})
+  const withoutKnowledge = await readRun(await call('debug',{id,...detachedVersion,inputs:{'sys.query':'question'}}))
+  assert.equal(withoutKnowledge.outputs?.answer, 'No retrieval', withoutKnowledge.error)
+  await call('save',{id,document,hash:detachedVersion.hash})
+  adapter.prepareCall = selectedAdapter
   const snapshot = await call('publish', {id, ...saved, access:'local'})
   assert.equal((await call('version', {id,version:snapshot.version})).app.name, 'Agent test')
   const imported = await call('import', { source:await call('export', {id}) })
@@ -370,6 +383,126 @@ try {
   }
   assert.equal(await call('reviewStatus',{id:mcpLocal}),'rejected')
   console.log('Direct chatbot result and local resource review submission verified')
+  const makeResource = (kind,slug,fields) => call('localCreate',{kind,slug,name:slug,description:'',version:'1.0.0',...fields})
+  const promptId=await makeResource('prompt','public-instructions',{content:'First version'})
+  const skillId=await makeResource('skill','qa',{zip})
+  const nested=await call('create',{template:'agentChat',name:'Nested agent'})
+  const nestedAgent=nested.document.workflow.graph.nodes[1].data
+  nestedAgent.prompt_sources=[promptId]
+  nestedAgent.resources.prompt=[promptId]
+  nestedAgent.resources.skill=[skillId]
+  await call('save',nested)
+  const main=await call('create',{template:'agentChat',name:'Hosted agent'})
+  const mainAgent=main.document.workflow.graph.nodes[1].data
+  mainAgent.resources.workflow=[nested.id]
+  const publishArgs={id:main.id,...await call('save',main),access:'owner'}
+  const sent=[], server=new Map()
+  let pending=true, failTemplate=false
+  globalThis.fetch=async(url,init)=>{
+    const ok=data=>Response.json({code:0,data})
+    const path=new URL(url).pathname
+    const body=JSON.parse(init.body??'{}')
+    sent.push({path,body})
+    if(path==='/resources'){
+      const id=String(server.size+31)
+      const payload=body.kind==='skill'?{content:skillText,zip_base64:body.zip_base64}:{content:body.content}
+      const sha256=body.kind==='skill'?digest:createHash('sha256').update('{"content": '+JSON.stringify(body.content)+'}').digest('hex')
+      const record={...body,payload,id,state:'ready',revision:1,resource_id:id,sha256}
+      server.set(id,record)
+      return ok(record)
+    }
+    if(path.startsWith('/resources/')){
+      const record=server.get(path.split('/')[2])
+      if(init.method==='GET'||path.endsWith('/pull'))return ok(record)
+      if(failTemplate && record.slug.startsWith('studio-'))return Response.json({code:409,message:'稍后重试'},{status:409})
+      assert.equal(body.revision,record.revision)
+      record.revision++
+      record.state=pending?'pending':'published'
+      return ok({state:record.state,revision:record.revision})
+    }
+    if(path.endsWith('/skills'))return ok({id:randomUUID(),workflow_id:path.split('/')[2],sha256:digest,source_version_id:body.source_version_id})
+    assert.equal(path,'/workflow-apps')
+    if(init.method==='GET')return ok({items:[]})
+    published=body.snapshot
+    return ok({review_state:'ready'})
+  }
+  const firstPlan=await call('publicationDependencies',publishArgs)
+  assert.deepEqual(firstPlan.items.map(i=>i.kind),['skill','prompt'])
+  assert.doesNotMatch(JSON.stringify(firstPlan),/First version|zip_base64/)
+  await assert.rejects(call('publish',publishArgs),/确认/)
+  await makeResource('prompt','public-instructions',{local:promptId,content:'Updated version',version:'1.0.1'})
+  await assert.rejects(call('publish',{...publishArgs,confirmation:firstPlan.confirmation}),/确认/)
+  assert.equal(sent.length,0)
+  const publishWithConsent=async()=>call('publish',{...publishArgs,confirmation:(await call('publicationDependencies',publishArgs)).confirmation})
+  await assert.rejects(publishWithConsent(),/审核中/)
+  assert.deepEqual([...server.values()].map(r=>r.kind),['skill','prompt'])
+  assert.equal(server.get('32').content,'Updated version')
+  assert.equal(sent.length,4)
+  pending=false
+  await publishWithConsent()
+  assert.equal(server.size,2)
+  assert.equal(published.resources.find(r=>r.kind==='workflow').studio,true)
+  assert.equal(published.resources.find(r=>r.kind==='prompt').source_version_id,32)
+  assert.equal(published.skills[0].source_version_id,31)
+  const marketId=await makeResource('workflow','agent-snapshot',{draftId:main.id})
+  const marketPlan=await call('publicationDependencies',{id:marketId})
+  assert.deepEqual(marketPlan.items.map(row=>row.name),['Nested agent'])
+  assert.equal(await call('submitResource',{id:marketId,confirmation:marketPlan.confirmation}),'published')
+  const manifest=parse(server.get('34').content).dsh.dependencies
+  assert.equal(manifest.resources.find(r=>r.kind==='workflow').source_version_id,33)
+  assert.equal(manifest.skills[0].source_version_id,31)
+  assert.equal(manifest.resources.some(item=>item.studio),false)
+  const shareArgs={...publishArgs,share:true}
+  const approveShare=async()=>call('publish',{...shareArgs,confirmation:(await call('publicationDependencies',shareArgs)).confirmation})
+  const templatePlan=await call('publicationDependencies',shareArgs)
+  assert.equal(templatePlan.share,true)
+  assert.equal(templatePlan.template.version,'1.0.0')
+  assert.deepEqual(templatePlan.items,[])
+  const beforeShare=sent.length
+  await assert.rejects(call('publish',shareArgs),/确认/)
+  await assert.rejects(call('publish',{...shareArgs,access:'local'}),/托管/)
+  await assert.rejects(call('publish',{...publishArgs,confirmation:templatePlan.confirmation}),/确认/)
+  assert.equal(sent.length,beforeShare)
+  failTemplate=true
+  const partial=await approveShare()
+  assert.equal(partial.state,'ready')
+  assert.equal(partial.template.state,'failed')
+  assert.match(partial.template.error,/稍后重试/)
+  failTemplate=false
+  assert.deepEqual((await approveShare()).template,{state:'published',version:'1.0.0'})
+  assert.equal(published.resources.find(r=>r.kind==='workflow').studio,true)
+  assert.equal(server.size,5)
+  const installedTemplate=await call('install',{id:'35'})
+  const linkedCatalog=(await call('list')).installed
+  const linked=kind=>linkedCatalog.find(row=>row.workflowOnly&&row.kind===kind)
+  const copiedDraft=await call('open',{id:linkedCatalog.find(row=>row.local===installedTemplate).draftId})
+  assert.deepEqual(copiedDraft.document.workflow.graph.nodes[1].data.resources.workflow,[linked('workflow').local])
+  const childSource=parse(await call('resource',{id:linked('workflow').local}))
+  const childData=childSource.workflow.graph.nodes[1].data
+  assert.deepEqual(childData.resources.skill,[linked('skill').local])
+  assert.deepEqual(childData.prompt_sources,[linked('prompt').local])
+  assert.equal(childData.skill_assets,undefined)
+  main.document.app.description='Updated template'
+  Object.assign(shareArgs,await call('save',{...main,hash:shareArgs.hash}))
+  pending=true
+  assert.deepEqual((await approveShare()).template,{state:'pending',version:'1.0.1'})
+  assert.equal(server.get('35').slug,server.get('36').slug)
+  assert.equal(server.size,6)
+  const directShare={...shareArgs,access:'market',share:undefined}
+  const beforeDirect=sent.length
+  pending=false
+  const standalone=await call('publicationDependencies',directShare)
+  assert.equal(standalone.template.version,'1.0.1')
+  assert.deepEqual(await call('publish',{...directShare,confirmation:standalone.confirmation}),{template:{state:'published',version:'1.0.1'}})
+  assert.equal(sent.slice(beforeDirect).some(row=>row.path.startsWith('/workflow-apps')),false)
+  assert.equal(server.size,6)
+  console.log('Opt-in templates, version reuse on retry and linked resource installation verified')
+  const localOnly=await makeResource('mcp','private-transport',{content:JSON.stringify({mcpServers:{test:{url:'https://example.test/mcp',transport:'sse'}}})})
+  mainAgent.resources.mcp=[localOnly]
+  const calls=sent.length
+  await assert.rejects(call('publicationDependencies',{...publishArgs,...await call('save',{...main,hash:shareArgs.hash})}),/SSE/)
+  assert.equal(sent.length,calls)
+  console.log('Hosted and market dependencies, consent invalidation, review retry and private MCP verified')
   for(const [template,expected] of [['docChat','document-extractor'],['webChat','http-request'],['knowledgeChat','knowledge-retrieval'],['blankChat',null]]) {
     const item=await call('create',{template,name:template})
     const {nodes,edges}=item.document.workflow.graph

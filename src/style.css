@@ -87,9 +87,14 @@
 .zs-grid .zs-draft { position:relative; display:grid; min-width:0 }
 .zs-plain-card {display:contents}
 .zs-log-card {display:grid;position:relative;min-width:0}
-.zs-grid :is(.zs-log-card,.zs-draft) .zs-item small:last-of-type {padding-right:90px}
-.zs-grid .zs-log-trigger {position:absolute;bottom:10px;right:10px;border:none;font-size:12px;color:var(--zs-accent)}
-.zs-grid .zs-draft .zs-item { padding-right:48px; min-height:106px }
+.zs-grid :is(.zs-log-card,.zs-draft) {display:flex;flex-wrap:wrap;align-content:flex-start;gap:6px;padding:14px;border-radius:14px;border:1px solid var(--zs-line)}
+.zs-grid :is(.zs-log-card,.zs-draft) .zs-item {padding:0 0 12px;border:0;border-bottom:1px solid var(--zs-line);border-radius:0;width:100%;margin-bottom:4px}
+.zs-grid .zs-draft .zs-item {padding-right:36px}
+.zs-grid :is(.zs-log-trigger,.zs-card-share) {border:none;font-size:12px;color:var(--zs-accent);padding:6px}
+.zs-grid .zs-log-trigger {margin-left:auto}
+.zs-main .zs-grid .zs-card-share,.zs-main button.zs-share-resource {background:var(--zs-tint);color:var(--zs-accent);border-color:transparent}
+.zs-grid :is(.zs-log-card,.zs-draft)>[role] {width:100%;order:2;font-size:12px;overflow-wrap:anywhere}
+.zs-resource-list>.zs-row {margin:14px 0}
 .zs-grid .zs-draft>button:last-child {position:absolute;right:10px;top:12px;border:0;color:var(--zs-muted)}
 .zs-grid .zs-item strong { overflow-wrap:anywhere }
 .zs-categories {display:flex;flex-wrap:wrap;gap:4px;margin:0 0 14px;border-bottom:1px solid var(--zs-line);padding-bottom:8px}

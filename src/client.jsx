@@ -50,11 +50,23 @@ export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(id, { en, zh }))
   const t = ctx.locale.bind(id)
   async function harnessSkills(signal){
-    const sessionId=ctx.sessions.list.getSnapshot().current
-    if(!sessionId||ctx.sessions.subagentAddress(sessionId)!==undefined)return studio('globalSkills',{},signal)
-    const result=await ctx.remote.skills.list({sessionId},signal)
-    if(!result.ok)throw Error(result.error.message)
-    return result.value.skills
+    const current=ctx.sessions.list.getSnapshot().current
+    const sessionId=current&&ctx.sessions.subagentAddress(current)===undefined?current:undefined
+    const [catalog,active]=await Promise.allSettled([
+      studio('globalSkills',{sessionId},signal),
+      sessionId&&ctx.remote.skills.list({sessionId},signal),
+    ])
+    const list=active.status==='fulfilled'&&active.value?.ok?active.value.value.skills:null
+    if(!list&&catalog.status==='rejected')throw catalog.reason
+    const rows=new Map()
+    for(const skill of catalog.status==='fulfilled'?catalog.value:[]){
+      rows.set(skill.name,{...skill,sessionId,discoveredOnly:sessionId?true:skill.discoveredOnly})
+    }
+    for(const skill of list??[]){
+      rows.set(skill.name,{...rows.get(skill.name),...skill,sessionId,discoveredOnly:false})
+    }
+    const error=catalog.status==='rejected'?catalog.reason.message:active.status==='rejected'?active.reason.message:active.value?.error?.message
+    return {skills:[...rows.values()].sort((a,b)=>Number(!!a.discoveredOnly)-Number(!!b.discoveredOnly)||a.name.localeCompare(b.name)),error}
   }
   function Panel() {
     const [tab, setTab] = useState('workflow')

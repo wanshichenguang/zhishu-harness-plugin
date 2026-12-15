@@ -1,0 +1,41 @@
+.zs-main dialog.zs-resource-modal.zs-skill-modal:modal {width:min(1200px,94vw);max-height:93vh}
+.zs-main .zs-skill-modal>.zs-fields {max-width:none;grid-template-columns:minmax(0,1fr)}
+.zs-skill-browser {display:grid;grid-template-columns:clamp(205px,23%,280px) minmax(0,1fr);height:clamp(330px,66vh,850px);border:1px solid var(--zs-line);border-radius:12px;overflow:hidden;min-width:0;line-height:1.6}
+.zs-skill-browser>aside,.zs-skill-reader {min-height:0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+.zs-skill-browser>aside {background:var(--zs-soft);border-right:1px solid var(--zs-line)}
+.zs-skill-browser>p {padding:16px}
+.zs-skill-about {display:grid;gap:6px;padding:16px;border-bottom:1px solid var(--zs-line);overflow-wrap:anywhere;font-size:13px}
+.zs-skill-about p {margin:0}
+.zs-skill-about small {color:var(--zs-accent);opacity:1}
+.zs-skill-about code {font-size:11px;opacity:.7}
+.zs-skill-bar {display:flex;gap:8px;align-items:center;padding:8px 14px;min-height:48px;font-size:13px}
+.zs-skill-bar>svg {color:var(--zs-accent)}
+.zs-skill-bar strong,.zs-skill-tree span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;margin-right:auto}
+.zs-main .zs-skill-bar button {font-size:12px;min-height:28px;padding:4px 8px;flex-shrink:0}
+.zs-skill-tree {padding:0 8px 14px;font-size:13px}
+.zs-main .zs-skill-tree :is(button,summary) {display:flex;justify-content:flex-start;width:100%;font-weight:450;gap:6px;align-items:center;min-height:34px;border:0;cursor:pointer;padding:4px;border-radius:7px}
+.zs-main .zs-skill-tree button {padding-left:22px}
+.zs-main .zs-skill-tree button[aria-pressed=true] {background:var(--zs-tint);color:var(--zs-accent);font-weight:600}
+.zs-skill-tree details[open]>summary>svg:first-child {transform:rotate(90deg)}
+.zs-skill-tree details>div {padding-left:6px;margin-left:10px;border-left:1px solid var(--zs-line)}
+.zs-skill-tree summary:hover {background:var(--zs-soft)}
+.zs-skill-document {display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr);min-height:0}
+.zs-skill-document .zs-skill-bar {border-bottom:1px solid var(--zs-line)}
+.zs-skill-reader {padding:20px clamp(16px,3vw,38px);overflow-wrap:anywhere}
+.zs-main .zs-skill-reader pre {max-height:none;font-size:13px;white-space:pre-wrap;padding:14px;background:var(--zs-soft);border:0;margin-top:0}
+.zs-skill-header summary {color:var(--zs-muted);font-size:12px;cursor:pointer;margin-bottom:8px}
+.zs-skill-reader .zs-markdown {font-size:14px;line-height:1.8;margin-top:0}
+.zs-skill-reader .zs-markdown :is(h1,h2,h3) {line-height:1.45;margin:1.25em 0 .6em}
+.zs-skill-reader .zs-markdown h1 {font-size:22px;margin-top:12px}
+.zs-skill-reader .zs-markdown h2 {font-size:17px}
+.zs-skill-reader .zs-markdown p {opacity:1}
+.zs-skill-reader .zs-markdown :not(pre)>code {background:var(--zs-soft);font-size:.91em;padding:2px 4px;border-radius:4px}
+.zs-skill-reader .zs-markdown th {background:var(--zs-soft)}
+.zs-skill-modal .zs-import-skill {padding:14px 0}
+.zs-import-skill small {margin-right:auto}
+@media(max-width:760px){
+  .zs-skill-browser {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,26%) minmax(0,1fr);height:70vh}
+  .zs-skill-browser>aside {border-right:none;border-bottom:1px solid var(--zs-line);display:flex;flex-direction:column}
+  .zs-skill-about {order:1}
+  .zs-skill-bar {gap:4px;padding:8px}
+}

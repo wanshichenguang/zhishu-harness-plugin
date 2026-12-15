@@ -1,7 +1,7 @@
 import { chatZh, chatEn } from './chat.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, BookOpen, Plug, Wrench, TextQuote, Workflow } from 'lucide-react'
-import { LocalWorkflows, MarketInstall, AppIcon } from './studio.jsx'
+import { LocalWorkflows, MarketInstall, AppIcon, ShareDraft } from './studio.jsx'
 import {call} from './requests.js'
 import {ResourcePreview,LocalResources, resourceZh, resourceEn} from './resources.jsx'
 import {logZh,logEn,RunLogs} from './logs.jsx'
@@ -121,7 +121,7 @@ function Run({ app, t, setRunning, back }) {
   async function openChat() {
     wait(true); report('')
     try {
-      const {url}=await call('POST',path,{})
+      const {url}=await call('POST','/workflow-apps/'+app.id+'/gallery-ticket',{})
       const link=document.createElement('a')
       link.href=url+(thread?'&thread='+encodeURIComponent(thread):'')
       link.target='_blank'; link.rel='noopener noreferrer'
@@ -162,6 +162,7 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
   const {data:catalog} = useData(tab === 'workflow' && !editing && !selected && data?.items?.some(row=>!row.icon)
     ? '/workflow-apps/catalog' : null,revision)
   const icons = new Map(catalog?.items?.map(row=>[row.id,row.icon]))
+  const [shares,updateShares]=useState(0)
   const workspace=market&&local&&kind==='workflow'
   return <>
     {tab === 'workflow' && !selected && <LocalWorkflows t={t} editorT={editorT} setEditing={setEditing}
@@ -189,7 +190,7 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
       : !data ? <p role="status">{t('loadingData')}</p>
       : selected ? market ? <section className="zs-market-detail"><div className="zs-market-head"><Category size={24}/><div><h2>{selected.name} · {selected.version}</h2><p>{selected.description}</p><small>{selected.owner_name} · {t("download")} {selected.download_users}</small></div></div>
         <MarketInstall selected={selected} t={t}/>
-        <ResourcePreview data={data} kind={kind} t={t}/></section> : <Run app={data} t={t} setRunning={setRunning} back={()=>{if (!running || window.confirm(t("leaveRun"))) select(null)}}/>
+        <ResourcePreview data={data} kind={kind} marketId={selected.id} t={t}/></section> : <Run app={data} t={t} setRunning={setRunning} back={()=>{if (!running || window.confirm(t("leaveRun"))) select(null)}}/>
       : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : <div className="zs-grid">{rows.map(row =>
         <div key={row.id} className={tab==='workflow'?'zs-log-card':'zs-plain-card'}>
         <button className={market?"zs-item zs-market-item":"zs-item"} onClick={() => select(row)}>
@@ -197,13 +198,13 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
           <span><strong>{row.name}</strong><small>{row.description}</small></span>
           <small>{[row.owner_name, typeof row.version === 'object' ? row.version?.number && t('version')+' '+row.version.number : row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
           <ChevronRight size={15}/></button>
-        {tab==='workflow' && <RunLogs hosted row={row} t={t}/>}</div>)}</div>}
+        {tab==='workflow' && <>{row.workflow_id&&<ShareDraft id={row.workflow_id} t={t}/>}<RunLogs hosted row={row} t={t}/></>}</div>)}</div>}
         {market && (page > 1 || data.total > rows.length) && <div className="zs-row">
           <button aria-label={t('previous')} disabled={page === 1} onClick={() => go(page-1)}><ChevronLeft size={16}/></button>
           {page}<button aria-label={t('next')} disabled={page * 20 >= data.total} onClick={() => go(page+1)}><ChevronRight size={16}/></button>
         </div>}</>}
   </div>}
-  {workspace&&<LocalWorkflows key={revision} t={t} editorT={editorT} setEditing={setEditing} published={()=>{}} query={filter}/>}
-  {workspace&&!editing&&<div className="zs-page"><LocalResources harnessSkills={harnessSkills} key={revision} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/></div>}
+  {workspace&&<LocalWorkflows key={revision} t={t} editorT={editorT} setEditing={setEditing} published={()=>updateShares(n=>n+1)} shared={()=>updateShares(n=>n+1)} query={filter}/>}
+  {workspace&&!editing&&<LocalResources harnessSkills={harnessSkills} kind={kind} query={filter} revision={shares+revision} t={t} Glyph={Category}/>}
   </>
 }

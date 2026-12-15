@@ -64,7 +64,23 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
       const {slug,description}=manifest(zip)
       return {slug,description}
     },
-    async create(args){
+    template(root,fingerprint){
+      const slug='studio-'+root.id
+      const current=db.prepare('SELECT id FROM installed WHERE family=?').get('local:'+slug)
+      let number=0
+      if(current){
+        const row=resource(current.id)
+        if(row.resource.draftId!==root.id || !row.resource.templateFingerprint)fail('模板标识已被占用，请检查本地工作流资源')
+        if(row.resource.templateFingerprint===fingerprint)return {...row,id:root.id,local:current.id}
+        const versions=[row.resource.version,...history(current.id).map(r=>r.version)]
+        number=Math.max(...versions.map(v=>Number(v.split('.')[2])))+1
+      }
+      return {...root,create:true,resource:{
+        local:current?.id,kind:'workflow',name:root.name,slug,description:root.description,
+        version:'1.0.'+number,draftId:root.id,own:true,state:'local',templateFingerprint:fingerprint,
+      }}
+    },
+    async create(args,capturedWorkflow,templateFingerprint){
       const info=meta.parse(args)
       const family='local:'+info.slug
       const prior=db.prepare('SELECT id,info FROM installed WHERE family=?').get(family)
@@ -86,7 +102,8 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
         bindSkill(key,info,content)
       }else if(info.kind==='workflow'){
         info.draftId=args.draftId
-        content=workflow(args.draftId)
+        if(templateFingerprint)info.templateFingerprint=templateFingerprint
+        content=capturedWorkflow??workflow(args.draftId)
       }else{
         content=z.string().trim().min(1).max(2000000).parse(args.content)
         const item={kind:info.kind,content}
@@ -108,25 +125,32 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
       }else db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(key,family,JSON.stringify(info),content)
       return key
     },
-    async submit(key,inspectOnly=false){
+    async submit(key,inspectOnly=false,publication){
       const row=resource(key), info=row.resource
       if(!info?.own || busy.has(key))fail('资源不可重复提交')
+      if(publication && (publication.version!==info.version || publication.source!==row.content ||
+          publication.zip!==info.zip || info.headerNames?.length))fail('依赖已变化，请重新确认')
+      if(!inspectOnly && info.kind==='workflow' && !publication)fail('请先确认工作流依赖')
       if(inspectOnly && !info.id)fail('尚未提交过此资源')
       busy.add(key)
       const save=()=>db.prepare('UPDATE installed SET info=? WHERE id=?').run(JSON.stringify(info),key)
       try{
         const {kind,name,slug,description,version}=info
         const result=info.id?await request('/resources/'+info.id,'GET'):await request('/resources','POST',
-          {kind,name,slug,description,version,...(kind==='skill'?{zip_base64:info.zip}:{content:row.content})})
+          {kind,name,slug,description,version,...(kind==='skill'?{zip_base64:info.zip}:{content:publication?.content??row.content})})
+        if(publication && info.id && (String(result.id)!==info.id || result.sha256!==info.sha256))
+          fail('平台资源已变化，请核对版本后重新发布')
         info.id=z.string().regex(/^\d+$/).parse(String(result.id))
         info.state=result.state
         info.revision=result.revision
         info.sha256=result.sha256
         info.resource_id=result.resource_id
         save()
-        if(!inspectOnly && ['ready','withdrawn','rejected'].includes(info.state)){
-          await request('/resources/'+info.id+'/submit','POST',{revision:info.revision})
-          info.state='pending'
+        if(!inspectOnly && ['ready','withdrawn','rejected','pending'].includes(info.state)){
+          const submitted=await request('/resources/'+info.id+'/submit','POST',{revision:info.revision})
+          // Older platforms return an empty success response and always require review.
+          info.state=submitted==null?'pending':z.enum(['pending','published']).parse(submitted.state)
+          info.revision=submitted?.revision??info.revision+1
           save()
         }
         return info.state

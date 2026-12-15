@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
 import { mountAccount } from './account.js'
 
 /** Required Harness services. */
@@ -44,12 +45,15 @@ export function apply(ctx) {
     return { ...decision, messages:[...decision.messages, contextMessage(signedIn())] }
   }, { prepend:true })
   const path = fileURLToPath(new URL('./skills/zhishu-platform/SKILL.md', import.meta.url))
-  const content = readFileSync(path, 'utf8')
+  const manual = readFileSync(path, 'utf8')
+  const header = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(manual)
+  if (!header) throw new Error('智枢操作手册缺少技能信息')
+  const { name, description } = parse(header[1])
   ctx.effect(() => ctx.skills.register({
-    name: 'zhishu-platform',
+    name,
     source: 'runtime',
-    description: '智枢平台操作手册：查找知识库、检索文档、查看模型、读取工作流和创建可编辑的草稿。',
+    description,
     path,
-    content,
+    content: manual.slice(header[0].length).trimStart(),
   }))
 }

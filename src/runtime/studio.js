@@ -10,11 +10,14 @@ import { unzipSync } from 'fflate'
 import { PlatformError } from './errors.ts'
 import { blankWorkflowDocument, normalizeWorkflowDocument, workflowDocumentHash, extractWorkflowSecrets,
   exportWorkflowDsl, readWorkflowDsl, workflowEngineSource } from './workflow-dsl.ts'
-import { collectWorkflowPublication, platformWorkflowSource } from './workflow-publication.ts'
+import { platformWorkflowSource, publicationNodes } from './workflow-publication.ts'
+import { publicationPlan } from './dependencies.js'
+import { installDependencies } from './publication-install.js'
 import { workflowGraph } from './workflow-graph.ts'
 import { debugGraph } from './debug.js'
 import { childSchema, expandCalls } from './children.js'
 import { localResources } from './resources.js'
+import { globalSkills, skillPreview } from './skill-browser.js'
 import { modelDefaults } from '../model-defaults.ts'
 import { resolveMcp, discover, headerValues } from './mcp.js'
 import { appIcon } from '../app-icon.js'
@@ -129,16 +132,17 @@ function openStudio(ctx, grant, expire) {
       readHeaders:async()=>info.headerNames?.length?(await ctx.credentials.readRecord(credentialKey(key,row.content,info.version)))?.payload?.headers??fail('请重新配置认证请求头'):{} }
   }
   function bindSkill(key, info, content) {
-    if (info.kind !== 'skill') return
+    if (info.kind !== 'skill' || info.workflowOnly) return
     const name = 'zs-' + info.slug.replaceAll('_', '-')
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || name.length > 64) fail('技能名称不符合 Harness 规范')
     const files = unpackSkill(location, info, content)
     try {
-      skills.get(key)?.()
+      skills.get(key)?.dispose()
+      skills.delete(key)
       const unregister = ctx.skills.register({ name, description: info.description || info.name,
         path: files.path, resourceBase: { kind: 'directory', path: files.root },
         content: content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, ''), source: 'runtime' })
-      skills.set(key, () => { unregister(); files.dispose() })
+      skills.set(key, { path:files.path, dispose() { unregister(); files.dispose() } })
     } catch (error) { files.dispose(); throw error }
   }
   const loadIssues = new Map()
@@ -173,35 +177,49 @@ function openStudio(ctx, grant, expire) {
     workflowGraph(platformWorkflowSource(source),{},false,'save')
     return source
   }})
-  async function install(key) {
+  async function pull(key) {
     const record = await request('/resources/' + decimal.parse(key) + '/pull', 'POST', {})
     const info = z.object({ id: decimal, resource_id: decimal, slug: z.string(), name: title, kind: z.enum(['workflow','tool','mcp','prompt','skill']),
       state: z.literal('published'), description: z.string(), sha256: z.string().regex(/^[a-f0-9]{64}$/), version: z.string() }).parse(record)
     if (info.id !== key) fail('平台返回的版本不匹配')
     const { content, zip_base64 } = verifiedPayload(record)
     if (zip_base64) info.zip = zip_base64
+    return {info,content}
+  }
+  async function install(key) {
+    const {info,content}=await pull(key)
+    const dependencies=info.kind==='workflow'?await installDependencies(content,db,pull):null
     const local = db.prepare('SELECT id FROM installed WHERE family=?').get(info.resource_id)?.id ?? randomUUID()
-    if (info.kind === 'workflow') {
-      const doc = cleanDocument(readWorkflowDsl(content).raw)
-      info.draftId = create(doc).id
-    }
     if(localStore.busy.has(local))fail('资源正在更新')
-    localStore.archive(local)
-    bindSkill(local, info, content)
-    loadIssues.delete(local)
-    db.prepare('INSERT OR REPLACE INTO installed VALUES(?,?,?,?)').run(local, info.resource_id, JSON.stringify(info), content)
+    const doc=dependencies && cleanDocument(readWorkflowDsl(dependencies.source).raw)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (dependencies) {
+        for (const row of dependencies.rows)
+          db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(row.id,row.family,row.info,row.content)
+        info.draftId = create(doc).id
+      }
+      localStore.archive(local)
+      bindSkill(local, info, content)
+      db.prepare('INSERT OR REPLACE INTO installed VALUES(?,?,?,?)').run(local, info.resource_id, JSON.stringify(info), dependencies?.source??content)
+      db.exec('COMMIT')
+      loadIssues.delete(local)
+    } catch(error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
     return local
   }
-  async function attachSkills(workflowId, source) {
+  async function attachSkills(workflowId, source, load = resource) {
     const doc = parseDocument(source)
     const { workflow } = doc.toJS({ maxAliasCount: 0 })
     const bound = new Map()
-    for (const [i, { data }] of workflow.graph.nodes.entries()) {
+    for (const {data, path} of publicationNodes(workflow.graph)) {
       if (data.type !== 'dsh-agent') continue
       const assets = {}
       for (const key of data.resources.skill) {
         if (!bound.has(key)) {
-          const record = resource(key)
+          const record = load(key)
           if (record.kind !== 'skill') fail('请重新选择技能')
           const version = Number(record.resource.id)
           if (!Number.isSafeInteger(version)) fail('无效的技能版本')
@@ -212,29 +230,53 @@ function openStudio(ctx, grant, expire) {
         }
         assets[key] = bound.get(key)
       }
-      doc.setIn(['workflow', 'graph', 'nodes', i, 'data', 'skill_assets'], assets)
+      doc.setIn([...path, 'skill_assets'], assets)
     }
     return bound.size ? doc.toString() : source
   }
-  async function publish(args) {
+  function childSnapshot(child,slug) {
+    const existing = db.prepare('SELECT id FROM installed WHERE family=?').get('local:'+slug)
+    if (existing) {
+      const saved=resource(existing.id)
+      if(saved.content!==child.content||saved.resource?.draftId!==child.id)fail('子工作流快照已变化，请重新确认')
+      return {...saved,id:child.id,local:existing.id}
+    }
+    return {...child,studio:false,create:true,resource:{
+      kind:'workflow',name:child.name,slug,description:'',version:'1.0.0',draftId:child.id,own:true,state:'local',
+    }}
+  }
+  async function configure(record) {
+    const config=await resolveMcp(record,grant,request,grant.controller.signal)
+    if(record.resource.headerNames?.length||config.transport==='sse')fail('含本机认证或 SSE 的 MCP 仅支持本地运行')
+    const {transport,...settings}=config
+    record.settings=settings
+  }
+  const publicationContext={resource,childSnapshot,localStore,configure,attachSkills}
+  function marketPlan(key) {
+    const row=resource(key)
+    if(!row.resource?.own || row.kind!=='workflow')fail('请先创建本地工作流快照')
+    return publicationPlan(row,'market',publicationContext)
+  }
+  function preparePublication(args) {
     const local = draft(args.id)
     if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
     const compiled=executable(local)
     const source = exportWorkflowDsl(compiled)
     workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, 'save')
-    const access = z.enum(['local','owner','signed-in']).parse(args.access)
-    if (access !== 'local' && local.document.app.mode !== 'advanced-chat') fail('平台托管仅支持对话工作流')
-    const snapshot = access === 'local' ? null : await collectWorkflowPublication(local.id, source, async key => {
-      const record = resource(key)
-      if (record.kind === 'mcp') {
-        const config=await resolveMcp(record,grant,request,grant.controller.signal)
-        if(record.resource.headerNames?.length||config.transport==='sse')fail('含本机认证或 SSE 的 MCP 仅支持本地运行')
-        const {transport,...settings}=config
-        record.settings=settings
-      }
-      return record
-    }, attachSkills, true)
+    const access = z.enum(['local','owner','signed-in','market']).parse(args.access)
+    const share = access==='market' || z.boolean().default(false).parse(args.share)
+    if (share && access==='local') fail('仅平台托管的工作流可以同时分享模板')
+    if (access !== 'local' && access!=='market' && local.document.app.mode !== 'advanced-chat') fail('平台托管仅支持对话工作流')
+    const plan = access === 'local' ? null : publicationPlan({
+      id:local.id,kind:'workflow',name:local.name,description:local.document.app.description || '',content:source,
+    },access,publicationContext,share)
+    return {local, access, plan}
+  }
+  async function publish(args) {
+    const {local,access,plan}=preparePublication(args)
+    const snapshot = await plan?.execute(args.confirmation)
     check()
+    if (access==='market') return {template:snapshot}
     const version = randomUUID()
     db.prepare('INSERT INTO versions VALUES(?,?,?,?,?,NULL)').run(version, local.id, local.hash, JSON.stringify(local.document), Date.now())
     if (!snapshot) return { version }
@@ -246,7 +288,9 @@ function openStudio(ctx, grant, expire) {
       : await request('/workflow-apps', 'POST', { ...body, name: local.name, description: local.document.app.description || '' })
     const url = published.web_url ?? existing?.web_url ?? null
     db.prepare('UPDATE versions SET url=? WHERE id=?').run(url, version)
-    return { version, url, state: published.review_state }
+    const result = { version, url, state: published.review_state }
+    if (plan.preview.share) result.template = await plan.publishTemplate()
+    return result
   }
   return {
     async operate(input, signal) {
@@ -298,7 +342,7 @@ function openStudio(ctx, grant, expire) {
     },
     close() {
       for (const run of runs.values()) run.controller.abort()
-      for (const dispose of skills.values()) dispose()
+      for (const skill of skills.values()) skill.dispose()
       db.close()
     },
     async invoke(args, signal) {
@@ -392,6 +436,8 @@ function openStudio(ctx, grant, expire) {
           if (!row) fail('版本不存在')
           return JSON.parse(row.doc)
         }
+        case 'publicationDependencies': return args.access === undefined
+          ? marketPlan(id.parse(args.id)).preview : preparePublication(args).plan?.preview
         case 'publish': return publish(args)
         case 'mcpTest': {
           const item=args.id?resource(id.parse(args.id)):{kind:'mcp',content:z.string().max(10000).parse(args.content)}
@@ -410,8 +456,8 @@ function openStudio(ctx, grant, expire) {
           }
           return tools
         }
-        case 'globalSkills': return (await ctx.skills.list({signal})).filter(skill=>skill.invocation?.userInvocable!==false)
-          .map(({name,description,source,path,invocation})=>({name,description,source,path,modelInvocable:invocation?.modelInvocable}))
+        case 'globalSkills': return globalSkills(ctx, args, signal ?? grant.controller.signal)
+        case 'skillPreview': return skillPreview(ctx, skills, args, signal ?? grant.controller.signal)
         case 'resourceTools': return resource(id.parse(args.id)).resource?.tools??null
         case 'resourceSource': {
           const item=resource(id.parse(args.id))
@@ -422,7 +468,10 @@ function openStudio(ctx, grant, expire) {
         case 'withdrawResource': return localStore.withdraw(id.parse(args.id))
         case 'localCreate': return localStore.create(args)
         case 'skillInfo': return localStore.inspect(args.zip)
-        case 'submitResource': return localStore.submit(id.parse(args.id))
+        case 'submitResource': {
+          const key=id.parse(args.id)
+          return resource(key).kind==='workflow' ? marketPlan(key).execute(args.confirmation) : localStore.submit(key)
+        }
         case 'reviewStatus': return localStore.submit(id.parse(args.id),true)
         case 'install': return install(args.id)
         case 'resource': return resource(args.id).content
@@ -432,7 +481,7 @@ function openStudio(ctx, grant, expire) {
           const snapshots=db.prepare("SELECT info,content FROM installed WHERE id=? UNION ALL SELECT info,content FROM resource_versions WHERE local=?").all(key,key)
           for(const snap of snapshots)if(JSON.parse(snap.info).headerNames?.length)await ctx.credentials.deleteRecord(credentialKey(key,snap.content,JSON.parse(snap.info).version))
           db.prepare('DELETE FROM resource_versions WHERE local=?').run(key)
-          skills.get(key)?.()
+          skills.get(key)?.dispose()
           skills.delete(key)
           loadIssues.delete(key)
           db.prepare('DELETE FROM installed WHERE id=?').run(key)

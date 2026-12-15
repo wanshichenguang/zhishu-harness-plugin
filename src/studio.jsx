@@ -8,6 +8,7 @@ import { FeaturesPanel } from './editor/FeaturesPanel.tsx'
 import { EnvironmentPanel } from './editor/EnvironmentPanel.tsx'
 import { ConversationPanel } from './editor/ConversationPanel.tsx'
 import { Modal, MarkdownText } from './controls.jsx'
+import { DependencyDialog } from './dependencies.jsx'
 import { call,studio } from './requests.js'
 import { RunLogs } from './logs.jsx'
 import './studio.css'
@@ -54,8 +55,10 @@ function Editor({ initial, catalog, et, t, leave, published }) {
   const [error, report] = useState('')
   const [busy, wait] = useState(false)
   const [access, setAccess] = useState('local')
+  const [share,setShare] = useState(true)
   const [versions, history] = useState([])
   const [publishedVersion, notify] = useState(null)
+  const [publication, setPublication] = useState(null)
   const [panel, show] = useState('')
   const [step, choose] = useState(null)
   const [knowledge, setKnowledge] = useState(null)
@@ -217,9 +220,19 @@ function Editor({ initial, catalog, et, t, leave, published }) {
     }
     show(previous => previous === key ? '' : key)
   }
-  function publish() {
+  function publish(approved) {
     return action(async () => {
-      const result = await studio('publish', { ...await save(), access })
+      const request = approved?.request ?? { ...await save(), access, share:access!=='local'&&share }
+      if (!approved && access !== 'local') {
+        const plan = await studio('publicationDependencies', request)
+        if (plan.share || plan.items.length) {
+          setPublication({ plan, request })
+          return
+        }
+        request.confirmation = plan.confirmation
+      }
+      const result = await studio('publish', { ...request, ...(approved && { confirmation:approved.plan.confirmation }) })
+        .finally(()=>setPublication(null))
       notify(result); published(); close()
     })
   }
@@ -257,13 +270,14 @@ function Editor({ initial, catalog, et, t, leave, published }) {
       })}/>
       <ChecklistButton store={store} platform t={et}/>
       <button onClick={() => selectPanel('preview')}><Play size={14}/>{t('preview')}</button>
-      <button className="zs-primary" onClick={() => { setAccess('local'); show('publish') }}><CloudUpload size={15}/>{t('publish')}</button>
+      <button className="zs-primary" onClick={() => { setAccess('local'); setShare(true); show('publish') }}><CloudUpload size={15}/>{t('publish')}</button>
     </div>
     {error && <div role="alert">{error}<Icon icon={X} label={t('close')} onClick={() => report('')}/></div>}
     {needsKnowledge && !knowledge && knowledgeIssue && <div role="alert" className="zs-row">
       {knowledgeIssue}<button type="button" onClick={() => retryKnowledge(n=>n+1)}>{t('retry')}</button>
     </div>}
     {publishedVersion && <div className="zs-row" role="status">{t('versionSaved')}
+      {publishedVersion.template&&<TemplateResult template={publishedVersion.template} t={t}/>}
       {publishedVersion.state && <span>{publishedVersion.state}</span>}
       {/^https?:\/\//.test(publishedVersion.url) && <a href={publishedVersion.url} target="_blank" rel="noopener noreferrer">{publishedVersion.url}</a>}
       <Icon icon={X} label={t('close')} onClick={() => notify(null)}/></div>}
@@ -313,11 +327,17 @@ function Editor({ initial, catalog, et, t, leave, published }) {
       store.updateDocument(old=>({...old,app:{...old.app,icon_type:icon.type,icon:icon.value,icon_background:icon.background}}))
       close()
     }}/>}
-    <Modal open={panel === 'publish'} title={t('publish')} onClose={close} closeLabel={t('close')}>
-      <div className="zs-fields"><select aria-label={t('publish')} value={access} onChange={e => setAccess(e.target.value)}>
+    <DependencyDialog plan={publication?.plan} t={t} busy={busy} close={()=>setPublication(null)} confirm={()=>publish(publication)}/>
+    <Modal open={panel === 'publish' && !publication} title={t('publish')} onClose={()=>{ if(!busy) close() }} closeLabel={t('close')}>
+      <div className="zs-fields"><select disabled={busy} aria-label={t('publish')} value={access} onChange={e => setAccess(e.target.value)}>
         <option value="local">{t('localVersion')}</option><option value="owner">{t('owner')}</option>
         <option value="signed-in">{t('publicApp')}</option>
-      </select>{error && <div role="alert">{error}</div>}<button disabled={busy} className="zs-primary" onClick={publish}>{t('confirm')}</button></div>
+      </select>
+        {access!=='local'&&<div className="zs-share-choice">
+          <label><input type="checkbox" disabled={busy} checked={share} onChange={e=>setShare(e.target.checked)}/>{t('shareTemplate')}</label>
+          <small>{t('shareDescription')}</small>
+        </div>}
+        {error && <div role="alert">{error}</div>}<button disabled={busy} className="zs-primary" onClick={()=>publish()}>{t('confirm')}</button></div>
     </Modal>
     <Modal open={panel === 'versions'} title={t('versions')} onClose={close} closeLabel={t('close')}>
       {!versions.length && t('none')}
@@ -363,11 +383,12 @@ export function MarketInstall({ selected, t }) {
     try {
       if (action === 'install') await studio('install', { id: selected.id })
       if (action === 'uninstall') await studio('uninstall', { id: installed.local })
-      set((await studio('list')).installed.find(row => row.resource_id === selected.resource_id))
+      set((await studio('list')).installed.find(row => !row.workflowOnly&&!row.own&&row.resource_id === selected.resource_id))
     } catch (e) { report(e.message) } finally { wait(false) }
   }
   useEffect(() => { void act('list') }, [selected.id])
   return <div className="zs-row">
+    {selected.kind==='workflow'&&<small>{t('templateInstall')}</small>}
     {installed && <span>{t('installed')} · {installed.version}</span>}
     {installed?.issue && <span role="alert">{installed.issue}</span>}
     {(installed?.issue || installed?.id !== selected.id) && <button disabled={busy} className="zs-primary" onClick={() => act('install')}>
@@ -382,7 +403,35 @@ function Icon({ label, icon: Glyph, ...props }) {
   return <button type="button" aria-label={label} title={label} {...props}><Glyph size={16}/></button>
 }
 
-export function LocalWorkflows({ t, editorT, setEditing, published, query='' }) {
+function TemplateResult({template,t}){
+  return template.state==='failed'?<span role="alert">{template.error||t('templateFailed')}</span>:
+    <span role="status">{t(template.state==='published'?'templatePublished':'templatePending')} · v{template.version}</span>
+}
+
+export function ShareDraft({id,hash,t,done}){
+  const [plan,preview]=useState(null),[busy,wait]=useState(false),[error,report]=useState(''),[result,notify]=useState(null)
+  async function share(approved){
+    wait(true);report('');notify(null)
+    try{
+      if(!approved){
+        const request={id,hash:hash||(await studio('open',{id})).hash,access:'market'}
+        preview({...await studio('publicationDependencies',request),request,standalone:true})
+      }else{
+        const {template}=await studio('publish',{...plan.request,confirmation:plan.confirmation})
+        notify(template)
+        done?.()
+      }
+    }catch(e){report(e.message)}finally{if(approved)preview(null);wait(false)}
+  }
+  return <>
+    <button className="zs-card-share" disabled={busy} onClick={()=>share(false)}><CloudUpload size={14}/>{t('shareMarket')}</button>
+    <DependencyDialog t={t} busy={busy} plan={plan} close={()=>preview(null)} confirm={()=>share(true)}/>
+    {result&&<TemplateResult template={result} t={t}/>}
+    {error&&<span role="alert">{error}</span>}
+  </>
+}
+
+export function LocalWorkflows({ t, editorT, setEditing, published, query='', shared }) {
   const [list, loaded] = useState(null)
   const [draft, open] = useState(null)
   const [error, report] = useState('')
@@ -423,6 +472,7 @@ export function LocalWorkflows({ t, editorT, setEditing, published, query='' }) 
     <div className="zs-grid">{drafts?.map(row => <div className="zs-draft" key={row.id}>
       <button className="zs-item" onClick={() => show('open', { id: row.id })}><AppIcon value={row.icon}/>
         <span><strong>{row.name}</strong></span><small>{new Date(row.updated).toLocaleString()}</small></button>
+      <ShareDraft id={row.id} hash={row.hash} t={t} done={shared}/>
       <RunLogs row={row} t={t}/>
       <Icon label={t('remove')} icon={Trash2} disabled={busy} onClick={() => {
         if (window.confirm(t('remove') + ' · ' + row.name + '?')) show('remove', { id: row.id, hash: row.hash })

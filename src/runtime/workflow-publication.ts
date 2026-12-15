@@ -23,21 +23,34 @@ export interface WorkflowPublicationSnapshot {
   resources: { source_version_id?: number; source_sha256?: string; studio?: true; id: ToolboxId; kind: 'tool' | 'mcp' | 'workflow' | 'prompt'; name: string; content: string; settings?: object }[]
   skills: { key: string; workflow_id: ToolboxId; asset_id: string; sha256: string; source_version_id: number }[]
 }
+/** Include agents in nested loop and iteration graphs, even on inactive branches. */
+export function* publicationNodes(graph: z.infer<typeof graphSchema>['workflow']['graph'],
+  prefix: (string | number)[] = ['workflow','graph']): Generator<{data: Record<string, unknown>; path: (string | number)[]}> {
+  for (const [index, {data}] of graph.nodes.entries()) {
+    const path = [...prefix, 'nodes', index, 'data']
+    yield {data, path}
+    if (data.graph && Array.isArray((data.graph as typeof graph).nodes)) {
+      yield* publicationNodes(data.graph as typeof graph, [...path,'graph'])
+    }
+  }
+}
 /**
  * Convert execution destinations in a publication copy, leaving the local draft untouched.
  * @param source - saved workflow YAML.
  * @returns YAML whose executable nodes use the platform sandbox.
  */
-export function platformWorkflowSource(source: string): string {
+export function platformWorkflowSource(source: string, hosted = true): string {
   const document = parseDocument(source, { uniqueKeys: true })
   const graph = graphSchema.parse(document.toJS({ maxAliasCount: 0 }))
-  for (const [index, node] of graph.workflow.graph.nodes.entries()) {
-    if (node.data.type === 'code') {
-      document.setIn(['workflow', 'graph', 'nodes', index, 'data', 'dsh', 'execution'], 'sandbox')
-    } else if (node.data.type === 'dsh-agent') {
-      document.setIn(['workflow', 'graph', 'nodes', index, 'data', 'execution'], { environment: 'sandbox', sandbox: 'platform' })
-      document.setIn(['workflow', 'graph', 'nodes', index, 'data', 'approval'], 'allow')
-      document.setIn(['workflow', 'graph', 'nodes', index, 'data', 'ask_user'], false)
+  if (document.hasIn(['dsh','dependencies'])) document.deleteIn(['dsh', 'dependencies'])
+  for (const {data,path} of publicationNodes(graph.workflow.graph)) {
+    if (data.type === 'code' && hosted) {
+      document.setIn([...path, 'dsh', 'execution'], 'sandbox')
+    } else if (data.type === 'dsh-agent') {
+      document.deleteIn([...path,'skill_assets'])
+      if (hosted) document.setIn([...path, 'execution'], { environment: 'sandbox', sandbox: 'platform' })
+      document.setIn([...path, 'approval'], 'allow')
+      document.setIn([...path, 'ask_user'], false)
     }
   }
   return document.toString()
@@ -63,9 +76,9 @@ export async function collectWorkflowPublication(id: ToolboxId, source: string,
     }
     active.add(workflowId)
     try {
-      const prepared = await prepare(workflowId, platform ? platformWorkflowSource(content) : content)
+      const prepared = await prepare(workflowId, platformWorkflowSource(content, platform))
       const graph = graphSchema.parse(parseDocument(prepared).toJS({ maxAliasCount: 0 }))
-      for (const { data } of graph.workflow.graph.nodes) {
+      for (const { data } of publicationNodes(graph.workflow.graph)) {
         if (data.type !== 'dsh-agent') continue
         const selected = z.object({ resources: z.object({ skill: z.array(z.string()), tool: z.array(toolboxId),
           mcp: z.array(toolboxId), workflow: z.array(toolboxId), prompt: z.array(toolboxId) }),
@@ -149,14 +162,14 @@ export function remapSharedWorkflow(source: string, ids: ReadonlyMap<string, Too
   const document = parseDocument(source, { uniqueKeys: true })
   const graph = graphSchema.parse(document.toJS({ maxAliasCount: 0 }))
   const remap = (id: string): string => ids.get(id) ?? id
-  for (const [index, node] of graph.workflow.graph.nodes.entries()) {
-    if (node.data.type !== 'dsh-agent') continue
-    const selected = z.record(z.string(), z.array(z.string())).parse(node.data.resources)
+  for (const {data,path} of publicationNodes(graph.workflow.graph)) {
+    if (data.type !== 'dsh-agent') continue
+    const selected = z.record(z.string(), z.array(z.string())).parse(data.resources)
     for (const [kind, values] of Object.entries(selected)) {
-      document.setIn(['workflow', 'graph', 'nodes', index, 'data', 'resources', kind], values.map(remap))
+      document.setIn([...path, 'resources', kind], values.map(remap))
     }
-    document.setIn(['workflow', 'graph', 'nodes', index, 'data', 'prompt_sources'], z.array(z.string()).parse(node.data.prompt_sources ?? []).map(remap))
-    document.deleteIn(['workflow', 'graph', 'nodes', index, 'data', 'skill_assets'])
+    document.setIn([...path, 'prompt_sources'], z.array(z.string()).parse(data.prompt_sources ?? []).map(remap))
+    document.deleteIn([...path, 'skill_assets'])
   }
   const raw = document.getIn(['dsh', 'dependencies'])
   if (raw !== undefined) {

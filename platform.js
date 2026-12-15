@@ -13,7 +13,7 @@ const routes = {
   POST: [
     /^\/knowledge\/collections\/\d+\/wiki(?:\/overview)?$/,
     /^\/knowledge\/(?:collections|search|preview|documents\/batch|documents\/\d+\/(?:pause|resume|reprocess|chunks)|collections\/\d+\/(?:share|unshare|metadata|documents(?:\/metadata)?))$/,
-    /^\/workflow-apps\/[a-f0-9-]{36}\/chat-ticket$/,
+    /^\/workflow-apps\/[a-f0-9-]{36}\/(?:chat|gallery)-ticket$/,
   ],
   PATCH: [/^\/knowledge\/(?:collections|documents|chunks|metadata)\/\d+$/],
   DELETE: [/^\/knowledge\/(?:collections|chunks|metadata)\/\d+$/],
@@ -92,10 +92,10 @@ export function platformRoute(capture, expire) {
           return Response.json({ message: typeof result.message === 'string' ? result.message.slice(0, 400) : '' },
             { status: response.ok ? 422 : response.status, headers })
         }
-        if (location.endsWith('/chat-ticket')) {
+        if (location.endsWith('/chat-ticket') || location.endsWith('/gallery-ticket')) {
           const url = new URL('/chatbot/' + location.split('/')[2],grant.base)
           if (!/^[A-Za-z0-9_-]{43}$/.test(result.data?.ticket)) return new Response(null,{status:502})
-          url.hash = 'zhishu-chat=' + result.data.ticket
+          url.hash = (location.endsWith('/gallery-ticket')?'gallery_ticket=':'zhishu-chat=') + result.data.ticket
           return Response.json({url:url.href},{headers})
         }
         return Response.json(displayData(location, result.data), { headers })

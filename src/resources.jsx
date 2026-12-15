@@ -1,18 +1,32 @@
 import {useEffect,useState} from 'react'
-import {Plus,UploadCloud,Trash2,CloudUpload,FileArchive,RefreshCw,FileCode2,Upload} from 'lucide-react'
+import {Plus,UploadCloud,Trash2,CloudUpload,FileArchive,FileCode2,Upload} from 'lucide-react'
 import {Modal} from './controls.jsx'
 import {studio} from './requests.js'
 import {parse} from 'yaml'
+import {DependencyDialog,dependencyZh,dependencyEn} from './dependencies.jsx'
+import {SkillViewer,skillZh,skillEn,skillStatus,skillOrigin} from './skill-viewer.jsx'
 
 export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
   const [data,load]=useState(null),[creating,create]=useState(false),[busy,wait]=useState(false),[error,report]=useState('')
   const [native,setNative]=useState([]),[skillIssue,skillError]=useState('')
   const [detail,show]=useState(null),[mode,setMode]=useState('all')
-  const title=t(kind==='workflow'?'workflowSnapshot':kind==='prompt'?'promptType':kind)
-  async function refresh(action,row){
+  const title=t(kind==='workflow'?'marketVersions':kind==='prompt'?'promptType':kind)
+  const [plan,setPlan]=useState(null)
+  async function submit(row){
+    wait(true);report('')
+    try{
+      const preview=row.kind==='workflow'?await studio('publicationDependencies',{id:row.local}):null
+      if(preview?.items.length){
+        setPlan({...preview,local:row.local})
+        return
+      }
+      if(window.confirm(row.name+' · v'+row.version+'\n\n'+t('reviewConfirm')))await refresh('submitResource',row,preview?.confirmation)
+    }catch(e){report(e.message)}finally{wait(false)}
+  }
+  async function refresh(action,row,confirmation){
     report('');wait(true)
     try{
-      if(action)await studio(action,{id:row.local})
+      if(action)await studio(action,{id:row.local,confirmation})
       load(await studio('list'))
     }catch(e){report(e.message)}finally{wait(false)}
   }
@@ -24,22 +38,25 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
       controller?.abort()
       controller=new AbortController()
       const {signal}=controller
-      harnessSkills(signal).then(rows=>{
-        if(!signal.aborted){setNative(rows);skillError('')}
+      harnessSkills(signal).then(({skills,error})=>{
+        if(!signal.aborted){setNative(skills);skillError(error||'')}
       },e=>{if(!signal.aborted)skillError(e.message)})
     }
     reload()
     window.addEventListener('focus',reload)
     return ()=>{controller?.abort();window.removeEventListener('focus',reload)}
   },[kind,data,harnessSkills])
-  const managed=new Set(data?.installed.filter(r=>r.kind==='skill'&&!r.issue).map(r=>'zs-'+r.slug.replaceAll('_','-')))
-  const others=kind==='skill'&&['all','harness'].includes(mode)?native.filter(r=>!managed.has(r.name)&&
+  const managed=new Set(data?.installed.filter(r=>r.kind==='skill'&&!r.workflowOnly&&!r.issue).map(r=>'zs-'+r.slug.replaceAll('_','-')))
+  const available=new Set(native.filter(skill=>!skill.discoveredOnly).map(skill=>skill.name))
+  const others=kind==='skill'&&['all','harness','directory'].includes(mode)?native.filter(r=>!managed.has(r.name)&&
+    (mode==='all'||(mode==='directory')===!!r.discoveredOnly)&&
     [r.name,r.description,r.source].join(' ').toLowerCase().includes(query.toLowerCase())):[]
-  const rows=data?.installed.filter(r=>r.kind===kind && (mode==='all'||mode===(r.own?'own':'downloaded')||mode==='harness'&&native.some(skill=>skill.name==='zs-'+r.slug.replaceAll('_','-'))) && (kind!=='workflow'||r.own||!r.draftId) && [r.slug,r.name,r.description].join(' ').toLowerCase().includes(query.toLowerCase()))
-  return <>
+  const rows=data?.installed.filter(r=>r.kind===kind && !r.workflowOnly && (mode==='all'||mode===(r.own?'own':'downloaded')||mode==='harness'&&available.has('zs-'+r.slug.replaceAll('_','-'))) && (kind!=='workflow'||r.own||!r.draftId) && [r.slug,r.name,r.description].join(' ').toLowerCase().includes(query.toLowerCase()))
+  if(kind==='workflow'&&!rows?.length&&!error)return null
+  return <div className={kind==='workflow'?'zs-page':'zs-resource-list'}>
     <div className="zs-row"><h2>{title} · {(rows?.length??0)+others.length}</h2>
-      <div className="zs-filters">{['all','own','downloaded',...(kind==='skill'?['harness']:[])].map(k=><button key={k} aria-pressed={mode===k} onClick={()=>setMode(k)}>{t('filter_'+k)}</button>)}</div>
-      <button className="zs-primary" disabled={!data||busy} onClick={()=>create({})}><Plus size={15}/>{t('newResource')+title}</button></div>
+      {kind!=='workflow'&&<><div className="zs-filters">{['all','own','downloaded',...(kind==='skill'?['harness','directory']:[])].map(k=><button key={k} aria-pressed={mode===k} onClick={()=>setMode(k)}>{t('filter_'+k)}</button>)}</div>
+      <button className="zs-primary" disabled={!data||busy} onClick={()=>create({})}><Plus size={15}/>{t('newResource')+title}</button></>}</div>
     {error&&<p role="alert">{error}</p>}
     {!data&&!error&&<p>{t('loadingData')}</p>}
     {skillIssue&&<p role="alert">{skillIssue}</p>}
@@ -54,32 +71,35 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
       </button>
       {row.issue && <span role="alert">{row.issue}</span>}
       <footer><small>{t(!row.own?'fromMarket':({pending:'pendingReview',published:'sharedResource',rejected:'rejectedResource',withdrawn:'withdrawnResource'})[row.state]??'localOnly')}</small>
-        {row.own&&row.state!=='published'&&<button disabled={busy} onClick={()=>{
-          if(row.state==='pending')void refresh('reviewStatus',row)
-          else if(window.confirm(t('reviewConfirm')))void refresh('submitResource',row)
-        }}>{row.state==='pending'?<RefreshCw size={14}/>:<CloudUpload size={14}/>}{t(row.state==='pending'?'reviewCheck':'submitReview')}</button>}
+        {row.own&&row.state!=='published'&&<button className="zs-share-resource" disabled={busy} onClick={()=>submit(row)}><CloudUpload size={14}/>{t('shareMarket')}</button>}
         <button disabled={busy} onClick={()=>show(row)}>{t('manageResource')}</button>
         <button title={t('uninstall')} aria-label={t('uninstall')} disabled={busy} onClick={()=>{if(window.confirm(t('uninstall')+' · '+row.name+'?'))void refresh('uninstall',row)}}><Trash2 size={15}/></button>
       </footer>
     </article>)}
     {others.map(skill=><article className="zs-resource zs-native" key={skill.name}>
-      <div><span className="zs-resource-icon"><Glyph size={19}/></span><strong>/{skill.name}</strong></div>
-      <p>{skill.description}</p>
-      <footer><small>Harness · {t(skill.modelInvocable===false?'userOnly':'modelSkill')}</small>
+      <button className="zs-resource-body" onClick={()=>show({native:skill})}>
+        <span className="zs-resource-icon"><Glyph size={19}/></span>
+        <span><strong title={skill.name}>/{skill.name}</strong><small>{skillOrigin(skill,t)}</small></span>
+        <p>{skill.description||t('noDescription')}</p>
+      </button>
+      <footer><small>{skillStatus(skill,t)}</small>
         <button onClick={()=>show({native:skill})}>{t('skillInfo')}</button></footer>
     </article>)}</div>
-    {detail?.native&&<Modal open title={'/'+detail.native.name} closeLabel={t('close')} onClose={()=>show(null)} className="zs-resource-modal">
-      <div className="zs-fields"><p>{detail.native.description}</p><small>{detail.native.whenToUse}</small>
-        <code>{detail.native.path||detail.native.source||'Harness'}</code>
-        <p>{t('nativeHint')}</p><button className="zs-primary" onClick={()=>{show(null);create({})}}>{t('importSkill')}</button>
-      </div></Modal>}
-    {detail&&!detail.native&&<ResourceDetail row={detail} t={t} close={()=>{show(null);void refresh()}} next={source=>{create({row:detail,source});show(null)}}/>}
-    {creating&&<Creator {...{t,title,kind}} initial={creating} drafts={data.drafts} close={()=>create(false)} done={()=>{create(false);void refresh()}}/>}
-  </>
+    <DependencyDialog plan={plan} t={t} busy={busy} close={()=>setPlan(null)} confirm={async()=>{
+      await refresh('submitResource',plan,plan.confirmation)
+      setPlan(null)
+    }}/>
+    {detail?.native&&<Modal open title={'/'+detail.native.name} closeLabel={t('close')} onClose={()=>show(null)} className="zs-resource-modal zs-skill-modal">
+      <SkillViewer native={detail.native} t={t}/>
+      <div className="zs-row zs-import-skill"><small>{t('nativeHint')}</small><button onClick={()=>{show(null);create({})}}><Upload size={15}/>{t('importSkill')}</button></div>
+    </Modal>}
+    {detail&&!detail.native&&<ResourceDetail row={detail} t={t} share={()=>{show(null);void submit(detail)}} close={()=>{show(null);void refresh()}} next={source=>{create({row:detail,source});show(null)}}/>}
+    {creating&&<Creator {...{t,title,kind}} initial={creating} close={()=>create(false)} done={()=>{create(false);void refresh()}}/>}
+  </div>
 }
 
-export const resourceZh={workflowSnapshot:'工作流发布快照',marketTab:'市场',localTab:'本地',newResource:'创建',resourceName:'资源名称',resourceKey:'唯一标识',saveLocal:'保存到本地',uploadZip:'选择或拖入技能 ZIP',serverUrl:'服务地址',schemaLabel:'OpenAPI 描述',operations:'可用工具',invalidSpec:'请检查 OpenAPI 3 描述和 HTTPS 服务地址',submitReview:'提交发布',pendingReview:'审核中',fromMarket:'市场拉取',localOnly:'本地创建',sharedResource:'已发布',reviewConfirm:'将此版本上传到资源市场，审核通过后公开。',contentLabel:'内容',chooseDraft:'工作室工作流',pickFile:'导入文件',reviewCheck:'更新审核状态',badZip:'请选择不超过 2 MB 的 ZIP 文件'}
-export const resourceEn={workflowSnapshot:'Workflow snapshots',marketTab:'Market',localTab:'Local',newResource:'Create ',resourceName:'Resource name',resourceKey:'Identifier',saveLocal:'Save locally',uploadZip:'Choose or drop a skill ZIP',serverUrl:'Server URL',schemaLabel:'OpenAPI schema',operations:'Available tools',invalidSpec:'Check your OpenAPI 3 schema and HTTPS server URL',submitReview:'Submit for review',pendingReview:'In review',fromMarket:'From market',localOnly:'Local',sharedResource:'Published',reviewConfirm:'Upload this version for public listing after review?',contentLabel:'Content',chooseDraft:'Studio workflow',pickFile:'Import file',reviewCheck:'Check review',badZip:'Select a ZIP of at most 2 MB'}
+export const resourceZh={...dependencyZh,...skillZh,marketTab:'市场',localTab:'本地',newResource:'创建',resourceName:'资源名称',resourceKey:'唯一标识',saveLocal:'保存到本地',uploadZip:'选择或拖入技能 ZIP',serverUrl:'服务地址',schemaLabel:'OpenAPI 描述',operations:'可用工具',invalidSpec:'请检查 OpenAPI 3 描述和 HTTPS 服务地址',pendingReview:'审核中',fromMarket:'市场拉取',localOnly:'本地创建',sharedResource:'已发布',reviewConfirm:'确认将此版本和包含的文件公开发布到资源市场？其他用户可以下载。',contentLabel:'内容',pickFile:'导入文件',reviewCheck:'更新审核状态',badZip:'请选择不超过 2 MB 的 ZIP 文件'}
+export const resourceEn={...dependencyEn,...skillEn,marketTab:'Market',localTab:'Local',newResource:'Create ',resourceName:'Resource name',resourceKey:'Identifier',saveLocal:'Save locally',uploadZip:'Choose or drop a skill ZIP',serverUrl:'Server URL',schemaLabel:'OpenAPI schema',operations:'Available tools',invalidSpec:'Check your OpenAPI 3 schema and HTTPS server URL',pendingReview:'In review',fromMarket:'From market',localOnly:'Local',sharedResource:'Published',reviewConfirm:'Publish this version and its files to the public market for others to download?',contentLabel:'Content',pickFile:'Import file',reviewCheck:'Check review',badZip:'Select a ZIP of at most 2 MB'}
 
 Object.assign(resourceZh,{exampleSpec:'使用示例',authSpec:'此工具需要认证，暂只支持免认证接口',rejectedResource:'已退回',withdrawnResource:'已下架',badFile:'请选择 2 MB 以内的 JSON 或 YAML 文件'})
 Object.assign(resourceEn,{exampleSpec:'Use example',authSpec:'This tool requires authentication. Only public endpoints are supported.',rejectedResource:'Rejected',withdrawnResource:'Withdrawn',badFile:'Choose JSON or YAML up to 2 MB'})
@@ -120,7 +140,7 @@ function operations(source) {
   return items
 }
 
-function Creator({kind,title,t,drafts,close,done,initial}) {
+function Creator({kind,title,t,close,done,initial}) {
   const row=initial.row
   const [name,setName]=useState(row?.name??''),[slug,setSlug]=useState(row?.slug??''),[description,describe]=useState(row?.description??'')
   const [config,setConfig]=useState(()=>kind==='mcp'&&row?serverConfig(initial.source):{transport:'streamable-http',timeoutMs:30000,url:''})
@@ -153,7 +173,7 @@ function Creator({kind,title,t,drafts,close,done,initial}) {
   async function submit(e){
     e.preventDefault()
     if(busy)return
-    const {url,version,draftId}=Object.fromEntries(new FormData(e.currentTarget))
+    const {version}=Object.fromEntries(new FormData(e.currentTarget))
     wait(true);report('')
     try{
       let content=source
@@ -162,7 +182,7 @@ function Creator({kind,title,t,drafts,close,done,initial}) {
         const {input_schema,request}=operations(source)[index]
         content=JSON.stringify({name,description,input_schema,request})
       }
-      await studio('localCreate',{kind,name,slug,description,version,content,draftId,zip,local:row?.local,headers,toolCount:tools?.length,tools,schema:kind==='tool'?source:undefined})
+      await studio('localCreate',{kind,name,slug,description,version,content,zip,local:row?.local,headers,toolCount:tools?.length,tools,schema:kind==='tool'?source:undefined})
       done()
     }catch(e){report(e.message)}finally{wait(false)}
   }
@@ -173,8 +193,6 @@ function Creator({kind,title,t,drafts,close,done,initial}) {
         <input type="file" hidden accept=".zip" disabled={busy} onChange={e=>upload(e.target.files[0])}/>
       </label>}
       {kind==='mcp'&&<Connection {...{config,setConfig,t,headers,setHeaders,tools,setTools}} content={mcpBody()}/>}
-      {kind==='workflow'&&<label>{t('chooseDraft')}<select name="draftId" defaultValue={row?.draftId} required onChange={e=>setName(e.target.selectedOptions[0].text)}>
-        <option value=""/>{drafts.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
       <label>{t('resourceName')}<input required value={name} maxLength={120} onChange={e=>setName(e.target.value)}/></label>
       <div className="zs-resource-pair">
         <label>{t('resourceKey')}<input required readOnly={!!row||kind==='skill'} placeholder="my-resource" pattern="[a-z0-9][a-z0-9_\-]{0,62}" value={slug} onChange={e=>setSlug(e.target.value)}/></label>
@@ -205,8 +223,8 @@ function Creator({kind,title,t,drafts,close,done,initial}) {
   </Modal>
 }
 
-Object.assign(resourceZh,{filter_harness:'Harness 可用',skillInfo:'查看来源',nativeHint:'由 Harness 管理。如需分享到市场，请导入你有权发布的技能包，确认后再提交审核。',modelSkill:'可由模型调用',userOnly:'仅手动调用',importSkill:'导入技能包',paramName:'参数名称',paramType:'类型',paramDefault:'默认值',paramRequired:'必填',paramOptional:'可选',noParams:'无需输入参数',toolSearch:'搜索工具名称或说明',toolList:'工具列表',refreshTools:'刷新工具',lastTools:'上次连接',filter_all:'全部',filter_own:'我创建的',filter_downloaded:'市场下载',manageResource:'管理',noDescription:'暂无描述',protocol:'传输协议',seconds:'超时（秒）',testConnection:'测试连接',connected:'连接成功',authHeaders:'请求头',headerName:'请求头名称',headerValue:'请求头值',privateHeaders:'请求头值仅保存在本机，发布时不上传。SSE 和带认证的服务用于本地预览。',newVersion:'创建新版本',restoreResource:'切换版本',releaseHistory:'版本记录',withdrawResource:'撤回发布',replaceHeaders:'更换请求头',testSave:'测试并保存连接',activeVersion:'当前版本',noVersion:'此资源还没有历史版本',useLocal:'保存到本地后可在工作流中使用',confirmSwitch:'切换后引用此资源的本地工作流将使用该版本。'})
-Object.assign(resourceEn,{filter_harness:'Harness',skillInfo:'View source',nativeHint:'Managed by Harness. To share a skill, import a ZIP you can publish and submit it for review.',modelSkill:'Model invocable',userOnly:'Manual only',importSkill:'Import skill ZIP',paramName:'Parameter',paramType:'Type',paramDefault:'Default',paramRequired:'Required',paramOptional:'Optional',noParams:'No input parameters',toolSearch:'Search tools',toolList:'Tools',refreshTools:'Refresh tools',lastTools:'Last connection',filter_all:'All',filter_own:'Created by me',filter_downloaded:'Downloads',manageResource:'Manage',noDescription:'No description',protocol:'Transport',seconds:'Timeout (seconds)',testConnection:'Test connection',connected:'Connected',authHeaders:'Headers',headerName:'Header name',headerValue:'Header value',privateHeaders:'Header values stay on this device. SSE and authenticated services are local only.',newVersion:'New version',restoreResource:'Switch version',releaseHistory:'Versions',withdrawResource:'Withdraw',replaceHeaders:'Replace headers',testSave:'Test and save connection',activeVersion:'Current',noVersion:'No earlier versions',useLocal:'Save locally to use in workflows',confirmSwitch:'Local workflows referencing this resource will use the selected version.'})
+Object.assign(resourceZh,{filter_harness:'Harness 可用',skillInfo:'查看详情',nativeHint:'此处为只读预览。如需分享，请导入有权发布的技能 ZIP。',modelSkill:'可由模型调用',userOnly:'仅手动调用',importSkill:'导入技能包',paramName:'参数名称',paramType:'类型',paramDefault:'默认值',paramRequired:'必填',paramOptional:'可选',noParams:'无需输入参数',toolSearch:'搜索工具名称或说明',toolList:'工具列表',refreshTools:'刷新工具',lastTools:'上次连接',filter_all:'全部',filter_own:'我创建的',filter_downloaded:'市场下载',manageResource:'管理',noDescription:'暂无描述',protocol:'传输协议',seconds:'超时（秒）',testConnection:'测试连接',connected:'连接成功',authHeaders:'请求头',headerName:'请求头名称',headerValue:'请求头值',privateHeaders:'请求头值仅保存在本机，发布时不上传。SSE 和带认证的服务用于本地预览。',newVersion:'创建新版本',restoreResource:'切换版本',releaseHistory:'版本记录',withdrawResource:'撤回发布',replaceHeaders:'更换请求头',testSave:'测试并保存连接',activeVersion:'当前版本',noVersion:'此资源还没有历史版本',useLocal:'保存到本地后可在工作流中使用',confirmSwitch:'切换后引用此资源的本地工作流将使用该版本。'})
+Object.assign(resourceEn,{filter_harness:'Harness',skillInfo:'View details',nativeHint:'Read-only preview. To share, import a skill ZIP you have permission to publish.',modelSkill:'Model invocable',userOnly:'Manual only',importSkill:'Import skill ZIP',paramName:'Parameter',paramType:'Type',paramDefault:'Default',paramRequired:'Required',paramOptional:'Optional',noParams:'No input parameters',toolSearch:'Search tools',toolList:'Tools',refreshTools:'Refresh tools',lastTools:'Last connection',filter_all:'All',filter_own:'Created by me',filter_downloaded:'Downloads',manageResource:'Manage',noDescription:'No description',protocol:'Transport',seconds:'Timeout (seconds)',testConnection:'Test connection',connected:'Connected',authHeaders:'Headers',headerName:'Header name',headerValue:'Header value',privateHeaders:'Header values stay on this device. SSE and authenticated services are local only.',newVersion:'New version',restoreResource:'Switch version',releaseHistory:'Versions',withdrawResource:'Withdraw',replaceHeaders:'Replace headers',testSave:'Test and save connection',activeVersion:'Current',noVersion:'No earlier versions',useLocal:'Save locally to use in workflows',confirmSwitch:'Local workflows referencing this resource will use the selected version.'})
 
 function serverConfig(source){
   return {transport:'streamable-http',timeoutMs:30000,...Object.values(JSON.parse(source).mcpServers)[0]}
@@ -248,7 +266,7 @@ function Connection({row,t,config,setConfig,headers,setHeaders,content,tools,set
   </section>
 }
 
-function ResourceDetail({row,t,close,next}){
+function ResourceDetail({row,t,close,next,share}){
   const [data,set]=useState(null),[error,report]=useState(''),[busy,wait]=useState(false)
   const [headers,setHeaders]=useState([]),[tools,setTools]=useState(null)
   useEffect(()=>{
@@ -263,16 +281,17 @@ function ResourceDetail({row,t,close,next}){
     wait(true);report('')
     try{await studio(action,{id:row.local,version});close()}catch(e){report(e.message)}finally{wait(false)}
   }
-  return <Modal open title={row.name} closeLabel={t('close')} onClose={close} className="zs-resource-modal">
+  return <Modal open title={row.name} closeLabel={t('close')} onClose={close} className={row.kind==='skill'?'zs-resource-modal zs-skill-modal':'zs-resource-modal'}>
     <div className="zs-fields">
       <div className="zs-row"><strong>{row.slug} · v{row.version}</strong><small>{t('activeVersion')}</small>
-        {row.own&&data&&<button className="zs-primary" onClick={()=>next(data.source)}>{t('newVersion')}</button>}</div>
+        {row.own&&row.state!=='published'&&<button className="zs-share-resource" disabled={busy} onClick={share}><CloudUpload size={14}/>{t('shareMarket')}</button>}
+        {row.own&&row.kind!=='workflow'&&data&&<button className="zs-primary" onClick={()=>next(data.source)}>{t('newVersion')}</button>}</div>
       {row.description&&<p>{row.description}</p>}
       {error&&<p role="alert">{error}</p>}
       {data&&<>
         {!tools&&data.cached&&<ToolList tools={data.cached} t={t} cached/>}
         {data.config?<Connection {...{row,t,headers,setHeaders,tools,setTools}} content={data.content} config={data.config}/>:
-          <ResourcePreview data={data} kind={row.kind} t={t}/>}
+          <ResourcePreview data={data} kind={row.kind} local={row.local} t={t}/>}
         <div className="zs-row"><strong>{t('releaseHistory')}</strong>
           {row.own&&row.id&&<button disabled={busy} onClick={()=>act('reviewStatus')}>{t('reviewCheck')}</button>}
           {row.own&&['pending','published'].includes(row.state)&&<button disabled={busy} onClick={()=>act('withdrawResource')}>{t('withdrawResource')}</button>}</div>
@@ -284,7 +303,8 @@ function ResourceDetail({row,t,close,next}){
   </Modal>
 }
 
-export function ResourcePreview({data,kind,t}){
+export function ResourcePreview({data,kind,t,marketId,local}){
+  if(kind==='skill')return <SkillViewer t={t} local={local} marketId={marketId} data={data}/>
   if(kind==='mcp'||kind==='tool'){
     let spec
     try{spec=JSON.parse(data.content)}catch{return <p role="alert">{t('invalidSpec')}</p>}
@@ -300,8 +320,7 @@ export function ResourcePreview({data,kind,t}){
       <details><summary>{t('contentLabel')}</summary><pre>{JSON.stringify(spec,null,2)}</pre></details>
     </section>
   }
-  return <>{data.files?.length>0&&<details><summary>{t('skill')} · {data.files.length}</summary>{data.files.map(file=><div key={file}>{file}</div>)}</details>}
-    <strong>{t('contentLabel')}</strong><pre>{data.content}</pre></>
+  return <><strong>{t('contentLabel')}</strong><pre>{data.content}</pre></>
 }
 
 function ToolList({tools,t,cached}){

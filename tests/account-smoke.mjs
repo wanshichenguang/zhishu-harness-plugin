@@ -50,12 +50,17 @@ const server = createServer(async (req, res) => {
     res.setHeader('Content-Type',file.endsWith('.html')?'text/html':file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript':'application/octet-stream')
     return res.end(readFileSync(resolve(chatBuild,file)))
   }
+  if(path.endsWith('/gallery-ticket')&&req.headers.authorization==='Bearer dummy-grant')return reply({ticket:'y'.repeat(43)})
+  if(path.endsWith('/gallery-exchange')){
+    assert.equal(JSON.parse(data).ticket,'y'.repeat(43))
+    return reply({access_token:'dsh-gallery.mock'})
+  }
   if(path.endsWith('/chat-exchange')) {
     assert.equal(JSON.parse(data).ticket,'x'.repeat(43))
     return reply({access_token:'dsh-chat.mock'})
   }
   if(path.endsWith('/chat-ticket') && req.headers.authorization==='Bearer dummy-grant') return reply({ticket:'x'.repeat(43)})
-  if (!['Bearer dummy-grant','Bearer dsh-chat.mock'].includes(req.headers.authorization)) return res.writeHead(401).end()
+  if (!['Bearer dummy-grant','Bearer dsh-chat.mock','Bearer dsh-gallery.mock'].includes(req.headers.authorization)) return res.writeHead(401).end()
   if (path === '/me') return reply(user)
   if (path === '/model-requests?page=1') return reply({ total:1, items:[{ id:'11', model_id:'qa', state:'succeeded',
     input_tokens:120, output_tokens:17, actual_cny:'0.021', created_at:new Date().toISOString() }] })
@@ -69,6 +74,12 @@ const server = createServer(async (req, res) => {
     assert.equal(body.access, 'owner')
     assert.match(body.snapshot.source, /QA draft edited/)
     return reply({ ...app, review_state: 'private' })
+  }
+  const secondId='df5056aa-556d-4049-9b9a-235290fceb09'
+  if(req.headers.authorization==='Bearer dsh-gallery.mock'){
+    if(path==='/workflow-apps/catalog')return reply({viewer:user,items:[{...app,name:'Second chatbot',id:secondId}]})
+    if(path==='/workflow-apps/'+secondId)return reply({...app,name:'Second chatbot',id:secondId})
+    if(path.startsWith('/workflow-apps/'+secondId+'/conversations?'))return reply({items:[]})
   }
   if (path === '/workflow-apps/catalog') return reply({ items: [{...app,icon:{type:'emoji',value:'🔍',background:'#ECE9FE'}}] })
   if (path === '/workflow-apps') return reply({ items: [{...app,version:{number:2}}] })
@@ -101,7 +112,8 @@ const server = createServer(async (req, res) => {
   const skill = { name: 'QA skill', id: '2', resource_id: '12', slug: 'qa-skill', kind: 'skill', state: 'published',
     description: 'QA description', sha256, version: '1.0', download_users: 3 }
   if (path.startsWith('/resources?')) return reply({ items: [skill], total: 1 })
-  if (path === '/resources/2' || path === '/resources/2/pull') return reply({ ...skill, payload: { content, zip_base64 } })
+  if (path === '/resources/2' || path === '/resources/2/pull') return reply({ ...skill, payload: { content, zip_base64 },skill_files:[{path:'SKILL.md'},{path:'references/help.md'}] })
+  if (path === '/resources/2/file?path=references%2Fhelp.md') return reply({content:'QA guide'})
   const collection = { id: '12', name: 'Example knowledge', owner_id: '1', embedding_model:'qwen3-vl-embedding', document_count:1,word_count:60, indexing_technique: 'high_quality',
     share_state: 'private', description: 'QA', metadata: [], revision: 1,
     processing: { image_mode: 'embedding', description_prompts: [], background: '' },
@@ -387,6 +399,13 @@ try {
   assert.equal(collectionRequests,0)
   await studio.locator('.zs-bar').getByText('发布').click()
   await studio.locator('dialog[open] select').selectOption('owner')
+  const sharing=studio.getByRole('checkbox',{name:'同时分享到市场'})
+  assert(await sharing.isChecked())
+  await studio.locator('dialog[open]').getByText('确认').click()
+  await studio.getByRole('heading',{name:'确认分享工作流'}).waitFor()
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'share.png')})
+  await studio.locator('.zs-dependency-dialog').getByText('取消').click()
+  await sharing.uncheck()
   await studio.locator('dialog[open]').getByText('确认').click()
   await studio.getByText('版本已保存').waitFor()
   const library = studio.getByRole('button',{name:'添加节点',exact:true}).first()
@@ -421,7 +440,7 @@ try {
     await page.evaluate(()=>{
       const click=HTMLAnchorElement.prototype.click
       HTMLAnchorElement.prototype.click=function() {
-        if(this.hash.startsWith('#zhishu-chat=')) window.chatOpenUrl=this.href
+        if(this.hash.startsWith('#gallery_ticket=')) window.chatOpenUrl=this.href
         else click.call(this)
       }
     })
@@ -437,14 +456,14 @@ try {
       await external.getByText('Workflow complete',{exact:true}).waitFor()
       assert.equal(new URL(external.url()).hash,'')
       const catalog=external.getByRole('link',{name:'应用广场'})
-      const opened=external.waitForEvent('popup')
       await catalog.click()
-      const gallery=await opened
-      await gallery.waitForURL('**/workflows')
-      await gallery.locator('.catalog-login,.workflow-catalog').waitFor()
-      await gallery.close()
-      await external.getByText('Workflow complete',{exact:true}).waitFor()
+      await external.waitForURL('**/workflows')
+      await external.locator('.workflow-catalog').getByText('Second chatbot').click()
+      await external.locator('.shared-chat').getByText('Second chatbot').first().waitFor()
       await external.setViewportSize({width:390,height:810})
+      await external.reload()
+      await external.locator('.shared-chat').waitFor()
+      if(!await catalog.isVisible())await external.getByRole('button',{name:'对话历史',exact:true}).click()
       await external.getByRole('link',{name:'应用广场'}).waitFor()
     } finally {await browser.close()}
     if(process.env.ZHISHU_SCREENSHOTS) {
@@ -461,7 +480,11 @@ try {
   assert.equal(await page.locator('.zs-switch').getByText('本地').getAttribute('aria-pressed'),'true')
   await page.locator('.zs-categories').getByText('工作流',{exact:true}).click()
   await page.locator('.zs-draft').getByText('QA draft edited').waitFor()
+  assert.equal(await page.getByText('创建工作流发布快照').count(),0)
+  await page.locator('.zs-draft').filter({hasText:'QA Child'}).getByText('分享到市场').click()
+  await page.locator('.zs-dependency-dialog').getByText('取消').click()
   await page.locator('.zs-categories').getByText('技能',{exact:true}).click()
+  await page.locator('.zs-draft').first().waitFor({state:'detached'})
   await exact('创建技能').click()
   const dialog=page.locator('dialog.zs-resource-modal')
   await dialog.locator('input[type=file]').setInputFiles({name:'qa-skill.zip',mimeType:'application/zip',buffer:Buffer.from(zip_base64,'base64')})
@@ -480,6 +503,7 @@ try {
   if(process.env.ZHISHU_SCREENSHOTS)await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'resources.png')})
   await exact('保存到本地').click()
   await page.locator('.zs-resource').getByText('查天气',{exact:true}).waitFor()
+  await page.locator('.zs-resource').getByText('分享到市场').waitFor()
   await page.locator('.zs-categories').getByText('MCP',{exact:true}).click()
   await exact('创建MCP').click()
   await dialog.getByLabel('传输协议').selectOption('sse')
@@ -498,6 +522,7 @@ try {
   await dialog.getByText('20',{exact:true}).waitFor()
   await exact('保存到本地').click()
   await page.locator('.zs-resource').getByText('示例服务',{exact:true}).waitFor()
+  await page.locator('.zs-resource').getByText('分享到市场').waitFor()
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'local.png')})
   await exact('管理').click()
   await dialog.getByText('Authorization',{exact:false}).waitFor()
@@ -512,17 +537,32 @@ try {
   await exact('切换版本').click()
   await page.getByText('example-mcp · v1.0.0',{exact:true}).waitFor()
   await page.locator('.zs-categories').getByText('技能',{exact:true}).click()
+  await page.locator('.zs-resource').filter({hasText:'qa-skill'}).getByRole('button',{name:'管理'}).click()
+  await dialog.getByText('QA preview').first().waitFor()
+  await dialog.getByRole('button',{name:'help.md'}).click()
+  await dialog.getByText('QA guide').waitFor()
+  await dialog.getByRole('button',{name:'关闭'}).click()
   page.once('dialog',d=>d.accept())
   await page.locator('.zs-resource').getByRole('button',{name:'移除'}).click()
   await page.locator('.zs-resource').getByText('qa-skill',{exact:true}).waitFor({state:'hidden'})
-  await exact('Harness 可用').click()
-  await exact('/zhishu-platform').waitFor()
+  await exact('/zhishu-platform').or(page.locator('.zs-resource-list [role=alert]')).first().waitFor()
+  assert.deepEqual(await page.locator('.zs-resource-list [role=alert]').allTextContents(),[])
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'skills.png')})
+  console.log('visible skills',await page.locator('.zs-native').count())
+  await exact('Harness 可用').click()
+  await exact('/zhishu-platform').click()
+  await dialog.getByRole('heading',{name:'智枢平台操作手册'}).waitFor()
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'skill-detail.png')})
+  await dialog.getByRole('button',{name:'源文件'}).click()
+  await dialog.locator('pre').filter({hasText:'name: zhishu-platform'}).waitFor()
+  await dialog.getByRole('button',{name:'关闭'}).click()
   await page.locator('.zs-switch').getByText('市场').click()
   assert.equal(await page.locator('.zs-categories button').count(),5)
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'market.png')})
   await exact('QA skill').click()
   await page.getByText('QA preview').first().waitFor()
+  await page.getByRole('button',{name:'help.md'}).click()
+  await page.getByText('QA guide').waitFor()
   await exact('安装').click()
   await page.getByText('已安装 · 1.0').waitFor()
   await exact('移除').click()
@@ -605,6 +645,13 @@ try {
   assert(chats >= 2 && loaded, 'Expected the packaged skill result in the follow-up request')
   console.log('skill and chat verified')
   await account()
+  await tab('资源管理')
+  await exact('/zhishu-platform').waitFor()
+  await exact('Harness 可用').click()
+  await exact('/zhishu-platform').click()
+  await dialog.getByRole('heading',{name:'智枢平台操作手册'}).waitFor()
+  await dialog.getByRole('button',{name:'关闭'}).click()
+  await tab('平台账号')
   await exact('退出登录').click()
   await exact('登录智枢').waitFor()
   assert.equal(await page.evaluate(async () => (await fetch('/api/zhishu/platform', {
