@@ -26,15 +26,15 @@ export function useChat() {
   const [turns, setTurns] = useState([])
   const [draft, setDraft] = useState('')
   const [files, setFiles] = useState([])
-  const [session, reset] = useState(0)
+  const [session, reset] = useState(()=>crypto.randomUUID())
   return { turns, draft, setDraft, files, setFiles, session,
-    restore(rows) { setDraft(''); setFiles([]); setTurns(rows); reset(n=>n+1) },
+    restore(rows) { setDraft(''); setFiles([]); setTurns(rows); reset(crypto.randomUUID()) },
     begin(query, previous) {
       setTurns(old => [...old.map((turn,i) => i === old.length-1 ? {...turn,...previous} : turn),
         { query, files, id:crypto.randomUUID() }])
       setDraft(''); setFiles([])
     },
-    clear() { setDraft(''); setFiles([]); setTurns([]); reset(n=>n+1) },
+    clear() { setDraft(''); setFiles([]); setTurns([]); reset(crypto.randomUUID()) },
   }
 }
 

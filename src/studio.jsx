@@ -136,7 +136,7 @@ function Editor({ initial, catalog, et, t, leave, published }) {
     const chatting = !node && doc.app.mode === 'advanced-chat'
     const history = chatting ? chat.turns.map((turn,i) => i===chat.turns.length-1 && !single ? {...turn,...current} : turn)
       .filter(turn=>turn.state==='succeeded').slice(-100).map(turn=>({query:turn.query,answer:turn.text})) : []
-    const guid = await studio('debug', { ...await save(), inputs, node, pool, files, history })
+    const guid = await studio('debug', { ...await save(), inputs, node, pool, files, history, conversation:chatting?chat.session:undefined })
     if (chatting) {
       chat.begin(inputs['sys.query'],single ? {} : current)
       setQuery(inputs['sys.query'])
@@ -389,40 +389,10 @@ function Icon({ label, icon: Glyph, ...props }) {
   return <button type="button" aria-label={label} title={label} {...props}><Glyph size={16}/></button>
 }
 
-export function RunLogs({row,hosted=false,t}) {
-  const [open,toggle]=useState(false)
-  const [logs,setLogs]=useState(null)
-  const [error,report]=useState('')
-  const [index,select]=useState(0)
-  useEffect(()=>{
-    if(!open) return
-    let active=true
-    report(''); setLogs(null); select(0)
-    const request=hosted ? call('GET','/workflow-apps/'+row.id+'/runs?steps=1').then(data=>data.items) : studio('logs',{id:row.id})
-    request.then(data=>{if(active)setLogs(data)},e=>{if(active)report(e.message)})
-    return ()=>{active=false}
-  },[open,row.id,hosted])
-  const run=logs?.[index]
-  const pretty=value=>typeof value==='string'?value:JSON.stringify(value,null,2)
-  return <>
-    <button className="zs-log-trigger" title={t('logs')} onClick={()=>toggle(true)}><History size={14}/>{t('logs')}</button>
-    {open && <Modal open className="zs-logs" title={row.name+' · '+t('logs')} closeLabel={t('close')} onClose={()=>toggle(false)}>
-      {error ? <p role="alert">{error}</p> : !run ? <p>{t(logs?'empty':'loadingData')}</p> :
-        <div className="zs-log-body"><nav>{logs.map((item,i)=><button key={item.id} onClick={()=>select(i)} aria-pressed={index===i}>
-          {new Date(item.created_at).toLocaleString()}<small>{t(item.state)}</small></button>)}</nav>
-          <section key={run.id}><strong>{t(run.state)}</strong> {run.finished_at && (new Date(run.finished_at)-new Date(run.started_at||run.created_at))+' ms'}
-            {run.error && <p role="alert">{pretty(run.error)}</p>}
-            <h4>{t('logIn')}</h4><pre>{pretty(run.inputs)}</pre>
-            {run.steps?.map((step,i)=><details key={i}><summary>{step.title} · {t(step.state)} {step.elapsed!=null ? step.elapsed+' ms' :
-              step.startedAt && step.finishedAt && (new Date(step.finishedAt)-new Date(step.startedAt))+' ms'}</summary>
-              <pre>{pretty(step)}</pre></details>)}
-            <h4>{t('logOut')}</h4><pre>{pretty(run.outputs)}</pre>
-          </section></div>}
-    </Modal>}
-  </>
-}
+import { RunLogs } from './logs.jsx'
+export { RunLogs }
 
-export function LocalWorkflows({ t, editorT, setEditing, published }) {
+export function LocalWorkflows({ t, editorT, setEditing, published, query='' }) {
   const [list, loaded] = useState(null)
   const [draft, open] = useState(null)
   const [error, report] = useState('')
@@ -446,6 +416,7 @@ export function LocalWorkflows({ t, editorT, setEditing, published }) {
   useEffect(() => { void show('list') }, [])
   if (draft) return <Editor initial={draft} catalog={list} t={t} et={editorT} published={published}
     leave={() => { open(null); setEditing(false); void show('list') }}/>
+  const drafts=list?.drafts.filter(row=>row.name.toLowerCase().includes(query.trim().toLowerCase()))
   if (!list && error) return <div role="alert">{error}</div>
   return <div className="zs-page">
     <div className="zs-row"><h2>{t('local')}</h2>
@@ -458,8 +429,8 @@ export function LocalWorkflows({ t, editorT, setEditing, published }) {
       <button className="zs-primary" disabled={busy || !list} onClick={() => {setTemplate('');report('');modal(true)}}><Plus size={14}/>{t('create')}</button>
     </div>
     {error && !creating && <p role="alert">{error}</p>}
-    {list && !list.drafts.length && <p>{t('emptyDraft')}</p>}
-    <div className="zs-grid">{list?.drafts.map(row => <div className="zs-draft" key={row.id}>
+    {list && !drafts.length && <p>{t(query?'empty':'emptyDraft')}</p>}
+    <div className="zs-grid">{drafts?.map(row => <div className="zs-draft" key={row.id}>
       <button className="zs-item" onClick={() => show('open', { id: row.id })}><AppIcon value={row.icon}/>
         <span><strong>{row.name}</strong></span><small>{new Date(row.updated).toLocaleString()}</small></button>
       <RunLogs row={row} t={t}/>

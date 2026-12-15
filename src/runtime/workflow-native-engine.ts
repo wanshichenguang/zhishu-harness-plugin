@@ -39,6 +39,7 @@ export interface NativeNodeResult {
 
 /** Model, tool and record owners supplied by the platform runner. */
 export interface NativeGraphOptions {
+  observeInput?: (execution:string, key:string, value:JsonValue|undefined) => void
   inputs: Fields
   system?: Fields
   environment?: readonly { name: string; value: JsonValue }[]
@@ -185,7 +186,11 @@ export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphO
           inputs: options.inputs, executionId, attempt, signal: nodeSignal, outputBytes: options.outputBytes,
           ...options.workspace !== undefined ? { workspace: options.workspace } : {},
           ...options.files ? { files: options.files } : {}, ...options.conversation ? { conversation: options.conversation } : {},
-          read: selector => vars.read(selector),
+          read: selector => {
+            const value=vars.read(selector)
+            options.observeInput?.(executionId,selector.join('.'),value)
+            return value
+          },
           write: (selector, value) => {
             vars.write(selector, value)
             if (selector[0] === 'conversation' && selector[1]) {

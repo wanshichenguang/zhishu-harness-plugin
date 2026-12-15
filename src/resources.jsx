@@ -6,7 +6,7 @@ import {parse} from 'yaml'
 
 export function LocalResources({kind,query,revision,t,Glyph}) {
   const [data,load]=useState(null),[creating,create]=useState(false),[busy,wait]=useState(false),[error,report]=useState('')
-  const title=t(kind==='prompt'?'promptType':kind)
+  const title=t(kind==='workflow'?'workflowSnapshot':kind==='prompt'?'promptType':kind)
   async function refresh(action,row){
     report('');wait(true)
     try{
@@ -15,7 +15,7 @@ export function LocalResources({kind,query,revision,t,Glyph}) {
     }catch(e){report(e.message)}finally{wait(false)}
   }
   useEffect(()=>{void refresh()},[revision])
-  const rows=data?.installed.filter(r=>r.kind===kind && [r.slug,r.name,r.description].join(' ').toLowerCase().includes(query.toLowerCase()))
+  const rows=data?.installed.filter(r=>r.kind===kind && (kind!=='workflow'||r.own||!r.draftId) && [r.slug,r.name,r.description].join(' ').toLowerCase().includes(query.toLowerCase()))
   return <>
     <div className="zs-row"><h2>{title} · {rows?.length??0}</h2>
       <button className="zs-primary" disabled={!data||busy} onClick={()=>create(true)}><Plus size={15}/>{t('newResource')+title}</button></div>
@@ -38,8 +38,8 @@ export function LocalResources({kind,query,revision,t,Glyph}) {
   </>
 }
 
-export const resourceZh={marketTab:'市场',localTab:'本地',newResource:'创建',resourceName:'资源名称',resourceKey:'唯一标识',saveLocal:'保存到本地',uploadZip:'选择或拖入技能 ZIP',serverUrl:'服务地址',schemaLabel:'OpenAPI 描述',operations:'可用工具',invalidSpec:'请检查 OpenAPI 3 描述和 HTTPS 服务地址',submitReview:'提交发布',pendingReview:'审核中',fromMarket:'市场拉取',localOnly:'本地创建',sharedResource:'已发布',reviewConfirm:'将此版本上传到资源市场，审核通过后公开。',contentLabel:'内容',chooseDraft:'工作室工作流',pickFile:'导入文件',reviewCheck:'更新审核状态',badZip:'请选择不超过 2 MB 的 ZIP 文件'}
-export const resourceEn={marketTab:'Market',localTab:'Local',newResource:'Create ',resourceName:'Resource name',resourceKey:'Identifier',saveLocal:'Save locally',uploadZip:'Choose or drop a skill ZIP',serverUrl:'Server URL',schemaLabel:'OpenAPI schema',operations:'Available tools',invalidSpec:'Check your OpenAPI 3 schema and HTTPS server URL',submitReview:'Submit for review',pendingReview:'In review',fromMarket:'From market',localOnly:'Local',sharedResource:'Published',reviewConfirm:'Upload this version for public listing after review?',contentLabel:'Content',chooseDraft:'Studio workflow',pickFile:'Import file',reviewCheck:'Check review',badZip:'Select a ZIP of at most 2 MB'}
+export const resourceZh={workflowSnapshot:'工作流发布快照',marketTab:'市场',localTab:'本地',newResource:'创建',resourceName:'资源名称',resourceKey:'唯一标识',saveLocal:'保存到本地',uploadZip:'选择或拖入技能 ZIP',serverUrl:'服务地址',schemaLabel:'OpenAPI 描述',operations:'可用工具',invalidSpec:'请检查 OpenAPI 3 描述和 HTTPS 服务地址',submitReview:'提交发布',pendingReview:'审核中',fromMarket:'市场拉取',localOnly:'本地创建',sharedResource:'已发布',reviewConfirm:'将此版本上传到资源市场，审核通过后公开。',contentLabel:'内容',chooseDraft:'工作室工作流',pickFile:'导入文件',reviewCheck:'更新审核状态',badZip:'请选择不超过 2 MB 的 ZIP 文件'}
+export const resourceEn={workflowSnapshot:'Workflow snapshots',marketTab:'Market',localTab:'Local',newResource:'Create ',resourceName:'Resource name',resourceKey:'Identifier',saveLocal:'Save locally',uploadZip:'Choose or drop a skill ZIP',serverUrl:'Server URL',schemaLabel:'OpenAPI schema',operations:'Available tools',invalidSpec:'Check your OpenAPI 3 schema and HTTPS server URL',submitReview:'Submit for review',pendingReview:'In review',fromMarket:'From market',localOnly:'Local',sharedResource:'Published',reviewConfirm:'Upload this version for public listing after review?',contentLabel:'Content',chooseDraft:'Studio workflow',pickFile:'Import file',reviewCheck:'Check review',badZip:'Select a ZIP of at most 2 MB'}
 
 Object.assign(resourceZh,{exampleSpec:'使用示例',authSpec:'此工具需要认证，暂只支持免认证接口',rejectedResource:'已退回',withdrawnResource:'已下架',mcpHint:'Streamable HTTP · 仅托管运行',badFile:'请选择 2 MB 以内的 JSON 或 YAML 文件'})
 Object.assign(resourceEn,{exampleSpec:'Use example',authSpec:'This tool requires authentication. Only public endpoints are supported.',rejectedResource:'Rejected',withdrawnResource:'Withdrawn',mcpHint:'Streamable HTTP · Hosted runs only',badFile:'Choose JSON or YAML up to 2 MB'})

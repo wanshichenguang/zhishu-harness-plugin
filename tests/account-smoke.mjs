@@ -67,6 +67,13 @@ const server = createServer(async (req, res) => {
   }]})
   if (path === '/workflow-apps/' + app.id) return reply(app)
   const runPath='/workflow-apps/'+app.id+'/runs'
+  if(path===runPath+'?steps=1') return reply({items:[{id:app.id,conversation_id:app.id,created_at:new Date().toISOString(),
+    state:'succeeded',inputs:{'sys.query':'Hosted test'},outputs:{answer:'Done'}}]})
+  if(path===runPath+'/'+app.id+'/costs?page=1')return reply({summary:{requests:1},items:[{id:'test',model:'qa-log-model',workflow_execution_id:'inv-1',input_tokens:12,output_tokens:16}]})
+  if(path===runPath+'/'+app.id+'/events'){
+    res.writeHead(200,{'Content-Type':'text/event-stream'})
+    return res.end('event: workflow\ndata: '+JSON.stringify({kind:'node',seq:1,data:{index:0,node:{title:'Hosted trace',executionId:'inv-1',state:'succeeded',outputs:{value:123}}}})+'\n\n')
+  }
   const run={id:app.id,conversation_id:app.id,inputs:{'sys.query':'QA request'},state:'running',outputs:{}}
   if(path===runPath) {
     assert.equal(req.headers.authorization,'Bearer dsh-chat.mock')
@@ -340,7 +347,15 @@ try {
   await preview.locator('.zs-question img').click()
   await preview.locator('.zs-zoom img').click()
   await studio.getByText('运行日志',{exact:true}).click()
-  await studio.locator('.zs-log-body nav button').nth(1).waitFor()
+  await studio.locator('.zl-message').nth(1).waitFor()
+  assert.equal(await studio.locator('.zl-list nav button').count(),1)
+  await studio.locator('.zl-message').first().click()
+  await studio.locator('.zl-step summary').first().click()
+  await studio.locator('.zl-step[open] pre').first().waitFor()
+  if(process.env.ZHISHU_SCREENSHOTS)await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'trace.png')})
+  await studio.locator('.zl-message').nth(1).click()
+  await studio.locator('.zl-tabs').getByText('运行详情').click()
+  await studio.locator('.zl-field').getByText(/Test preview image/).first().waitFor()
   await page.keyboard.press('Escape')
   if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'chat-preview.png')})
   await preview.getByRole('button',{name:'新对话'}).click()
@@ -360,6 +375,10 @@ try {
   await failure.waitFor({state:'hidden'})
   await studio.locator('.zs-bar button').first().click()
   await exact('QA draft edited').waitFor()
+  await page.locator('.zs-log-card .zs-log-trigger').first().click()
+  await page.locator('.zl-step').getByText('Hosted trace',{exact:true}).click()
+  await page.locator('.zl-attempt summary').filter({hasText:'qa-log-model'}).first().waitFor()
+  await page.keyboard.press('Escape')
   await page.locator('.zs-draft').filter({hasText:'QA draft edited'}).filter({hasText:'📚'}).first().waitFor()
   await page.locator('.zs-grid .zs-item').filter({hasText:'Example chatbot'}).filter({hasText:'🔍'}).filter({hasText:'版本 2'}).waitFor()
   if (process.env.ZHISHU_SCREENSHOTS) await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'workflows.png')})
@@ -406,6 +425,9 @@ try {
   await exact('Example chatbot').waitFor()
   await tab('资源管理')
   await page.locator('.zs-switch').getByText('本地').click()
+  await page.locator('.zs-categories').getByText('工作流',{exact:true}).click()
+  await page.locator('.zs-draft').getByText('QA draft edited').waitFor()
+  await page.locator('.zs-categories').getByText('技能',{exact:true}).click()
   await exact('创建技能').click()
   const dialog=page.locator('dialog.zs-resource-modal')
   await dialog.locator('input[type=file]').setInputFiles({name:'qa-skill.zip',mimeType:'application/zip',buffer:Buffer.from(zip_base64,'base64')})

@@ -1,6 +1,7 @@
 /** Only platform operations used by the installed panels are exposed to the owner. */
 const routes = {
   GET: [
+    /^\/workflow-apps\/[a-f0-9-]{36}\/runs\/[a-f0-9-]{36}\/(?:events|costs)$/,
     /^\/workflow-apps\/[a-f0-9-]{36}\/conversations(?:\/[a-f0-9-]{36})?$/,
     /^\/knowledge\/collections\/\d+\/wiki$/,
     /^\/model-requests$/,
@@ -71,6 +72,9 @@ export function platformRoute(capture, expire) {
           await response.body?.cancel()
           await expire(grant)
           return new Response(null, { status: 401 })
+        }
+        if (response.ok && location.endsWith('/events')) {
+          return new Response(response.body,{headers:{'Content-Type':'text/event-stream','Cache-Control':'no-store'}})
         }
         if (response.ok && location.startsWith('/knowledge/assets/')) {
           const asset = await readAsset(response)

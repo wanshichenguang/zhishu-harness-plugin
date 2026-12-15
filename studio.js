@@ -1840,7 +1840,11 @@ async function runNativeGraph(graph, options) {
           ...options.workspace !== void 0 ? { workspace: options.workspace } : {},
           ...options.files ? { files: options.files } : {},
           ...options.conversation ? { conversation: options.conversation } : {},
-          read: (selector2) => vars.read(selector2),
+          read: (selector2) => {
+            const value = vars.read(selector2);
+            options.observeInput?.(executionId, selector2.join("."), value);
+            return value;
+          },
           write: (selector2, value) => {
             vars.write(selector2, value);
             if (selector2[0] === "conversation" && selector2[1]) {
@@ -2418,7 +2422,7 @@ async function model(grant, payload, signal, chunk, images) {
   }
   return { text, usage, ...payload.json_schema ? { structured_output: JSON.parse(text) } : {} };
 }
-async function previewAgent(node2, inputs, grant, request2, resource2, abort, chunk, workspace, nested, history) {
+async function previewAgent(node2, inputs, grant, request2, resource2, abort, chunk, workspace, nested, history, trace) {
   const { tool, mcp, workflow } = node2.resources;
   if (node2.model.provider !== "platform") throw new Error("\u8BF7\u9009\u62E9\u667A\u67A2\u5E73\u53F0\u6A21\u578B");
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node2.timeout_seconds * 1e3)]);
@@ -2454,10 +2458,10 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
       });
     }
     workspace.bind(node2.resources.skill.map((key) => node2.skill_assets[key]), available, signal);
-    return agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available, history);
+    return agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available, history, trace);
   });
 }
-async function agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available, history) {
+async function agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available, history, trace) {
   const { skill, knowledge = [] } = node2.resources;
   const render2 = (text) => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference2) => {
     const mapping = node2.variables?.find((item) => item.value_selector.join(".") === reference2);
@@ -2485,27 +2489,39 @@ async function agentLoop(node2, inputs, grant, request2, resource2, signal, chun
   const params = node2.model.completion_params ?? {};
   const prepared = await grant.adapter.prepareCall("zhishu", node2.model.name, signal);
   const steps = [];
+  trace.system = system;
+  trace.tools = tools;
+  trace.rounds = [];
   for (let step = 0; step < node2.max_steps; step++) {
     signal.throwIfAborted();
     let text = "", reasoning = "";
     const calls = [];
-    for await (const item of prepared.stream({
-      model: node2.model.name,
-      system,
-      messages,
-      tools,
-      signal,
-      temperature: params.temperature,
-      maxTokens: params.max_tokens,
-      reasoningEffort: params.reasoning_effort
-    })) {
-      if (item.type === "text-delta") {
-        text += item.text;
-        chunk?.(item.text);
+    const round = { started: Date.now(), messageCount: messages.length, calls: [] };
+    trace.messages = messages;
+    trace.rounds.push(round);
+    try {
+      for await (const item of prepared.stream({
+        model: node2.model.name,
+        system,
+        messages,
+        tools,
+        signal,
+        temperature: params.temperature,
+        maxTokens: params.max_tokens,
+        reasoningEffort: params.reasoning_effort
+      })) {
+        if (item.type === "text-delta") {
+          text += item.text;
+          chunk?.(item.text);
+        }
+        if (item.type === "reasoning-delta") reasoning += item.text;
+        if (item.type === "usage") round.usage = item.usage;
+        if (item.type === "tool-call-delta") calls.push({ type: "tool-call", name: item.name, id: item.id, arguments: item.argumentsDelta });
+        if (text.length + reasoning.length > outputBytes || calls.length > 16) throw new Error("Agent \u8F93\u51FA\u8FC7\u957F");
       }
-      if (item.type === "reasoning-delta") reasoning += item.text;
-      if (item.type === "tool-call-delta") calls.push({ type: "tool-call", name: item.name, id: item.id, arguments: item.argumentsDelta });
-      if (text.length + reasoning.length > outputBytes || calls.length > 16) throw new Error("Agent \u8F93\u51FA\u8FC7\u957F");
+    } finally {
+      round.elapsed = Date.now() - round.started;
+      round.text = text;
     }
     if (!calls.length) {
       return { text, steps };
@@ -2517,6 +2533,8 @@ async function agentLoop(node2, inputs, grant, request2, resource2, signal, chun
     ] });
     for (const call of calls) {
       let result;
+      const invoked = { id: call.id, name: call.name, arguments: call.arguments, started: Date.now() };
+      round.calls.push(invoked);
       try {
         const args = z16.record(z16.string(), z16.json()).parse(JSON.parse(call.arguments));
         const target = available.get(call.name);
@@ -2530,10 +2548,14 @@ async function agentLoop(node2, inputs, grant, request2, resource2, signal, chun
           result = await searchKnowledge({ query, dataset_ids: knowledge, source: "agent" }, request2, outputBytes, signal);
         } else throw new Error("Agent \u8BF7\u6C42\u4E86\u672A\u914D\u7F6E\u7684\u5DE5\u5177");
       } catch (error) {
+        invoked.error = String(error.message).slice(0, 350);
+        invoked.elapsed = Date.now() - invoked.started;
         signal.throwIfAborted();
         if (error instanceof SandboxUncertainError) throw error;
         result = { error: String(error.message).slice(0, 350) };
       }
+      invoked.elapsed = Date.now() - invoked.started;
+      invoked.result = result;
       steps.push({ name: call.name, arguments: call.arguments, result });
       messages.push({ role: "tool", toolCallId: call.id, content: [{ type: "text", text: JSON.stringify(result) }] });
       if (Buffer.byteLength(JSON.stringify(messages)) > outputBytes) throw new Error("Agent \u4E0A\u4E0B\u6587\u8FC7\u957F");
@@ -2563,9 +2585,12 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
   }
   const pool = z16.array(z16.object({ selector: z16.array(z16.string()).min(2), value: z16.json() })).parse(args.pool ?? []);
   const id2 = randomUUID3();
+  const conversation = args.node ? id2 : z16.uuid().parse(args.conversation ?? id2);
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(3e5)]);
   const events = [];
+  const requests = /* @__PURE__ */ new Map();
+  const values = /* @__PURE__ */ new Map();
   const result = { state: "running" };
   const workspace = previewWorkspace(request2, id2);
   const approvals = /* @__PURE__ */ new Map();
@@ -2604,15 +2629,19 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
   let children = 0;
   function execute(graph2, workflow, inputs2, chain, signal2) {
     const root = chain.length === 1;
-    const nested = async (key, doc, values, lifetime) => {
+    const nested = async (key, doc, values2, lifetime) => {
       lifetime.throwIfAborted();
       if (chain.includes(key)) throw new Error("\u5B50\u5DE5\u4F5C\u6D41\u5B58\u5728\u5FAA\u73AF\u5F15\u7528");
       if (chain.length >= 5 || ++children > 32) throw new Error("\u5B50\u5DE5\u4F5C\u6D41\u8D85\u8FC7\u9884\u89C8\u9650\u5236");
       const yaml = await attachSkills(key, platformWorkflowSource(workflowEngineSource(doc)));
       lifetime.throwIfAborted();
-      return execute(workflowGraph(yaml, values, false), doc.workflow, values, [...chain, key], lifetime);
+      return execute(workflowGraph(yaml, values2, false), doc.workflow, values2, [...chain, key], lifetime);
     };
     return runNativeGraph(graph2, {
+      observeInput(execution, key, value) {
+        if (!values.has(execution)) values.set(execution, /* @__PURE__ */ Object.create(null));
+        values.get(execution)[key] = value ?? null;
+      },
       inputs: inputs2,
       signal: signal2,
       node: root ? args.node : void 0,
@@ -2623,21 +2652,38 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
       event: root ? event : (name, data) => {
         if (name.startsWith("NodeRun")) event(name, { ...data, node_id: chain.slice(1).join("/") + "/" + data.node_id });
       },
-      system: { query: inputs2["sys.query"] ?? "", workflow_id: chain.at(-1), workflow_run_id: id2, user_id: grant.user.id },
+      system: { query: inputs2["sys.query"] ?? "", conversation_id: conversation, workflow_id: chain.at(-1), workflow_run_id: id2, user_id: grant.user.id },
       environment: workflow.environment_variables,
       files: root ? files : [],
       conversation: { variables: workflow.conversation_variables, history: root && !args.node ? history : [] },
       async call(nodeId, executionId, service, payload, chunk, childSignal) {
-        const abort = childSignal ?? signal2;
-        if (service === "http") return httpNode(payload, abort, approve, outputBytes);
-        if (service === "knowledge") return { result: await searchKnowledge(payload, request2, outputBytes, abort) };
-        if (service === "code") return (await request2("/code/execute", "POST", payload, abort)).outputs;
-        if (service === "llm") return model(grant, payload, abort, chunk, images);
-        if (service === "agent") {
-          const data = agentNodeSchema.parse(graph2.nodes.find((row) => row.id === nodeId).data);
-          return previewAgent(data, payload.inputs, grant, request2, resource2, abort, chunk, workspace, nested, root && !args.node ? history : []);
+        const attempts = requests.get(executionId) ?? [];
+        requests.set(executionId, attempts);
+        const trace = { service, started: Date.now() };
+        if (service === "llm") Object.assign(trace, { model: payload.model, parameters: payload.parameters, messages: payload.messages });
+        else if (service === "agent") Object.assign(trace, { inputs: payload.inputs, model: graph2.nodes.find((row) => row.id === nodeId)?.data.model });
+        else if (service === "code") trace.inputs = payload.inputs;
+        attempts.push(trace);
+        try {
+          const abort = childSignal ?? signal2;
+          if (service === "http") return await httpNode(payload, abort, approve, outputBytes);
+          if (service === "knowledge") {
+            trace.inputs = payload;
+            return { result: await searchKnowledge(payload, request2, outputBytes, abort) };
+          }
+          if (service === "code") return (await request2("/code/execute", "POST", payload, abort)).outputs;
+          if (service === "llm") return await model(grant, payload, abort, chunk, images);
+          if (service === "agent") {
+            const data = agentNodeSchema.parse(graph2.nodes.find((row) => row.id === nodeId).data);
+            return await previewAgent(data, payload.inputs, grant, request2, resource2, abort, chunk, workspace, nested, root && !args.node ? history : [], trace);
+          }
+          throw new Error("\u8BF7\u4F7F\u7528\u5E73\u53F0\u8FD0\u884C\u6B64\u8282\u70B9\uFF1A" + service);
+        } catch (e) {
+          trace.error = e.message;
+          throw e;
+        } finally {
+          trace.elapsed = Date.now() - trace.started;
         }
-        throw new Error("\u8BF7\u4F7F\u7528\u5E73\u53F0\u8FD0\u884C\u6B64\u8282\u70B9\uFF1A" + service);
       }
     });
   }
@@ -2661,25 +2707,36 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
       for (const { name, data, time } of events) {
         if (!name.startsWith("NodeRun") || !data.id) continue;
         const start = steps.get(data.id)?.start ?? time;
+        const attempts = requests.get(data.id);
         steps.set(data.id, {
+          ...data,
+          attempts,
+          values: values.get(data.id),
           title: data.node_title,
           start,
           elapsed: time - start,
-          error: data.error?.slice?.(0, 300),
-          state: name === "NodeRunSucceededEvent" ? "succeeded" : name === "NodeRunStartedEvent" ? result.state : "failed"
+          error: data.error ?? (name === "NodeRunStartedEvent" ? result.error : void 0),
+          state: name === "NodeRunSucceededEvent" ? "succeeded" : name === "NodeRunStartedEvent" ? result.state : name === "NodeRunExceptionEvent" ? "exception" : "failed"
         });
       }
-      const excerpt = (value) => JSON.stringify(value, (key, item) => /password|token|secret|authorization|base64/i.test(key) ? "\u2026" : item)?.slice(0, 4e3);
-      record3(local.id, {
+      const log = {
         id: id2,
+        conversation_id: conversation,
         created_at: started,
         finished_at: Date.now(),
         state: result.state,
         error: result.error,
-        inputs: excerpt(inputs),
-        outputs: excerpt(result.outputs),
-        steps: [...steps.values()].slice(0, 200)
-      });
+        inputs,
+        outputs: result.outputs,
+        steps: [...steps.values()],
+        version_id: local.hash,
+        files,
+        pool,
+        history,
+        node: args.node,
+        warning: result.warning
+      };
+      record3(local.id, JSON.parse(JSON.stringify(log, (key, value) => /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key) ? "\u2026" : value)));
     } catch {
       result.warning = "\u672C\u6B21\u8FD0\u884C\u65E5\u5FD7\u672A\u4FDD\u5B58";
     }
@@ -3416,6 +3473,11 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
   };
 }
 
+// src/model-defaults.ts
+function modelDefaults(maxTokens) {
+  return { temperature: 0.7, max_tokens: Math.min(maxTokens || 2e4, 2e4) };
+}
+
 // src/app-icon.js
 function appIcon(value) {
   const icon = typeof value?.icon === "string" ? { type: value.icon_type ?? "emoji", value: value.icon, background: value.icon_background } : value?.icon ?? value;
@@ -3583,9 +3645,18 @@ function openStudio(ctx, grant, expire) {
     );
     return data.data;
   }
+  function executable(local) {
+    const doc = expandCalls(structuredClone(local.document), (key) => draft(key).document, [local.id]);
+    for (const { data } of doc.workflow.graph.nodes) {
+      if (!["llm", "dsh-agent"].includes(data.type) || !data.model) continue;
+      const model3 = grant.catalog.find((m) => m.id === data.model.name);
+      data.model.completion_params = { ...modelDefaults(model3?.maxTokens), ...data.model.completion_params };
+    }
+    return doc;
+  }
   const localStore = localResources({ db, grant, request: request2, resource: resource2, bindSkill, workflow(key) {
     const doc = draft(key);
-    const source = exportWorkflowDsl(expandCalls(doc.document, (k) => draft(k).document, [key]));
+    const source = exportWorkflowDsl(executable(doc));
     workflowGraph(platformWorkflowSource(source), {}, false, "save");
     return source;
   } });
@@ -3645,7 +3716,7 @@ function openStudio(ctx, grant, expire) {
   async function publish(args) {
     const local = draft(args.id);
     if (local.hash !== args.hash) fail2("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
-    const compiled = expandCalls(local.document, (key) => draft(key).document, [local.id]);
+    const compiled = executable(local);
     const source = exportWorkflowDsl(compiled);
     workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, "save");
     const access = z18.enum(["local", "owner", "signed-in"]).parse(args.access);
@@ -3880,11 +3951,17 @@ function openStudio(ctx, grant, expire) {
           return true;
         }
         case "logs":
-          return db.prepare("SELECT body FROM previews WHERE draft=? ORDER BY started DESC").all(id.parse(args.id)).map((row) => JSON.parse(row.body));
+          return db.prepare(`SELECT json_remove(body,'$.steps','$.history','$.pool','$.files') AS summary
+          FROM previews WHERE draft=? ORDER BY started DESC`).all(id.parse(args.id)).map((row) => JSON.parse(row.summary));
+        case "trace": {
+          const row = db.prepare("SELECT body FROM previews WHERE draft=? AND id=?").get(id.parse(args.id), id.parse(args.run));
+          if (!row) fail2("\u8FD0\u884C\u65E5\u5FD7\u5DF2\u8FC7\u671F");
+          return JSON.parse(row.body);
+        }
         case "debug": {
           const local = draft(args.id);
           if (local.hash !== args.hash) fail2("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
-          local.document = expandCalls(local.document, (key) => draft(key).document, [local.id]);
+          local.document = executable(local);
           return debugGraph(local, args, grant, request2, runs, resource2, attachSkills, record3);
         }
         case "stream": {

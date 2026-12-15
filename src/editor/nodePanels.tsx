@@ -39,11 +39,14 @@ function EndPanel() {
 }
 
 interface Message { role: 'system' | 'user' | 'assistant'; text: string; edition_type?: string }
+import {modelDefaults} from '../model-defaults.ts'
 function ModelSettings() {
   const { node, models, readonly, t, update } = usePanel()
   const model=record(node.data.model)
   const choice=models?.groups.find(g=>g.id===model.provider)?.models.find(m=>m.id===model.name)
   const params = record(model.completion_params)
+  const defaults=modelDefaults(choice?.maxTokens)
+  const [editing,setEditing]=useState('')
   const levels=choice?.reasoning?.efforts ?? []
   const labels:Record<string,string>={off:t('effortOff'),none:t('effortOff'),minimal:t('effortMinimal'),low:t('effortLow'),
     medium:t('effortMedium'),high:t('effortHigh'),xhigh:t('effortExtra'),max:t('effortMax'),ultra:t('effortUltra')}
@@ -59,11 +62,13 @@ function ModelSettings() {
     <summary>{t('modelSettings')}</summary>
     <label className={css.field}>{t('temperature')}
       <input className={css.input} type="number" step="0.1" min="0" max="2" readOnly={readonly}
-        value={typeof params.temperature === 'number' ? params.temperature : ''} onChange={e=>setParam('temperature',e.target.valueAsNumber)}/>
+        value={typeof params.temperature === 'number' ? params.temperature : editing==='temperature'?'':defaults.temperature}
+        onBlur={()=>setEditing('')} onChange={e=>{setEditing('temperature');setParam('temperature',e.target.valueAsNumber)}}/>
     </label>
     <label className={css.field}>{t('maxTokens')}
       <input className={css.input} type="number" min="1" max={choice?.maxTokens} readOnly={readonly}
-        value={typeof params.max_tokens === 'number' ? params.max_tokens : ''} onChange={e=>setParam('max_tokens',e.target.valueAsNumber)}/>
+        value={typeof params.max_tokens === 'number' ? params.max_tokens : editing==='max_tokens'?'':defaults.max_tokens}
+        onBlur={()=>setEditing('')} onChange={e=>{setEditing('max_tokens');setParam('max_tokens',e.target.valueAsNumber)}}/>
     </label>
     {levels.length>0 && <label className={css.field}>{t('effort')}
       <select className={css.select} aria-label={t('effort')} disabled={readonly} value={effective} onChange={e=>setParam('reasoning_effort',e.target.value)}>

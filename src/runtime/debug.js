@@ -43,7 +43,7 @@ async function model(grant, payload, signal, chunk, images) {
   return { text, usage, ...(payload.json_schema ? { structured_output: JSON.parse(text) } : {}) }
 }
 
-async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history) {
+async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history, trace) {
   const { tool, mcp, workflow } = node.resources
   if (node.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node.timeout_seconds * 1000)])
@@ -75,11 +75,11 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
       })
     }
     workspace.bind(node.resources.skill.map(key => node.skill_assets[key]), available, signal)
-    return agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history)
+    return agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace)
   })
 }
 
-async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history) {
+async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace) {
   const { skill, knowledge = [] } = node.resources
   const render = text => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference) => {
     const mapping = node.variables?.find(item => item.value_selector.join('.') === reference)
@@ -104,16 +104,28 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
   const params=node.model.completion_params ?? {}
   const prepared = await grant.adapter.prepareCall('zhishu', node.model.name, signal)
   const steps = []
+  trace.system=system
+  trace.tools=tools
+  trace.rounds=[]
   for (let step = 0; step < node.max_steps; step++) {
     signal.throwIfAborted()
     let text = '', reasoning = ''
     const calls = []
+    const round={started:Date.now(),messageCount:messages.length,calls:[]}
+    trace.messages=messages
+    trace.rounds.push(round)
+    try {
     for await (const item of prepared.stream({ model: node.model.name, system, messages, tools, signal,
       temperature:params.temperature, maxTokens:params.max_tokens, reasoningEffort:params.reasoning_effort })) {
       if (item.type === 'text-delta') { text += item.text; chunk?.(item.text) }
       if (item.type === 'reasoning-delta') reasoning += item.text
+      if (item.type === 'usage') round.usage=item.usage
       if (item.type === 'tool-call-delta') calls.push({ type: 'tool-call', name: item.name, id: item.id, arguments: item.argumentsDelta })
       if (text.length + reasoning.length > outputBytes || calls.length > 16) throw new Error('Agent 输出过长')
+    }
+    } finally {
+      round.elapsed=Date.now()-round.started
+      round.text=text
     }
     if (!calls.length) {
       return { text, steps }
@@ -122,6 +134,8 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
       { type:'text', text }, ...calls] })
     for (const call of calls) {
       let result
+      const invoked={id:call.id,name:call.name,arguments:call.arguments,started:Date.now()}
+      round.calls.push(invoked)
       try {
         const args = z.record(z.string(), z.json()).parse(JSON.parse(call.arguments))
         const target = available.get(call.name)
@@ -135,10 +149,14 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
           result = await searchKnowledge({ query, dataset_ids: knowledge, source: 'agent' }, request, outputBytes, signal)
         } else throw new Error('Agent 请求了未配置的工具')
       } catch (error) {
+        invoked.error=String(error.message).slice(0,350)
+        invoked.elapsed=Date.now()-invoked.started
         signal.throwIfAborted()
         if (error instanceof SandboxUncertainError) throw error
         result = { error: String(error.message).slice(0, 350) }
       }
+      invoked.elapsed=Date.now()-invoked.started
+      invoked.result=result
       steps.push({ name: call.name, arguments: call.arguments, result })
       messages.push({ role:'tool', toolCallId: call.id, content: [{ type:'text', text:JSON.stringify(result) }] })
       if (Buffer.byteLength(JSON.stringify(messages)) > outputBytes) throw new Error('Agent 上下文过长')
@@ -170,9 +188,12 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   }
   const pool = z.array(z.object({ selector: z.array(z.string()).min(2), value: z.json() })).parse(args.pool ?? [])
   const id = randomUUID()
+  const conversation=args.node?id:z.uuid().parse(args.conversation??id)
   const controller = new AbortController()
   const signal = AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(300000)])
   const events = []
+  const requests=new Map()
+  const values=new Map()
   const result = { state: 'running' }
   const workspace = previewWorkspace(request, id)
   const approvals = new Map()
@@ -215,25 +236,42 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       return execute(workflowGraph(yaml,values,false), doc.workflow, values, [...chain,key], lifetime)
     }
     return runNativeGraph(graph, {
+    observeInput(execution,key,value){
+      if(!values.has(execution))values.set(execution,Object.create(null))
+      values.get(execution)[key]=value??null
+    },
     inputs, signal, node: root ? args.node : undefined, pool:root ? pool : [], outputBytes, parallelism: 4, iterationItems: 1000,
     event:root ? event : (name,data) => {
       if (name.startsWith('NodeRun')) event(name,{...data,node_id:chain.slice(1).join('/') + '/' + data.node_id})
     },
-    system: { query: inputs['sys.query'] ?? '', workflow_id:chain.at(-1), workflow_run_id: id, user_id: grant.user.id },
+    system: { query: inputs['sys.query'] ?? '', conversation_id:conversation, workflow_id:chain.at(-1), workflow_run_id: id, user_id: grant.user.id },
     environment: workflow.environment_variables,
     files:root ? files : [],
     conversation: { variables: workflow.conversation_variables, history:root && !args.node ? history : [] },
     async call(nodeId, executionId, service, payload, chunk, childSignal) {
+      const attempts=requests.get(executionId)??[]
+      requests.set(executionId,attempts)
+      const trace={service,started:Date.now()}
+      if(service==='llm')Object.assign(trace,{model:payload.model,parameters:payload.parameters,messages:payload.messages})
+      else if(service==='agent')Object.assign(trace,{inputs:payload.inputs,model:graph.nodes.find(row=>row.id===nodeId)?.data.model})
+      else if(service==='code')trace.inputs=payload.inputs
+      attempts.push(trace)
+      try {
       const abort = childSignal ?? signal
-      if (service === 'http') return httpNode(payload,abort,approve,outputBytes)
-      if (service === 'knowledge') return { result: await searchKnowledge(payload, request, outputBytes, abort) }
+      if (service === 'http') return await httpNode(payload,abort,approve,outputBytes)
+      if (service === 'knowledge') {
+        trace.inputs=payload
+        return { result: await searchKnowledge(payload, request, outputBytes, abort) }
+      }
       if (service === 'code') return (await request('/code/execute', 'POST', payload, abort)).outputs
-      if (service === 'llm') return model(grant, payload, abort, chunk, images)
+      if (service === 'llm') return await model(grant, payload, abort, chunk, images)
       if (service === 'agent') {
         const data = agentNodeSchema.parse(graph.nodes.find(row => row.id === nodeId).data)
-        return previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [])
+        return await previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [],trace)
       }
       throw new Error('请使用平台运行此节点：' + service)
+      } catch(e){trace.error=e.message;throw e}
+      finally{trace.elapsed=Date.now()-trace.started}
     },
     })
   }
@@ -252,13 +290,15 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       for (const {name,data,time} of events) {
         if (!name.startsWith('NodeRun') || !data.id) continue
         const start = steps.get(data.id)?.start ?? time
-        steps.set(data.id,{title:data.node_title,start,elapsed:time-start,error:data.error?.slice?.(0,300),
-          state:name==='NodeRunSucceededEvent'?'succeeded':name==='NodeRunStartedEvent'?result.state:'failed'})
+        const attempts=requests.get(data.id)
+        steps.set(data.id,{...data,attempts,values:values.get(data.id),title:data.node_title,start,elapsed:time-start,
+          error:data.error??(name==='NodeRunStartedEvent'?result.error:undefined),
+          state:name==='NodeRunSucceededEvent'?'succeeded':name==='NodeRunStartedEvent'?result.state:name==='NodeRunExceptionEvent'?'exception':'failed'})
       }
-      const excerpt = value => JSON.stringify(value, (key, item) =>
-        /password|token|secret|authorization|base64/i.test(key) ? '…' : item)?.slice(0,4000)
-      record(local.id,{id,created_at:started,finished_at:Date.now(),state:result.state,error:result.error,
-        inputs:excerpt(inputs),outputs:excerpt(result.outputs),steps:[...steps.values()].slice(0,200)})
+      const log={id,conversation_id:conversation,created_at:started,finished_at:Date.now(),state:result.state,error:result.error,
+        inputs,outputs:result.outputs,steps:[...steps.values()],version_id:local.hash,files,pool,history,node:args.node,warning:result.warning}
+      record(local.id,JSON.parse(JSON.stringify(log,(key,value)=>
+        /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key)?'…':value)))
     } catch { result.warning = '本次运行日志未保存' }
     notify()
   })

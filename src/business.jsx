@@ -3,8 +3,9 @@ import { useEffect, useRef, useState } from 'react'
 import { Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, BookOpen, Plug, Wrench, TextQuote, Workflow } from 'lucide-react'
 import { LocalWorkflows, MarketInstall, AppIcon, RunLogs } from './studio.jsx'
 import {LocalResources, resourceZh, resourceEn} from './resources.jsx'
+import {logZh,logEn} from './logs.jsx'
 
-export const businessZh = { ...chatZh,
+export const businessZh = { ...chatZh,...logZh,
   docChat:'文档总结',webChat:'网页抓取整理',infoDescription:'描述',imageUrl:'图片地址',pickTemplate:'创建工作流',
   basicChatHint:'由模型直接回答用户的问题。',blankChatHint:'空白画布，只有开始节点。',agentChatHint:'由 Agent 回复消息，可挂载工具和技能。',
   knowledgeChatHint:'先检索知识库，再依据检索到的内容回答。',docChatHint:'上传文档，提取正文并整理成要点摘要。',webChatHint:'抓取一个网址的内容，整理成简短摘要。',
@@ -12,7 +13,7 @@ export const businessZh = { ...chatZh,
   logs:'运行日志', logIn:'输入', logOut:'输出', manage:'管理已安装',
   usage: '使用记录', tokens: '输入 / 输出', cost: '实际费用', time: '时间', modelName: '模型', state: '状态',
   leaveRun: '任务仍在平台运行，离开会关闭当前进度页。确定离开？',
-  ...resourceZh, gallery: '应用广场', market: '资源管理', plan: '方案起草', mine: '已托管工作流', search: '搜索',
+  ...resourceZh, gallery: '应用广场', market: '资源管理', mine: '已托管工作流', search: '搜索',
   empty: '暂无符合条件的项目', run: '运行', cancel: '停止', back: '返回', open: '打开 Chatbot',
   loadingData: '正在读取…', offline: '请先在「平台账号」登录智枢。', previous: '上一页', next: '下一页',
   skill: '技能', mcp: 'MCP', tool: '工具', promptType: '提示词', download: '使用人数',
@@ -20,7 +21,7 @@ export const businessZh = { ...chatZh,
   needsChat: '请在 Chatbot 中上传文件。', again: '新对话', version: '版本',
   reviewCommand: 'Agent 请求执行以下命令', allowOnce: '允许一次', denyOnce: '拒绝', answerNow: '提交回答', skipQuestion: '跳过', enterAnswer: '输入回答',
 }
-export const businessEn = { ...chatEn,
+export const businessEn = { ...chatEn,...logEn,
   docChat:'Document summary',webChat:'Web digest',infoDescription:'Description',imageUrl:'Image URL',pickTemplate:'Create workflow',
   basicChatHint:'Answer with a language model.',blankChatHint:'Start with a single Start node.',agentChatHint:'An Agent with tools and skills.',
   knowledgeChatHint:'Answer using retrieved passages.',docChatHint:'Extract and summarize an uploaded file.',webChatHint:'Fetch and summarize a web page.',
@@ -28,7 +29,7 @@ export const businessEn = { ...chatEn,
   logs:'Run logs', logIn:'Input', logOut:'Output', manage:'Manage installed',
   usage: 'Usage', tokens: 'Input / output', cost: 'Cost', time: 'Time', modelName: 'Model', state: 'Status',
   leaveRun: 'The run will continue on the platform. Leave this progress view?',
-  ...resourceEn, gallery: 'Apps', market: 'Resources', plan: 'Design', mine: 'Hosted workflows', search: 'Search',
+  ...resourceEn, gallery: 'Apps', market: 'Resources', mine: 'Hosted workflows', search: 'Search',
   empty: 'No matching items', run: 'Run', cancel: 'Stop', back: 'Back', open: 'Open Chatbot',
   loadingData: 'Loading…', offline: 'Sign in to Zhishu under Platform account.', previous: 'Previous', next: 'Next',
   skill: 'Skills', mcp: 'MCP', tool: 'Tools', promptType: 'Prompts', download: 'Users',
@@ -46,7 +47,7 @@ export async function call(method, path, body, signal) {
     const data = await response.json().catch(() => ({}))
     throw Object.assign(new Error(data.message || 'HTTP ' + response.status), { status: response.status })
   }
-  return response.json()
+  return path.endsWith('/events')?response.body:response.json()
 }
 
 export const knowledgeProps = {
@@ -172,6 +173,7 @@ export function Business({ tab, t, running, setRunning, editorT }) {
   const {data:catalog} = useData(tab === 'workflow' && !editing && !selected && data?.items?.some(row=>!row.icon)
     ? '/workflow-apps/catalog' : null,revision)
   const icons = new Map(catalog?.items?.map(row=>[row.id,row.icon]))
+  const workspace=market&&local&&kind==='workflow'
   return <>
     {tab === 'workflow' && !selected && <LocalWorkflows t={t} editorT={editorT} setEditing={setEditing}
       published={() => refresh(value => value + 1)}/>}
@@ -193,7 +195,8 @@ export function Business({ tab, t, running, setRunning, editorT }) {
         <Glyph size={16}/>{t(key === 'prompt' ? 'promptType' : key)}
       </button>)}
     </nav>}
-    {market && local ? <LocalResources key={kind} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/> : error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
+    {workspace?null:
+      market && local ? <LocalResources key={kind} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/> : error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
       : !data ? <p role="status">{t('loadingData')}</p>
       : selected ? market ? <><h2>{selected.name} · {selected.version}</h2><p>{selected.description}</p>
         <MarketInstall selected={selected} t={t}/>
@@ -210,5 +213,8 @@ export function Business({ tab, t, running, setRunning, editorT }) {
           <button aria-label={t('previous')} disabled={page === 1} onClick={() => go(page-1)}><ChevronLeft size={16}/></button>
           {page}<button aria-label={t('next')} disabled={page * 20 >= data.total} onClick={() => go(page+1)}><ChevronRight size={16}/></button>
         </div>}</>}
-  </div>}</>
+  </div>}
+  {workspace&&<LocalWorkflows key={revision} t={t} editorT={editorT} setEditing={setEditing} published={()=>{}} query={filter}/>}
+  {workspace&&!editing&&<div className="zs-page"><LocalResources key={revision} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/></div>}
+  </>
 }

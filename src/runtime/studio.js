@@ -15,6 +15,7 @@ import { workflowGraph } from './workflow-graph.ts'
 import { debugGraph } from './debug.js'
 import { childSchema, expandCalls } from './children.js'
 import { localResources } from './resources.js'
+import { modelDefaults } from '../model-defaults.ts'
 import { resolveMcp } from './mcp.js'
 import { appIcon } from '../app-icon.js'
 import { searchKnowledge } from './workflow-knowledge.ts'
@@ -146,9 +147,18 @@ function openStudio(ctx, grant, expire) {
       String(data.message || '平台请求失败').slice(0, 300), data.data?.reason)
     return data.data
   }
+  function executable(local){
+    const doc=expandCalls(structuredClone(local.document),key=>draft(key).document,[local.id])
+    for(const {data} of doc.workflow.graph.nodes){
+      if(!['llm','dsh-agent'].includes(data.type)||!data.model)continue
+      const model=grant.catalog.find(m=>m.id===data.model.name)
+      data.model.completion_params={...modelDefaults(model?.maxTokens),...data.model.completion_params}
+    }
+    return doc
+  }
   const localStore=localResources({db,grant,request,resource,bindSkill,workflow(key) {
     const doc=draft(key)
-    const source=exportWorkflowDsl(expandCalls(doc.document,k=>draft(k).document,[key]))
+    const source=exportWorkflowDsl(executable(doc))
     workflowGraph(platformWorkflowSource(source),{},false,'save')
     return source
   }})
@@ -196,7 +206,7 @@ function openStudio(ctx, grant, expire) {
   async function publish(args) {
     const local = draft(args.id)
     if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
-    const compiled=expandCalls(local.document,key=>draft(key).document,[local.id])
+    const compiled=executable(local)
     const source = exportWorkflowDsl(compiled)
     workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, 'save')
     const access = z.enum(['local','owner','signed-in']).parse(args.access)
@@ -380,11 +390,17 @@ function openStudio(ctx, grant, expire) {
           db.prepare('DELETE FROM installed WHERE id=?').run(key)
           return true
         }
-        case 'logs': return db.prepare('SELECT body FROM previews WHERE draft=? ORDER BY started DESC').all(id.parse(args.id)).map(row=>JSON.parse(row.body))
+        case 'logs': return db.prepare(`SELECT json_remove(body,'$.steps','$.history','$.pool','$.files') AS summary
+          FROM previews WHERE draft=? ORDER BY started DESC`).all(id.parse(args.id)).map(row=>JSON.parse(row.summary))
+        case 'trace': {
+          const row=db.prepare('SELECT body FROM previews WHERE draft=? AND id=?').get(id.parse(args.id),id.parse(args.run))
+          if(!row)fail('运行日志已过期')
+          return JSON.parse(row.body)
+        }
         case 'debug': {
           const local = draft(args.id)
           if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
-          local.document=expandCalls(local.document,key=>draft(key).document,[local.id])
+          local.document=executable(local)
           return debugGraph(local, args, grant, request, runs, resource, attachSkills, record)
         }
         case 'stream': {

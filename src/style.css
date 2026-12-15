@@ -29,7 +29,7 @@
   border:1px solid var(--zs-line); border-radius:8px; box-shadow:0 12px 45px #20372e0c,0 2px 6px #20372e05 }
 .zs-sign { height:46px; width:46px; margin:auto }
 .zs-login h1 { margin:14px 0 26px; text-align:center; font-size:22px; font-weight:650 }
-.zs-login label,.zs-plan label { font-weight:550; font-size:13px; margin-bottom:7px }
+.zs-login label { font-weight:550; font-size:13px; margin-bottom:7px }
 .zs-input { display:flex; align-items:center; padding-left:12px; min-width:0; gap:10px; margin-bottom:18px; border:1px solid var(--zs-line); border-radius:7px; color:var(--zs-muted) }
 .zs-input:focus-within { border-color:var(--zs-accent); box-shadow:0 0 0 3px var(--zs-tint) }
 .zs-input input { flex:1; min-width:0; height:42px; border:0; outline:none; background:none; font:inherit; color:var(--dsw-alias-label-primary,CanvasText); padding:0 }
@@ -56,11 +56,6 @@
 .zs-models ul { margin-top:12px; padding:0; overflow:auto; max-height:184px }
 .zs-models li { padding:8px 0; font-size:13px; gap:10px; border-bottom:1px solid var(--zs-line) }
 .zs-models li svg { color:var(--zs-muted) }
-.zs-plan { max-width:790px!important }
-.zs-choice { display:inline-flex; padding:3px; margin:20px 0; background:var(--zs-soft); border-radius:7px }
-.zs-choice button { border:none!important }
-.zs-choice [aria-pressed=true] { background:var(--zs-paper); color:var(--zs-accent); box-shadow:0 1px 3px #0001 }
-.zs-plan .zs-primary { justify-self:end }
 .zs-page h2 { font-size:16px; font-weight:600; margin:0 auto 0 0; }
 .zs-page p, .zs-page small { opacity:.76; line-height:1.6 }
 .zs-page :where(input,select,button,textarea), .zs-menu button { max-width:100%; min-width:0; font:inherit; color:inherit; background:transparent; border:1px solid #8885; border-radius:6px; padding:7px 10px; }
@@ -94,13 +89,6 @@
 .zs-log-card {display:grid;position:relative;min-width:0}
 .zs-grid :is(.zs-log-card,.zs-draft) .zs-item small:last-of-type {padding-right:90px}
 .zs-grid .zs-log-trigger {position:absolute;bottom:10px;right:10px;border:none;font-size:12px;color:var(--zs-accent)}
-.zs-grid dialog.zs-logs {width:min(880px,92vw)}
-.zs-log-body {display:grid;grid-template-columns:minmax(135px,30%) minmax(0,1fr);height:min(560px,65vh);gap:16px}
-.zs-log-body>* {overflow:auto;overflow-wrap:anywhere}
-.zs-log-body nav button {width:100%;border:0;flex-wrap:wrap;justify-content:space-between}
-.zs-log-body nav button[aria-pressed=true] {background:#0a93751c}
-.zs-log-body summary {cursor:pointer;padding:8px 0}
-.zs-log-body pre {white-space:pre-wrap;overflow-wrap:anywhere}
 .zs-grid .zs-draft .zs-item { padding-right:48px; min-height:106px }
 .zs-grid .zs-draft>button:last-child {position:absolute;right:10px;top:12px;border:0;color:var(--zs-muted)}
 .zs-grid .zs-item strong { overflow-wrap:anywhere }
@@ -160,7 +148,6 @@
   .zs-item > small { grid-column:2; grid-row:2 }
 }
 .zs-main dialog:modal {width:min(560px,92vw);max-width:92vw;padding:24px;box-sizing:border-box}
-.zs-main dialog.zs-logs:modal {width:min(960px,94vw);max-width:94vw}
 .zs-main dialog:modal>.zs-row:first-child {margin-bottom:20px}
 .zs-main dialog:modal .zs-fields {gap:16px}
 .zs-main dialog:modal .zs-fields label {gap:8px}

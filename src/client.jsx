@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Workflow, Database, LayoutGrid, Blocks, PenLine, CircleUserRound, Mail, LockKeyhole, Eye, EyeOff, ArrowRight, Network, RefreshCw, LogOut, Server, Cpu, Clock3, CalendarDays, MessageSquarePlus } from 'lucide-react'
+import { Workflow, Database, LayoutGrid, Blocks, CircleUserRound, Mail, LockKeyhole, Eye, EyeOff, ArrowRight, Network, RefreshCw, LogOut, Server, Cpu, Clock3, CalendarDays } from 'lucide-react'
 import { KnowledgePage } from './knowledge/KnowledgePage.tsx'
 import * as knowledge from './knowledge/knowledge-locales.ts'
 import { Business, Usage, businessZh, businessEn, knowledgeProps } from './business.jsx'
@@ -9,35 +9,27 @@ import { studioEn, studioZh } from './studio.jsx'
 const id = 'zhishu-platform'
 const zh = { ...businessZh, ...studioZh,
   welcome: '登录智枢平台', emailHint: '请输入邮箱地址', passwordHint: '请输入密码', reveal: '显示密码', conceal: '隐藏密码',
-  connected:'已连接', accountTitle:'账号与用量', serverLabel:'平台地址', compose:'起草方案',
+  connected:'已连接', accountTitle:'账号与用量', serverLabel:'平台地址',
   account: '平台账号', email: '邮箱', password: '密码', signIn: '登录智枢', signOut: '退出登录',
   retry: '刷新', loading: '正在连接…', rejected: '登录失败，请检查邮箱和密码。',
   error: '暂时无法连接智枢平台，请重试。', quota: '额度', short: '5 小时', week: '7 天',
   reserved: '预占', remaining: '剩余', used: '已用', limit: '上限', models: '可用模型', none: '暂无数据',
-  title: '智枢', workflow: '工作流', knowledge: '知识库', draft: '在对话中起草',
-  workflowLabel: '工作流需求', knowledgeLabel: '检索需求',
-  workflowExample: '例如：并行检索原问题和改写问题，合并去重后总结答案并标明来源。',
-  knowledgeExample: '例如：为含有图表的检修文档设计分段策略和召回测试。',
-  prompt: '请使用 zhishu-platform 技能设计以下方案，列出需要确认的配置和验收用例。',
+  title: '智枢', workflow: '工作流', knowledge: '知识库',
 }
 const en = { ...businessEn, ...studioEn,
   welcome:'Sign in to Zhishu', emailHint:'Email address', passwordHint:'Password', reveal:'Show password', conceal:'Hide password',
-  connected:'Connected', accountTitle:'Account and usage', serverLabel:'Server', compose:'Draft a plan',
+  connected:'Connected', accountTitle:'Account and usage', serverLabel:'Server',
   account: 'Platform account', email: 'Email', password: 'Password', signIn: 'Sign in to Zhishu', signOut: 'Sign out',
   retry: 'Refresh', loading: 'Connecting…', rejected: 'Sign-in failed. Check your email and password.',
   error: 'Cannot reach Zhishu. Try again.', quota: 'Quota', short: '5 hours', week: '7 days',
   reserved: 'Reserved', remaining: 'Remaining', used: 'Used', limit: 'Limit', models: 'Available models', none: 'No data',
-  title: 'Zhishu', workflow: 'Workflows', knowledge: 'Knowledge', draft: 'Draft in chat',
-  workflowLabel: 'Workflow requirements', knowledgeLabel: 'Retrieval requirements',
-  workflowExample: 'Search the original and rewritten questions in parallel, remove duplicates and cite sources.',
-  knowledgeExample: 'Plan chunking and retrieval tests for maintenance documents with diagrams.',
-  prompt: 'Use the zhishu-platform skill to design this solution. Include configuration decisions and test cases.',
+  title: 'Zhishu', workflow: 'Workflows', knowledge: 'Knowledge',
 }
 
 const Mark = () => <Network size={17} aria-hidden="true"/>
-const tabs = { workflow:Workflow, knowledge:Database, gallery:LayoutGrid, market:Blocks, plan:PenLine, account:CircleUserRound }
+const tabs = { workflow:Workflow, knowledge:Database, gallery:LayoutGrid, market:Blocks, account:CircleUserRound }
 
-export const inject = ['slots', 'locale', 'uiWorkspace']
+export const inject = ['slots', 'locale']
 export function apply(ctx) {
   ctx.effect(() => {
     const style = document.createElement('style')
@@ -55,8 +47,6 @@ export function apply(ctx) {
     const [tab, setTab] = useState('workflow')
     const [running, setRunning] = useState(false)
     const [visible, reveal] = useState(false)
-    const [kind, select] = useState('workflow')
-    const [drafts, update] = useState({ workflow: '', knowledge: '' })
     const [account, show] = useState(null)
     const [busy, wait] = useState(true)
     const [error, report] = useState('')
@@ -74,7 +64,6 @@ export function apply(ctx) {
           if (signal?.aborted) return
           show(next)
           if (action === 'login' || !next.user) { reveal(false); setTab('account') }
-          if (!next.user) update({ workflow:'', knowledge:'' })
         }
       } catch {
         if (!signal?.aborted) report('error')
@@ -87,7 +76,6 @@ export function apply(ctx) {
       void send('status', undefined, controller.signal)
       return () => controller.abort()
     }, [])
-    const value = drafts[kind]
     const online = !!account?.user
     const display = account?.user?.name || account?.user?.email
     const alert = error && <div role="alert">{t(error)}</div>
@@ -98,27 +86,12 @@ export function apply(ctx) {
       <nav className="zs-nav" aria-label={t('title')}>
         <span className="zs-brand"><span><Mark/></span>{t('title')}</span>
         {Object.entries(tabs).map(([key, Icon]) =>
-          <button type="button" key={key} className={'zs-nav-' + key} disabled={!online && !['account','plan'].includes(key)}
+          <button type="button" key={key} className={'zs-nav-' + key} disabled={!online && key !== 'account'}
             aria-pressed={tab === key} onClick={() => {
               if (tab !== key && (!running || window.confirm(t('leaveRun')))) setTab(key)
             }}><Icon size={16}/>{t(key)}</button>)}
       </nav>
-      {tab === 'plan' ? <section className="zs-page zs-plan">
-        <h2>{t('compose')}</h2>
-        <div className="zs-choice">{['workflow','knowledge'].map(key =>
-          <button key={key} type="button" aria-pressed={kind === key} onClick={() => select(key)}>{t(key)}</button>)}</div>
-        <form className="zs-fields" onSubmit={event => {
-          event.preventDefault()
-          if (value.trim()) ctx.uiWorkspace.startSession(undefined, {
-            prompt: [t('prompt'), t(kind + 'Label'), value.trim()].join('\n'), whenDraftExists:'append',
-          })
-        }}>
-          <label htmlFor={id}>{t(kind + 'Label')}</label>
-          <textarea id={id} rows={8} value={value} placeholder={t(kind + 'Example')}
-            onChange={e => update({ ...drafts, [kind]:e.target.value })}/>
-          <button className="zs-primary" disabled={!value.trim()}><MessageSquarePlus size={16}/>{t('draft')}</button>
-        </form>
-      </section> : !online ?
+      {!online ?
         <div className="zs-entry">
           <form className="zs-login" onSubmit={event => {
             event.preventDefault()
