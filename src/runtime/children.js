@@ -64,14 +64,15 @@ export function expandCalls(doc, load, chain, budget={left:100}) {
     const source=load(key)
     const {inputs,outputs}=childSchema(source)
     const fields=call.data.inputs??[]
-    const legacy=!call.data.inputs&&call.data.query_variable_selector
-    if(!legacy && (JSON.stringify(outputs)!==JSON.stringify(call.data.outputs)||fields.length!==inputs.length||
-      fields.some((f,i)=>f.name!==inputs[i].name||f.type!==inputs[i].type||f.required!==inputs[i].required)))
+    const results=call.data.outputs??[]
+    if(results.length!==outputs.length||outputs.some(o=>!results.some(r=>r.name===o.name&&r.type===o.type))||
+      fields.length!==inputs.length||inputs.some(input=>!fields.some(f=>
+        f.name===input.name&&f.type===input.type&&f.required===input.required)))
       throw Error(source.app.name+'：输入或输出已变化，请重新绑定工作流')
     const available=availableVariables(graph,call.id,{environment:doc.workflow.environment_variables??[],conversation:doc.workflow.conversation_variables??[]})
     const bindings=new Map()
     for(const input of inputs){
-      const selected=fields.find(f=>f.name===input.name)?.value_selector??(input.name==='sys.query'?legacy:null)
+      const selected=fields.find(f=>f.name===input.name)?.value_selector
       if(!selected?.length){
         if(input.required)throw Error(source.app.name+'：请绑定 '+input.label)
         continue
@@ -85,11 +86,14 @@ export function expandCalls(doc, load, chain, budget={left:100}) {
     const g=child.workflow.graph
     const start=g.nodes.find(n=>n.data.type==='start')
     const live=downstream(g,start.id)
-    budget.left-=g.nodes.length
+    budget.left-=source.workflow.graph.nodes.length
     if (budget.left<0) throw new Error('子工作流展开后节点过多')
     const reply=g.nodes.find(n=>live.has(n.id)&&['answer','end'].includes(n.data.type))
     const prefix=call.id+'_'
     const ids=new Map(g.nodes.map((n,i)=>[n.id,prefix+i]))
+    for(const input of inputs)if(!bindings.has(input.name)&&!input.name.startsWith('sys.')){
+      bindings.set(input.name,[ids.get(start.id),'output'])
+    }
     const remap=([id,field,...rest])=>{
       const name=id===start.id?field:id==='sys'?'sys.'+field:null
       if(name&&bindings.has(name))return [...bindings.get(name),...rest]
@@ -103,9 +107,6 @@ export function expandCalls(doc, load, chain, budget={left:100}) {
       let data=rewrite(n.data,remap)
       if(n===start){
         data={type:'template-transform',template:'{{ "" }}',variables:[]}
-        for(const input of inputs)if(!bindings.has(input.name)&&!input.name.startsWith('sys.')){
-          bindings.set(input.name,[ids.get(start.id),'output'])
-        }
       }
       if (n===reply) {
         const named=data.outputs??[]
@@ -116,7 +117,7 @@ export function expandCalls(doc, load, chain, budget={left:100}) {
           return '{{ '+variable+' }}'
         })
         data={type:'template-transform',template,variables}
-        const groups=outputs.map(({name,type})=>({group_name:legacy&&name==='answer'?'output':name,output_type:type,
+        const groups=outputs.map(({name,type})=>({group_name:name,output_type:type,
           variables:[n.data.type==='answer'&&name==='answer'?[ids.get(reply.id),'output']:named.find(o=>o.variable===name).value_selector]}))
         nodes.push({...call,data:{title:call.data.title,type:'variable-aggregator',variables:[],output_type:'any',
           advanced_settings:{group_enabled:true,groups}}})

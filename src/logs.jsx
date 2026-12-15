@@ -2,8 +2,7 @@ import {useEffect,useState,useMemo} from 'react'
 import {createParser} from 'eventsource-parser'
 import {History,ChevronRight,ArrowLeft,MessageSquare,RefreshCw,Clock3,Search} from 'lucide-react'
 import {Modal,MarkdownText} from './controls.jsx'
-import {studio} from './studio.jsx'
-import {call} from './business.jsx'
+import {studio,call} from './requests.js'
 import './logs.css'
 
 export function RunLogs({row,hosted=false,t}){
@@ -76,8 +75,8 @@ function group(rows){
     const id=row.conversation_id||row.id
     const turns=groups.get(id)??[]
     const inputs=decoded(row.inputs),outputs=decoded(row.outputs)
-    turns.push({...row,inputs,outputs,question:pretty(inputs?.['sys.query']||inputs?.query||inputs),
-      answer:pretty(outputs?.answer??outputs)})
+    turns.push({...row,inputs,outputs,question:row.question??pretty(inputs?.['sys.query']||inputs?.query||inputs),
+      answer:row.answer??pretty(outputs?.answer??outputs)})
     groups.set(id,turns)
   }
   return [...groups].map(([id,turns])=>({id,turns:turns.reverse(),latest:turns.at(-1)}))
@@ -117,6 +116,12 @@ function Data({title,value}){
 function State({state,t}){
   return <span className="zl-state" data-state={state}>{t(state)}</span>
 }
+function Disclosure({className,initial=false,title,children}){
+  const [open,setOpen]=useState(initial)
+  return <details className={className} open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>{title}</summary>{open&&children()}
+  </details>
+}
 function Attempts({step,t}){
   return <>
     {step.attempts?.map((trace,index)=><details className="zl-attempt" key={index} open={index===step.attempts.length-1}>
@@ -127,8 +132,8 @@ function Attempts({step,t}){
       <Data title="System" value={trace.system}/>
       {trace.tools?.length>0&&<details><summary>{t('tool')} · {trace.tools.length}</summary><pre>{pretty(trace.tools)}</pre></details>}
       {!trace.rounds&&<Data title="Messages" value={trace.messages}/>}
-      {trace.rounds?.map((round,i)=><details key={i} className="zl-attempt">
-        <summary>#{i+1} · {elapsed(round.elapsed)} · {t('tool')} {round.calls.length}</summary>
+      {trace.rounds?.map((round,i)=><Disclosure key={i} className="zl-attempt"
+        title={<>#{i+1} · {elapsed(round.elapsed)} · {t('tool')} {round.calls.length}</>}>{()=><>
         <Data title="Messages" value={trace.messages.slice(0,round.messageCount)}/>
         <Data title={t('logOut')} value={round.text}/>
         <Data title="Tokens" value={round.usage}/>
@@ -137,7 +142,7 @@ function Attempts({step,t}){
           <Data title={t('traceError')} value={tool.error}/>
           <Data title={t('toolResult')} value={tool.result}/>
         </details>)}
-      </details>)}
+      </>}</Disclosure>)}
     </details>)}
     {(step.messages??step.agent?.messages)?.map((message,i)=><details key={i} className="zl-attempt">
       <summary>#{i+1} · {message.role} {message.toolCallId}</summary><pre>{pretty(message)}</pre>
@@ -160,7 +165,7 @@ function Details({app,turn,t,back}){
     const controller=new AbortController(),signal=controller.signal
     const show=data=>{if(!signal.aborted)set(data)}
     if(!turn.payload_deleted_at){
-      const request=app.hosted?hostedTrace(app.id,turn,signal,show):studio('trace',{id:app.id,run:turn.id}).then(show)
+      const request=app.hosted?hostedTrace(app.id,turn,signal,show):studio('trace',{id:app.id,run:turn.id},signal).then(show)
       request.catch(e=>{if(!signal.aborted)report(e.message)})
       if(app.hosted)loadCosts(app.id,turn.id,signal).then(rows=>{if(!signal.aborted)bill(rows)},e=>{
         if(!signal.aborted)report(t('cost')+' · '+e.message)
@@ -189,9 +194,9 @@ function Details({app,turn,t,back}){
         {detail&&!steps.length&&<p>{t('traceEmpty')}</p>}
         {steps.map((step,index)=>{
           const result=step.node_run_result??step
-          return <details className="zl-step" key={index} open={step.state==='failed'||undefined}>
-            <summary><ChevronRight size={14}/><small>{index+1}</small><strong>{step.title??step.node_title}</strong>
-              <small>{elapsed(step.elapsed??duration(step.startedAt,step.finishedAt))}</small><State state={step.state} t={t}/></summary>
+          return <Disclosure className="zl-step" key={index} initial={step.state==='failed'}
+            title={<><ChevronRight size={14}/><small>{index+1}</small><strong>{step.title??step.node_title}</strong>
+              <small>{elapsed(step.elapsed??duration(step.startedAt,step.finishedAt))}</small><State state={step.state} t={t}/></>}>{()=>
             <div><small>{step.node_id||step.id}</small>
               <Data title={t('traceError')} value={step.error}/><Data title={t('logIn')} value={result.inputs??(index===0?run.inputs:null)}/>
               <Data title={t('parameters')} value={step.values}/>
@@ -202,9 +207,9 @@ function Details({app,turn,t,back}){
                   <pre>{pretty(item)}</pre></details>)}
               <Data title={t('traceProcess')} value={result.process_data??result.processData}/>
               <Data title={t('logOut')} value={result.outputs}/>
-              <details><summary>{t('rawLog')}</summary><pre>{pretty(step)}</pre></details>
+              <Disclosure title={t('rawLog')}>{()=><pre>{pretty(step)}</pre>}</Disclosure>
             </div>
-          </details>
+          }</Disclosure>
         })}
       </>}
     </div>

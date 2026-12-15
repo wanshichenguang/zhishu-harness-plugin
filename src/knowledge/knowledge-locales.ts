@@ -1,5 +1,10 @@
 /** Knowledge page dictionaries. */
 export const en = {
+  graphFilter:'Filter by this document',
+  atlas:'Knowledge graph', topicList:'Topic list', topicIndex:'Topics', docNodes:'Documents', graphSearch:'Find a topic or document',
+  graphHint:'Lines connect topics in the same passage. Larger circles have more sources.',graphFocus:'Show neighbors only',graphFit:'Fit graph',
+  graphFull:'Expand',graphExit:'Collapse',graphZoomIn:'Zoom in',graphZoomOut:'Zoom out',graphReturn:'All topics',graphRead:'Read topic and sources',
+  graphEdges:'Shared passages',graphLimited:'Showing top matches',graphFailed:'Unable to load graph',graphNone:'No linked topics',graphLoading:'Loading topic links',
   copyCode: 'Copy', copiedCode: 'Copied', footnotes: 'Footnotes',
   delimiter: 'Delimiter', delimiterHint: 'Split at the chosen separator; bound long sections by length.', fixed: 'Fixed length', fixedHint: 'Split into character windows with overlap.',
   adaptiveParser: 'Automatically parse documents locally; complex PDF pages use MinerU.',
@@ -132,6 +137,11 @@ export const zh: Record<KnowledgeKey, string> = {
   topK: 'Top K', scoreThreshold: 'Score 阈值', rerank: 'Rerank 模型', weighted: '权重设置', vectorWeight: '语义权重', keywordWeight: '关键词权重',
   tabDocuments: '文档', tabHitTesting: '召回测试', tabSettings: '设置', tabMetadata: '元数据',
   graph: '主题关系图', allSources: '全部来源', linked: '同段主题', pageSources:'本页来源',
+  atlas:'全库图谱',topicList:'主题列表',topicIndex:'主题',docNodes:'文档',graphSearch:'搜索主题或文档',
+  graphFilter:'只看这份文档',
+  graphHint:'连线表示同段共现，圆点越大，引用越多。',graphFocus:'只看邻居',graphFit:'适应画布',
+  graphFull:'放大查看',graphExit:'退出大图',graphZoomIn:'放大',graphZoomOut:'缩小',graphReturn:'全部主题',graphRead:'查看主题和原文',
+  graphEdges:'共同分段',graphLimited:'当前展示高频匹配项',graphFailed:'图谱加载失败',graphNone:'暂无同段主题',graphLoading:'正在加载主题关联',
   wikiGenerate: '生成本页综述', wikiOverview: '本页综述', wikiConflict: '来源存在分歧',
   wiki: '知识百科', wikiOff: '未开启知识百科', wikiMissing: '平台尚未配置百科模型', wikiDisable: '关闭百科将清除摘要和主题关联，原始文档保留。确认关闭？', wikiEnable: '为已有和后续新增的文字分段生成主题和摘要？这会调用平台模型并消耗额度。', wikiReady: '已整理', wikiPending: '待整理', wikiFailed: '失败', wikiDocs: '文档数', wikiCount: '引用数', wikiAuto: '联合检索', wikiOriginal: '仅原文', wikiOnly: '仅百科匹配', wikiRelated: '关联主题', wikiSource: '查看原文',
   noDocuments: '还没有文档', noDocumentsHint: '添加文件来充实这个知识库。',

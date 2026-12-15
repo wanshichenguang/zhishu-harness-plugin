@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react'
 import {Plus,UploadCloud,Trash2,CloudUpload,FileArchive,RefreshCw,FileCode2,Upload} from 'lucide-react'
 import {Modal} from './controls.jsx'
-import {studio} from './studio.jsx'
+import {studio} from './requests.js'
 import {parse} from 'yaml'
 
 export function LocalResources({kind,query,revision,t,Glyph}) {

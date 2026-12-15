@@ -76,11 +76,17 @@ export function mountAccount(ctx, address) {
     if (persist) await ctx.credentials.modifyRecord(key, async () => ({ kind: 'grant', payload: { server, token } }))
     lifetime.signal.throwIfAborted()
     detach()
-    current = grant
-    current.catalog = models
-    current.adapter = adapter
-    current.studio = studio.open(current)
-    if (models.length) registration = ctx.llm.registerAdapter(['zhishu'], adapter)
+    grant.catalog = models
+    grant.adapter = adapter
+    try {
+      grant.studio = studio.open(grant)
+      if (models.length) registration = ctx.llm.registerAdapter(['zhishu'], adapter)
+      current = grant
+    } catch (error) {
+      controller.abort()
+      grant.studio?.close()
+      throw error
+    }
     current.models = models.map(model => model.name)
   }
 

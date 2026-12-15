@@ -98,9 +98,9 @@ function openStudio(ctx, grant, expire) {
     if (!row) fail('草稿不存在')
     return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name }
   }
-  function record(key, log) {
+  function record(key, run, started, body) {
     if (grant.controller.signal.aborted || !db.prepare('SELECT 1 FROM drafts WHERE id=?').get(key)) return
-    db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(log.id,key,log.created_at,JSON.stringify(log))
+    db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(run,key,started,body)
     db.prepare('DELETE FROM previews WHERE id IN (SELECT id FROM previews WHERE draft=? ORDER BY started DESC LIMIT -1 OFFSET 50)').run(key)
   }
   function create(document) {
@@ -111,7 +111,7 @@ function openStudio(ctx, grant, expire) {
   }
   function resource(key) {
     const child = db.prepare('SELECT name,doc FROM drafts WHERE id=?').get(id.parse(key))
-    if (child) return {id:key,kind:'workflow',name:child.name,content:exportWorkflowDsl(JSON.parse(child.doc)),studio:true}
+    if (child) return {id:key,kind:'workflow',name:child.name,content:exportWorkflowDsl(executable({id:key,document:JSON.parse(child.doc)})),studio:true}
     const row = db.prepare('SELECT * FROM installed WHERE id=?').get(id.parse(key))
     if (!row) fail('资源尚未安装')
     const info = JSON.parse(row.info)
@@ -390,8 +390,14 @@ function openStudio(ctx, grant, expire) {
           db.prepare('DELETE FROM installed WHERE id=?').run(key)
           return true
         }
-        case 'logs': return db.prepare(`SELECT json_remove(body,'$.steps','$.history','$.pool','$.files') AS summary
-          FROM previews WHERE draft=? ORDER BY started DESC`).all(id.parse(args.id)).map(row=>JSON.parse(row.summary))
+        case 'logs': return db.prepare(`SELECT id, started AS created_at,
+          json_extract(body,'$.conversation_id') AS conversation_id, json_extract(body,'$.state') AS state,
+          json_extract(body,'$.finished_at') AS finished_at, json_extract(body,'$.node') AS node,
+          substr(json_extract(body,'$.error'),1,1200) AS error,
+          substr(coalesce(json_extract(body,'$.inputs."sys.query"'), json_extract(body,'$.inputs.query'),
+            json_extract(body,'$.inputs')),1,1200) AS question,
+          substr(coalesce(json_extract(body,'$.outputs.answer'), json_extract(body,'$.outputs')),1,1200) AS answer
+          FROM previews WHERE draft=? ORDER BY started DESC`).all(id.parse(args.id))
         case 'trace': {
           const row=db.prepare('SELECT body FROM previews WHERE draft=? AND id=?').get(id.parse(args.id),id.parse(args.run))
           if(!row)fail('运行日志已过期')
@@ -425,12 +431,6 @@ function openStudio(ctx, grant, expire) {
             },
             cancel() { unsubscribe() },
           }),{headers:{'Content-Type':'text/event-stream','Cache-Control':'no-store'}})
-        }
-        case 'progress': {
-          const run = runs.get(id.parse(args.run))
-          if (!run) fail('运行记录已过期')
-          return { ...run.result, approvals: [...run.approvals.values()].map(({id,command}) => ({id,command})),
-            events: run.events.slice(z.number().int().nonnegative().parse(args.offset)) }
         }
         case 'decide': {
           const pending = runs.get(id.parse(args.run))?.approvals.get(id.parse(args.approval))

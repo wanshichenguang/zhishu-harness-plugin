@@ -43,6 +43,7 @@ try {
 /** Render Jinja with JSON-only variables, output limits and workflow cancellation. */
 export async function renderTemplate(template: string, inputs: Fields, ctx: NativeNodeContext): Promise<string> {
   ctx.signal.throwIfAborted()
+  if (template === '{{ "" }}') return ''
   const plain = /\{\{\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\}\}/g
   if (!/\{[%#{]/.test(template.replace(plain, ''))) {
     let bytes = Buffer.byteLength(template.replace(plain, ''))

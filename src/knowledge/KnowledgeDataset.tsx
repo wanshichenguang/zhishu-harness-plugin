@@ -3,6 +3,7 @@ import { KnowledgeMarkdown } from './KnowledgeMarkdown.tsx'
 import { ArrowLeft, BookOpen, RefreshCw, Network } from 'lucide-react'
 import type { WikiPage } from './knowledge-api.ts'
 import { TopicMap } from './TopicMap.tsx'
+import { WikiAtlas } from './WikiAtlas.tsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Menu, MenuItemButton, Modal, PageShell } from '../controls.jsx'
 import type { BatchAction, ChunkSettings, Condition, Dataset, DocumentStatus, KnowledgeApi, KnowledgeConfig, KnowledgeFile, MetadataField, Page, Processing, QueryRecord, RetrievalHit, RetrievalSettings } from './knowledge-api.ts'
@@ -64,6 +65,8 @@ export function KnowledgeDataset(props: Props) {
 }
 
 function Wiki({ api, dataset, editable, t, image }: Props) {
+  const [atlas,setAtlas]=useState(true)
+  const [scope,scopeTo]=useState('')
   const [documentId, filterDocument] = useState('')
   const [data, setData] = useState<WikiPage>()
   const [topic, setTopic] = useState('')
@@ -78,7 +81,7 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
     let timer: ReturnType<typeof setTimeout> | undefined
     const load = async () => {
       try {
-        const page = await api.wiki(dataset.id, { topic, q, offset })
+        const page = await api.wiki(dataset.id, { topic, q, offset,document_id:topic?scope:undefined })
         if (!active) return
         setData(page)
         setError('')
@@ -89,7 +92,7 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
     }
     void load()
     return () => { active = false; clearTimeout(timer) }
-  }, [api, dataset.id, topic, q, offset, revision, t])
+  }, [api, dataset.id, topic, q, offset, revision, t,scope])
   const configure = async (action: 'enable' | 'disable' | 'retry') => {
     if (action !== 'retry' && !window.confirm(t(action === 'enable' ? 'wikiEnable' : 'wikiDisable'))) return
     setBusy(true)
@@ -119,9 +122,14 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
         <span className={css.muted}>{t('wikiPending')} {data.pending}</span>
         {data.failed > 0 && <span>{t('wikiFailed')} {data.failed}</span>}
         {editable && data.failed > 0 && <button disabled={busy || !data.configured} onClick={() => void configure('retry')}>{t('retry')}</button>}
-        {!topic && <input type="search" maxLength={80} value={q} placeholder={t('search')} onChange={event => { setQ(event.target.value); setOffset(0) }} />}
+        {!topic&&<div className={css.views}>{[true,false].map(value=><button key={String(value)} aria-pressed={atlas===value}
+          onClick={()=>{setAtlas(value);setOffset(0);setQ('');scopeTo('')}}>{value?<Network size={15}/>:<BookOpen size={15}/>}{t(value?'atlas':'topicList')}</button>)}</div>}
+        {!topic && !atlas && <input type="search" maxLength={80} value={q} placeholder={t('search')} onChange={event => { setQ(event.target.value); setOffset(0) }} />}
+        {topic&&scope&&<button onClick={()=>{setData(undefined);scopeTo('');setOffset(0)}}>{t('allSources')}</button>}
       </div>
-      {data.topics && data.topics.length > 0 && <div className={css.tableWrap}><table>
+      {!topic&&atlas&&<WikiAtlas api={api} id={dataset.id} t={t} revision={revision} ready={data.ready} initialDoc={scope}
+        open={(name,doc)=>{scopeTo(doc);open(name)}}/>}
+      {!atlas&&data.topics && data.topics.length > 0 && <div className={css.tableWrap}><table>
         <thead><tr><th>{t('name')}</th><th>{t('wikiDocs')}</th><th>{t('wikiCount')}</th></tr></thead>
         <tbody>{data.topics.map(row => <tr key={row.title}>
           <td><button className={css.inline} onClick={() => open(row.title)}><BookOpen size={15} />{row.title}</button></td>
@@ -130,7 +138,7 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
       </table></div>}
       {!!data.sources?.length && <TopicMap topic={topic} sources={data.sources} open={open} t={t}
         documentId={documentId} filterDocument={filterDocument} />}
-      {!documentId && offset === 0 && data.sources && data.sources.length > 1 && (data.claims ? <div>
+      {!scope && !documentId && offset === 0 && data.sources && data.sources.length > 1 && (data.claims ? <div>
         <strong>{t('wikiOverview')} · {data.sources.length}</strong>
         {data.claims.map((claim, i) => <p key={i}>
           {claim.conflict && <strong>{t('wikiConflict')} · </strong>}{claim.statement}
@@ -151,8 +159,8 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
         </div>}
         <details><summary>{t('wikiSource')}</summary><KnowledgeMarkdown content={source.content} image={image} t={t} /></details>
       </article>)}
-      {(data.sources ?? data.topics)?.length === 0 && <p className={css.muted}>{t('noResults')}</p>}
-      {(data.more || offset > 0) && <div className={css.toolbar}>
+      {(topic||!atlas)&&(data.sources ?? data.topics)?.length === 0 && <p className={css.muted}>{t('noResults')}</p>}
+      {(topic||!atlas)&&(data.more || offset > 0) && <div className={css.toolbar}>
         <button disabled={!offset} onClick={() => {filterDocument(''); setOffset(offset - 30)}}>{t('previous')}</button>
         <button disabled={!data.more} onClick={() => {filterDocument(''); setOffset(offset + 30)}}>{t('next')}</button>
       </div>}
@@ -175,7 +183,10 @@ function Documents({ api, dataset, editable, t, open, addFiles, config }: Props)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
   const alive = useRef(true)
-  useEffect(() => () => { alive.current = false }, [])
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
   useEffect(() => {
     let active = true
     void api.documents(dataset.id, { page, q: search, status, sort })

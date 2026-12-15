@@ -20,6 +20,9 @@
 .searchForm > span { width: 300px; }
 .loading { padding: 48px 16px; text-align: center; color: var(--dsw-alias-label-secondary); }
 .toolbar input { max-width: 300px; }
+.views {display:flex;margin-left:auto;background:var(--zs-soft);border-radius:8px;padding:3px}
+.views button {display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;padding:6px 11px;font-size:13px}
+.views button[aria-pressed=true] {background:var(--zs-paper);box-shadow:0 1px 3px #0002;color:var(--zs-accent);font-weight:600}
 .map {border:1px solid var(--zs-line);border-radius:8px;overflow:hidden;flex:none}
 .map .toolbar {padding:10px 12px;border-bottom:1px solid var(--zs-line);font-size:13px}
 .map .toolbar select {margin-left:auto;width:auto;max-width:min(280px,100%)}

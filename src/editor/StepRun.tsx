@@ -1,10 +1,9 @@
-/** Single-step runs, as Dify's: the inputs one node reads, prefilled from last-run values, and the node's Last run view. */
+/** Single-step runs, as Dify's: the inputs one node reads, prefilled from last-run values. */
 import { useState } from 'react'
 import css from './Editor.module.css'
 import { runsLocally } from './checklist.ts'
 import { nodeSpec } from './specs.ts'
 import { availableVariables, selectorLabel, selectorType } from './variables.ts'
-import type { NodeRecord } from './runs.ts'
 import type { EditorKey } from './locales.ts'
 import type { EditorGraph, Json, VarType, VariableScope } from './types.ts'
 
@@ -116,37 +115,5 @@ export function StepRunDialog({ graph, nodeId, environment, values, t, run, clos
         <button type="submit" className={`${css.button} ${css.primary}`} disabled={blocked}>{t('startRun')}</button>
       </div>
     </form>
-  </div>
-}
-
-const json = (value: Json) => JSON.stringify(value, null, 2)
-
-/** Props of the Last run view. */
-export interface LastRunProps {
-  /** The node's latest attempt, if it ran. */
-  attempt: NodeRecord | undefined
-  /** Text streamed by the attempt while it runs. */
-  streamed?: string | undefined
-  t: (key: EditorKey) => string
-}
-
-/**
- * A node's latest execution: status, time, inputs, process data, outputs and error.
- * @param props - attempt and copy.
- * @returns the view.
- */
-export function LastRun({ attempt, streamed, t }: LastRunProps) {
-  if (!attempt) return <p className={css.hint}>{t('notRunYet')}</p>
-  return <div className={css.lastRun}>
-    <div className={css.row}>
-      <span className={css.runStatus} data-status={attempt.status}>{t(`nodeStatus.${attempt.status}`)}</span>
-      {attempt.finishedAt && <span className={css.hint}>{(attempt.elapsedMs / 1000).toFixed(3)}s</span>}
-      <span className={css.hint}>{new Date(attempt.createdAt).toLocaleString()}</span>
-    </div>
-    {attempt.error && <p role="alert" className={css.error}>{attempt.error}</p>}
-    {streamed !== undefined && <pre className={css.preview} aria-live="polite">{streamed}</pre>}
-    {attempt.inputs && <><span className={css.hint}>{t('inputs')}</span><pre className={css.preview}>{json(attempt.inputs)}</pre></>}
-    {attempt.processData && <><span className={css.hint}>{t('processData')}</span><pre className={css.preview}>{json(attempt.processData)}</pre></>}
-    {attempt.outputs && <><span className={css.hint}>{t('runOutputs')}</span><pre className={css.preview}>{json(attempt.outputs)}</pre></>}
   </div>
 }

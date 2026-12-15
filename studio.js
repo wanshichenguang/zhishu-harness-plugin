@@ -1293,6 +1293,7 @@ try {
 } catch (error) { parentPort.postMessage({error: error.message, overLimit: error.overLimit === true}) }`;
 async function renderTemplate(template, inputs, ctx) {
   ctx.signal.throwIfAborted();
+  if (template === '{{ "" }}') return "";
   const plain = /\{\{\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\}\}/g;
   if (!/\{[%#{]/.test(template.replace(plain, ""))) {
     let bytes = Buffer.byteLength(template.replace(plain, ""));
@@ -2736,7 +2737,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
         node: args.node,
         warning: result.warning
       };
-      record3(local.id, JSON.parse(JSON.stringify(log, (key, value) => /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key) ? "\u2026" : value)));
+      record3(local.id, id2, started, JSON.stringify(log, (key, value) => /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key) ? "\u2026" : value));
     } catch {
       result.warning = "\u672C\u6B21\u8FD0\u884C\u65E5\u5FD7\u672A\u4FDD\u5B58";
     }
@@ -3300,13 +3301,13 @@ function expandCalls(doc, load, chain, budget = { left: 100 }) {
     const source = load(key);
     const { inputs, outputs } = childSchema(source);
     const fields2 = call.data.inputs ?? [];
-    const legacy = !call.data.inputs && call.data.query_variable_selector;
-    if (!legacy && (JSON.stringify(outputs) !== JSON.stringify(call.data.outputs) || fields2.length !== inputs.length || fields2.some((f, i) => f.name !== inputs[i].name || f.type !== inputs[i].type || f.required !== inputs[i].required)))
+    const results = call.data.outputs ?? [];
+    if (results.length !== outputs.length || outputs.some((o) => !results.some((r) => r.name === o.name && r.type === o.type)) || fields2.length !== inputs.length || inputs.some((input) => !fields2.some((f) => f.name === input.name && f.type === input.type && f.required === input.required)))
       throw Error(source.app.name + "\uFF1A\u8F93\u5165\u6216\u8F93\u51FA\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u7ED1\u5B9A\u5DE5\u4F5C\u6D41");
     const available = availableVariables(graph, call.id, { environment: doc.workflow.environment_variables ?? [], conversation: doc.workflow.conversation_variables ?? [] });
     const bindings = /* @__PURE__ */ new Map();
     for (const input of inputs) {
-      const selected = fields2.find((f) => f.name === input.name)?.value_selector ?? (input.name === "sys.query" ? legacy : null);
+      const selected = fields2.find((f) => f.name === input.name)?.value_selector;
       if (!selected?.length) {
         if (input.required) throw Error(source.app.name + "\uFF1A\u8BF7\u7ED1\u5B9A " + input.label);
         continue;
@@ -3320,11 +3321,14 @@ function expandCalls(doc, load, chain, budget = { left: 100 }) {
     const g = child.workflow.graph;
     const start = g.nodes.find((n) => n.data.type === "start");
     const live = downstream(g, start.id);
-    budget.left -= g.nodes.length;
+    budget.left -= source.workflow.graph.nodes.length;
     if (budget.left < 0) throw new Error("\u5B50\u5DE5\u4F5C\u6D41\u5C55\u5F00\u540E\u8282\u70B9\u8FC7\u591A");
     const reply = g.nodes.find((n) => live.has(n.id) && ["answer", "end"].includes(n.data.type));
     const prefix = call.id + "_";
     const ids = new Map(g.nodes.map((n, i) => [n.id, prefix + i]));
+    for (const input of inputs) if (!bindings.has(input.name) && !input.name.startsWith("sys.")) {
+      bindings.set(input.name, [ids.get(start.id), "output"]);
+    }
     const remap = ([id2, field, ...rest]) => {
       const name = id2 === start.id ? field : id2 === "sys" ? "sys." + field : null;
       if (name && bindings.has(name)) return [...bindings.get(name), ...rest];
@@ -3338,9 +3342,6 @@ function expandCalls(doc, load, chain, budget = { left: 100 }) {
       let data = rewrite(n.data, remap);
       if (n === start) {
         data = { type: "template-transform", template: '{{ "" }}', variables: [] };
-        for (const input of inputs) if (!bindings.has(input.name) && !input.name.startsWith("sys.")) {
-          bindings.set(input.name, [ids.get(start.id), "output"]);
-        }
       }
       if (n === reply) {
         const named2 = data.outputs ?? [];
@@ -3352,7 +3353,7 @@ function expandCalls(doc, load, chain, budget = { left: 100 }) {
         });
         data = { type: "template-transform", template, variables };
         const groups = outputs.map(({ name, type }) => ({
-          group_name: legacy && name === "answer" ? "output" : name,
+          group_name: name,
           output_type: type,
           variables: [n.data.type === "answer" && name === "answer" ? [ids.get(reply.id), "output"] : named2.find((o) => o.variable === name).value_selector]
         }));
@@ -3568,9 +3569,9 @@ function openStudio(ctx, grant, expire) {
     if (!row) fail2("\u8349\u7A3F\u4E0D\u5B58\u5728");
     return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name };
   }
-  function record3(key, log) {
+  function record3(key, run, started, body) {
     if (grant.controller.signal.aborted || !db.prepare("SELECT 1 FROM drafts WHERE id=?").get(key)) return;
-    db.prepare("INSERT INTO previews VALUES(?,?,?,?)").run(log.id, key, log.created_at, JSON.stringify(log));
+    db.prepare("INSERT INTO previews VALUES(?,?,?,?)").run(run, key, started, body);
     db.prepare("DELETE FROM previews WHERE id IN (SELECT id FROM previews WHERE draft=? ORDER BY started DESC LIMIT -1 OFFSET 50)").run(key);
   }
   function create(document) {
@@ -3586,7 +3587,7 @@ function openStudio(ctx, grant, expire) {
   }
   function resource2(key) {
     const child = db.prepare("SELECT name,doc FROM drafts WHERE id=?").get(id.parse(key));
-    if (child) return { id: key, kind: "workflow", name: child.name, content: exportWorkflowDsl(JSON.parse(child.doc)), studio: true };
+    if (child) return { id: key, kind: "workflow", name: child.name, content: exportWorkflowDsl(executable({ id: key, document: JSON.parse(child.doc) })), studio: true };
     const row = db.prepare("SELECT * FROM installed WHERE id=?").get(id.parse(key));
     if (!row) fail2("\u8D44\u6E90\u5C1A\u672A\u5B89\u88C5");
     const info = JSON.parse(row.info);
@@ -3951,8 +3952,14 @@ function openStudio(ctx, grant, expire) {
           return true;
         }
         case "logs":
-          return db.prepare(`SELECT json_remove(body,'$.steps','$.history','$.pool','$.files') AS summary
-          FROM previews WHERE draft=? ORDER BY started DESC`).all(id.parse(args.id)).map((row) => JSON.parse(row.summary));
+          return db.prepare(`SELECT id, started AS created_at,
+          json_extract(body,'$.conversation_id') AS conversation_id, json_extract(body,'$.state') AS state,
+          json_extract(body,'$.finished_at') AS finished_at, json_extract(body,'$.node') AS node,
+          substr(json_extract(body,'$.error'),1,1200) AS error,
+          substr(coalesce(json_extract(body,'$.inputs."sys.query"'), json_extract(body,'$.inputs.query'),
+            json_extract(body,'$.inputs')),1,1200) AS question,
+          substr(coalesce(json_extract(body,'$.outputs.answer'), json_extract(body,'$.outputs')),1,1200) AS answer
+          FROM previews WHERE draft=? ORDER BY started DESC`).all(id.parse(args.id));
         case "trace": {
           const row = db.prepare("SELECT body FROM previews WHERE draft=? AND id=?").get(id.parse(args.id), id.parse(args.run));
           if (!row) fail2("\u8FD0\u884C\u65E5\u5FD7\u5DF2\u8FC7\u671F");
@@ -3994,15 +4001,6 @@ function openStudio(ctx, grant, expire) {
               unsubscribe();
             }
           }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
-        }
-        case "progress": {
-          const run = runs.get(id.parse(args.run));
-          if (!run) fail2("\u8FD0\u884C\u8BB0\u5F55\u5DF2\u8FC7\u671F");
-          return {
-            ...run.result,
-            approvals: [...run.approvals.values()].map(({ id: id2, command }) => ({ id: id2, command })),
-            events: run.events.slice(z18.number().int().nonnegative().parse(args.offset))
-          };
         }
         case "decide": {
           const pending = runs.get(id.parse(args.run))?.approvals.get(id.parse(args.approval));

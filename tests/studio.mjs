@@ -35,6 +35,15 @@ const adapter = { prepareCall: async () => ({
 const grant = { base:'http://example.test', controller:new AbortController(), user:{id:'test'}, catalog:[{id:'qa'}], adapter }
 const studio = factory.open(grant)
 const call = (action, args = {}) => studio.invoke({action, ...args})
+async function readRun(run){
+  const stream=await studio.invoke({action:'stream',run},AbortSignal.timeout(8000))
+  for await(const frame of stream.body.pipeThrough(new TextDecoderStream())){
+    const result=JSON.parse(frame.slice(6))
+    assert.deepEqual(result.approvals,[])
+    if(result.state!=='running')return result
+  }
+  throw Error('stream closed before completion')
+}
 try {
   const previous = factory.open({ ...grant, base: 'https://103.47.80.86:18080/api/v1/client' })
   const oldDraft = await previous.invoke({ action: 'create', name: 'Migration' })
@@ -57,11 +66,7 @@ try {
   await assert.rejects(call('save', {id, document, hash}), error => error.status === 409)
   const run = await call('debug', {id, ...saved, inputs:{'sys.query':'question'}})
   let report
-  for (let i=0;i<100;i++) {
-    report = await call('progress', {run, offset:0})
-    if (report.state !== 'running') break
-    await delay(10)
-  }
+  report=await readRun(run)
   assert.equal(report.state, 'succeeded', report.error)
   assert.equal(report.outputs.answer, '42')
   assert.equal(count, 2)
@@ -118,11 +123,7 @@ try {
   }
   adapter.prepareCall = async () => ({async *stream(){yield {type:'text-delta',text:'rewrite'}}})
   const parallelRun = await call('debug',{id:parallel.id,...version,inputs:{'sys.query':'original'}})
-  for (let i=0;i<100;i++) {
-    report = await call('progress',{run:parallelRun,offset:0})
-    if (report.state !== 'running') break
-    await delay(10)
-  }
+  report=await readRun(parallelRun)
   assert.equal(report.state,'succeeded',report.error)
   assert.equal(report.outputs.answer,'originalrewrite')
   console.log('Parallel retrieval and code join verified')
@@ -165,12 +166,7 @@ try {
   }})
   {
     const run=await call('debug',{id,...revised,inputs:{'sys.query':'question'}})
-    for(let i=0;i<150;i++) {
-      report=await call('progress',{run,offset:0})
-      if(report.state!=='running') break
-      assert.deepEqual(report.approvals,[])
-      await delay(10)
-    }
+    report=await readRun(run)
     assert.equal(report.state,'succeeded',report.error)
     assert.equal(requests,1)
     assert.match(report.outputs.answer,/timeout/i)
@@ -211,11 +207,7 @@ try {
     else yield {type:'text-delta',text:JSON.parse(messages.at(-1).content[0].text).stdout}
   }})
   const sandboxRun=await call('debug',{id,...config,inputs:{'sys.query':'question'}})
-  for(let i=0;i<100;i++) {
-    report=await call('progress',{run:sandboxRun,offset:0})
-    if(report.state!=='running') break
-    await delay(10)
-  }
+  report=await readRun(sandboxRun)
   assert.equal(report.state,'succeeded',report.error)
   assert.equal(report.outputs.answer,'342')
   assert.deepEqual(operations,['acquire','file','command','deleted'])
@@ -261,15 +253,14 @@ try {
     else yield {type:'text-delta',text:JSON.parse(last.content[0].text).answer}
   }})
   const parent=await call('debug',{id,...final,inputs:{'sys.query':'question'}})
-  for(let i=0;i<100;i++) {
-    report=await call('progress',{run:parent,offset:0})
-    if(report.state!=='running') break
-    await delay(10)
-  }
+  report=await readRun(parent)
   assert.equal(report.state,'succeeded',report.error)
   assert(lookedUp)
   assert.equal(report.outputs.answer,'Child: verified')
   const [summary]=await call('logs',{id})
+  assert.equal(summary.question,'question')
+  assert.equal(summary.answer,'Child: verified')
+  assert(!('steps' in summary))
   const log=await call('trace',{id,run:summary.id})
   assert.equal(log.id,parent)
   assert.match(log.outputs.answer,/Child: verified/)
@@ -314,15 +305,11 @@ try {
   console.log('Agent first chunk, latest ten turns and model parameters verified')
   const direct=await call('create',{name:'Direct'})
   const graphDirect=direct.document.workflow.graph
-  graphDirect.nodes[1].data={title:'Direct',type:'workflow-call',workflow_id:child.id,query_variable_selector:['sys','query']}
-  graphDirect.nodes[2].data.answer='{{#llm.output#}}'
+  graphDirect.nodes[1].data=await studio.operate({action:'interface',id:child.id})
+  graphDirect.nodes[2].data.answer='{{#llm.answer#}}'
   const editDirect=await call('save',direct)
   const directRun=await call('debug',{id:direct.id,...editDirect,inputs:{'sys.query':'direct'}})
-  for(let i=0;i<100;i++){
-    report=await call('progress',{run:directRun,offset:0})
-    if(report.state!=='running')break
-    await delay(10)
-  }
+  report=await readRun(directRun)
   assert.equal(report.outputs?.answer,'Child: direct',report.error)
   const typed=await call('open',{id:child.id})
   const [entry,reply]=typed.document.workflow.graph.nodes
@@ -346,11 +333,7 @@ try {
   invoke.data.inputs[0].value_selector=['start','amount']
   const bound=await call('save',typedParent)
   const typedRun=await call('debug',{id:direct.id,...bound,inputs:{amount:42,'sys.query':'unused'}})
-  for(let i=0;i<100;i++){
-    report=await call('progress',{run:typedRun,offset:0})
-    if(report.state!=='running')break
-    await delay(10)
-  }
+  report=await readRun(typedRun)
   assert.equal(report.outputs?.answer,'Count: 42 / 42',report.error)
   globalThis.fetch=async(url,init)=>{
     assert.equal(url,'http://example.test/workflow-apps')

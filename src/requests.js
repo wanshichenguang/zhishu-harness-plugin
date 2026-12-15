@@ -1,0 +1,19 @@
+/** The UI sends account-scoped requests through the Harness host. */
+async function post(route, payload, signal, stream=false) {
+  const response=await fetch('/api/zhishu/'+route,{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal,redirect:'error',
+  })
+  if(!response.ok){
+    const error=await response.json().catch(()=>null)
+    throw Object.assign(new Error(error?.message||'HTTP '+response.status),{status:response.status})
+  }
+  return stream?response.body:response.json()
+}
+
+export function call(method,path,body,signal){
+  return post('platform',{method,path,body},signal,path.endsWith('/events'))
+}
+
+export function studio(action,fields={},signal){
+  return post('studio',{...fields,action},signal,action==='stream')
+}

@@ -100,6 +100,16 @@ const server = createServer(async (req, res) => {
   if (path === '/storage') return reply({ documents: 1, limits: { max_bytes: 20000, max_documents: 12 }, used_bytes: 1000, pending_cleanup_bytes: 0 })
   if (path === '/knowledge/config') return reply({ embedding_model: 'vl', upload_max_bytes: 20000, semantic_body_limit: 1200, caption_models: [] })
   if (path.startsWith('/knowledge/collections/12/queries')) return reply({ items: [], total: 0 })
+  if(path.startsWith('/knowledge/collections/12/wiki/graph')){
+    if(path.includes('after=34'))return reply({more:false,items:[
+      {topics:['QA topic','QA related'],document_id:'24',chunk_id:'35',name:file.name},
+      ...[['变电站','消防验收','电缆敷设'],['电缆敷设','动力电缆','消缺方案'],['验收意见','变电站','检修工作票'],
+        ['现场安全','工作负责人','作业许可'],['安全检查','现场安全','检修工作票'],['风险预控','作业许可','设备管理'],
+        ['起重设备','设备管理','钢丝绳'],['手动葫芦','起重设备','现场安全']].map((topics,i)=>({
+          topics,document_id:String(25+Math.floor(i/3)),chunk_id:String(i+36),name:['电缆验收记录','现场安全规程','设备检修计划'][Math.floor(i/3)]}))
+    ]})
+    return reply({more:true,items:[{topics:['QA topic','QA related'],document_id:'23',chunk_id:'34',name:file.name}]})
+  }
   if (path.startsWith('/knowledge/collections/12/wiki')) return reply({
     enabled: true, configured: true, model: 'QA', ready: 1, pending: 0, failed: 0, more: false,
     ...path.includes('topic=') ? { sources: [{ summary: 'QA summary', content: 'QA original',
@@ -468,7 +478,23 @@ try {
   await tab('知识库')
   await exact('Example knowledge').click()
   await exact('知识百科').click()
-  await exact('QA topic').click()
+  const graph=page.locator('section[aria-label="全库图谱"]')
+  await graph.locator('[data-point="t:现场安全"]').waitFor()
+  await graph.getByLabel('放大查看').click()
+  await graph.getByLabel('退出大图').click()
+  await exact('主题列表').click()
+  await exact('QA topic').waitFor()
+  await exact('全库图谱').click()
+  await graph.locator('[data-point="t:现场安全"]').waitFor()
+  if(process.env.ZHISHU_SCREENSHOTS)await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'atlas.png')})
+  await graph.getByLabel('全部来源').selectOption('23')
+  assert.equal(await graph.locator('[data-point^="d:"]').count(),1)
+  await graph.getByLabel('全部来源').selectOption('')
+  await graph.getByLabel('搜索主题或文档').fill('QA topic')
+  await graph.locator('[data-point="t:QA topic"] circle').last().click()
+  await graph.getByLabel('只看邻居').check()
+  if(process.env.ZHISHU_SCREENSHOTS)await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'atlas-focus.png')})
+  await graph.getByText('查看主题和原文').click()
   await exact('QA related').waitFor()
   await page.locator('.react-flow__node[data-id="doc:23"]').click()
   await exact('Second summary').waitFor({state:'hidden'})

@@ -32,7 +32,7 @@ export function KnowledgeCreate({ api, config, t, dataset, image, cancel, done }
 }) {
   const [step, setStep] = useState(1)
   const [sources, setSources] = useState<Source[]>([])
-  const [text, setText] = useState({ name: '', content: '' })
+  const [text, setText] = useState({ name: '', content: '', revision: 0 })
   const [name, setName] = useState('')
   const [technique, setTechnique] = useState<Dataset['indexing_technique']>(dataset?.indexing_technique ?? 'high_quality')
   const embedding = config.embedding_model
@@ -47,21 +47,33 @@ export function KnowledgeCreate({ api, config, t, dataset, image, cancel, done }
   const [files, setFiles] = useState<KnowledgeFile[]>([])
   const batch = useRef(`b${Date.now().toString(36)}`)
   const alive = useRef(true)
-  useEffect(() => () => { alive.current = false }, [])
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
   const economy = technique === 'economy'
 
   const add = async (list: FileList | File[]) => {
     setError('')
-    const accepted = [...list].filter(file => file.size <= MAX_FILE)
-    if (accepted.length < [...list].length) setError(t('fileLarge'))
-    const read = await Promise.all(accepted.map(async file => ({
-      key: `${file.name}:${file.size}:${file.lastModified}`, name: file.name, file_name: file.name,
-      file_base64: await uploadBase64(file, t('unavailable')), content: '', size: file.size })))
-    if (!alive.current) return
-    setSources(current => [...current, ...read.filter(item => !current.some(other => other.key === item.key))])
+    const pending = new Map<string, File>()
+    const known = new Set(sources.map(item => item.key))
+    for (const file of list) {
+      if (file.size > MAX_FILE) { setError(t('fileLarge')); continue }
+      const key = `${file.name}:${file.size}:${file.lastModified}`
+      if (!known.has(key)) pending.set(key, file)
+    }
+    try {
+      const read = await Promise.all([...pending].map(async ([key, file]) => ({
+        key, name: file.name, file_name: file.name,
+        file_base64: await uploadBase64(file, t('unavailable')), content: '', size: file.size })))
+      if (alive.current) setSources(current => {
+        const keys = new Set(current.map(item => item.key))
+        return [...current, ...read.filter(item => !keys.has(item.key))]
+      })
+    } catch (failure) { if (alive.current) setError(message(failure, t('unavailable'))) }
   }
   const all = (): Source[] => [...sources, ...text.content.trim()
-    ? [{ key: 'text', name: text.name.trim() || t('textContent'), file_name: '', file_base64: '', content: text.content, size: text.content.length }]
+    ? [{ key: `text:${text.revision}`, name: text.name.trim() || t('textContent'), file_name: '', file_base64: '', content: text.content, size: text.content.length }]
     : []]
   const input = (source: Source, preparation?: string): UploadInput => ({
     name: source.name, content: source.content, file_name: source.file_name, file_base64: source.file_base64,
@@ -141,8 +153,8 @@ export function KnowledgeCreate({ api, config, t, dataset, image, cancel, done }
           <button aria-label={`${t('remove')} ${source.name}`} onClick={() => { setSources(list => list.filter(item => item.key !== source.key)) }}>×</button>
         </li>)}</ul>}
         <details className={css.paste}><summary>{t('pasteText')}</summary>
-          <label className={css.field}>{t('textName')}<input maxLength={180} value={text.name} onChange={(event) => { setText({ ...text, name: event.target.value }) }} /></label>
-          <label className={css.field}>{t('textContent')}<textarea rows={6} maxLength={2_000_000} value={text.content} onChange={(event) => { setText({ ...text, content: event.target.value }) }} /></label>
+          <label className={css.field}>{t('textName')}<input maxLength={180} value={text.name} onChange={(event) => { setText({ ...text, revision: text.revision + 1, name: event.target.value }) }} /></label>
+          <label className={css.field}>{t('textContent')}<textarea rows={6} maxLength={2_000_000} value={text.content} onChange={(event) => { setText({ ...text, revision: text.revision + 1, content: event.target.value }) }} /></label>
         </details>
         <div className={css.wizardActions}>
           {!dataset && <span className={css.inline}>

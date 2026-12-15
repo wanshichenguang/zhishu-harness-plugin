@@ -8,7 +8,8 @@ import { FeaturesPanel } from './editor/FeaturesPanel.tsx'
 import { EnvironmentPanel } from './editor/EnvironmentPanel.tsx'
 import { ConversationPanel } from './editor/ConversationPanel.tsx'
 import { Modal, MarkdownText } from './controls.jsx'
-import { call } from './business.jsx'
+import { call,studio } from './requests.js'
+import { RunLogs } from './logs.jsx'
 import './studio.css'
 import { Chat, useChat, outputText } from './chat.jsx'
 import { appIcon, ICON_EMOJIS, ICON_BACKGROUNDS } from './app-icon.js'
@@ -149,10 +150,8 @@ function Editor({ initial, catalog, et, t, leave, published }) {
     const ctrl=new AbortController()
     async function read() {
       try {
-        const response=await fetch('/api/zhishu/studio',{method:'POST',signal:ctrl.signal,
-          headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'stream',run})})
-        if (!response.ok) throw new Error('HTTP '+response.status)
-        const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
+        const body=await studio('stream',{run},ctrl.signal)
+        const reader=body.pipeThrough(new TextDecoderStream()).getReader()
         let buffer=''
         while(!ctrl.signal.aborted) {
           const {value,done}=await reader.read()
@@ -162,11 +161,13 @@ function Editor({ initial, catalog, et, t, leave, published }) {
           buffer=frames.pop()
           for(const frame of frames) {
             const reply=JSON.parse(frame.slice(6))
-            update(old=>({...reply,events:[...old.events,...reply.events]}))
+            const nodes=reply.events.filter(e=>e.name.startsWith('NodeRun'))
+            const delta=reply.events.filter(e=>e.name==='AnswerChunk').map(e=>e.data.text).join('')
+            update(old=>({...reply,stream:(old.stream??'')+delta,events:nodes.length?[...old.events,...nodes]:old.events}))
             if(reply.state!=='running') {follow(null);return}
           }
         }
-      } catch (e) { if (!ctrl.signal.aborted) { report(e.message); follow(null) } }
+      } catch (e) { if (!ctrl.signal.aborted) { update(old=>({...old,state:'failed',error:e.message})); follow(null) } }
     }
     void read()
     return () => ctrl.abort()
@@ -191,13 +192,13 @@ function Editor({ initial, catalog, et, t, leave, published }) {
     }
     values.push({ nodeId: 'sys', name: 'query', value: query })
     return { traces: [...traces.values()], states, values }
-  }, [progress, query])
+  }, [progress.events,progress.state,progress.error,query])
   const trace = row => <details key={row.id} className="zs-trace">
     <summary>{row.node_title} · {row.state === 'running' ? t('running') : row.elapsed + ' ms'} {row.error}</summary>
     <pre>{JSON.stringify(row.node_run_result, null, 2)}</pre>
   </details>
   const fields = doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []
-  const stream = progress.events.filter(event=>event.name==='AnswerChunk').map(event=>event.data.text).join('')
+  const stream = progress.stream??''
   const current = { traces, state:progress.state, text:outputText(progress.outputs) || stream,
     error:progress.error, warning:progress.warning, waiting:progress.approvals?.length }
   const approvals = (run && progress.approvals?.map(item => <section className="zs-interaction" key={item.id}>
@@ -353,14 +354,6 @@ export const studioEn = {
   confirmLeave: 'Discard unsaved changes?',
 }
 
-export async function studio(action, fields = {}) {
-  const response = await fetch('/api/zhishu/studio', { method: 'POST', redirect: 'error',
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...fields }) })
-  const data = await response.json().catch(() => null)
-  if (!response.ok) throw Object.assign(new Error(data?.message || 'HTTP ' + response.status), { status: response.status })
-  return data
-}
-
 export function MarketInstall({ selected, t }) {
   const [installed, set] = useState(null)
   const [busy, wait] = useState(true)
@@ -388,9 +381,6 @@ export function MarketInstall({ selected, t }) {
 function Icon({ label, icon: Glyph, ...props }) {
   return <button type="button" aria-label={label} title={label} {...props}><Glyph size={16}/></button>
 }
-
-import { RunLogs } from './logs.jsx'
-export { RunLogs }
 
 export function LocalWorkflows({ t, editorT, setEditing, published, query='' }) {
   const [list, loaded] = useState(null)

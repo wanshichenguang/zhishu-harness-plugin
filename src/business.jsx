@@ -1,9 +1,10 @@
 import { chatZh, chatEn } from './chat.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, BookOpen, Plug, Wrench, TextQuote, Workflow } from 'lucide-react'
-import { LocalWorkflows, MarketInstall, AppIcon, RunLogs } from './studio.jsx'
+import { LocalWorkflows, MarketInstall, AppIcon } from './studio.jsx'
+import {call} from './requests.js'
 import {LocalResources, resourceZh, resourceEn} from './resources.jsx'
-import {logZh,logEn} from './logs.jsx'
+import {logZh,logEn,RunLogs} from './logs.jsx'
 
 export const businessZh = { ...chatZh,...logZh,
   docChat:'文档总结',webChat:'网页抓取整理',infoDescription:'描述',imageUrl:'图片地址',pickTemplate:'创建工作流',
@@ -36,18 +37,6 @@ export const businessEn = { ...chatEn,...logEn,
   queued: 'Queued', running: 'Running', succeeded: 'Completed', failed: 'Failed', cancelled: 'Stopped',
   needsChat: 'Open Chatbot to upload files.', again: 'New chat', version: 'Version',
   reviewCommand: 'Agent requests permission to run', allowOnce: 'Allow once', denyOnce: 'Deny', answerNow: 'Submit answer', skipQuestion: 'Skip', enterAnswer: 'Answer',
-}
-
-export async function call(method, path, body, signal) {
-  const response = await fetch('/api/zhishu/platform', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ method, path, body }), signal, redirect: 'error',
-  })
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}))
-    throw Object.assign(new Error(data.message || 'HTTP ' + response.status), { status: response.status })
-  }
-  return path.endsWith('/events')?response.body:response.json()
 }
 
 export const knowledgeProps = {

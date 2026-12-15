@@ -45,7 +45,10 @@ export function KnowledgeDocument({ api, dataset, documentId, fields, editable, 
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
   const alive = useRef(true)
-  useEffect(() => () => { alive.current = false }, [])
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
   const mode = doc?.chunk_settings.mode ?? dataset.chunk_settings.mode
   const reload = () => { setRevision(value => value + 1) }
 

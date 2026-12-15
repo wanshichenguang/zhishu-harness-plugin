@@ -234,6 +234,7 @@ export function knowledgeApi(call: KnowledgeCall): KnowledgeApi {
     datasets: (q: string, page: number) => get<Page<Dataset>>(`/knowledge/collections${query({ q, page, page_size: 30 })}`),
     dataset: (id: string) => get<Dataset>(`/knowledge/collections/${id}`),
     wiki: (id, options) => get<WikiPage>(`/knowledge/collections/${id}/wiki${query(options)}`),
+    wikiGraph: (id, after) => get<{items:WikiMembership[];more:boolean}>(`/knowledge/collections/${id}/wiki/graph${query({after})}`),
     configureWiki: (id, action) => post<{ action: string }>(`/knowledge/collections/${id}/wiki`, { action }),
     overview: (id, topic) => post<null>(`/knowledge/collections/${id}/wiki/overview${query({ topic })}`),
     createDataset: (input: Partial<Dataset> & { name: string }) => post<Dataset>('/knowledge/collections', input),
@@ -279,6 +280,7 @@ export function knowledgeApi(call: KnowledgeCall): KnowledgeApi {
   }
 }
 
+export type WikiMembership = {document_id:string; name:string; chunk_id:string; topics:string[]}
 /** Topics and evidence are paged separately. */
 export interface WikiPage {
   claims?: { statement: string; sources: number[]; conflict: boolean }[] | null
@@ -296,7 +298,8 @@ export interface WikiPage {
 /** The typed knowledge client. */
 export type KnowledgeApi = {
   overview: (id: string, topic: string) => Promise<null>
-  wiki: (id: string, options: { topic: string; q: string; offset: number }) => Promise<WikiPage>
+  wiki: (id: string, options: { topic: string; q: string; offset: number; document_id?:string }) => Promise<WikiPage>
+  wikiGraph: (id:string, after:string)=>Promise<{items:WikiMembership[];more:boolean}>
   configureWiki: (id: string, action: 'enable' | 'disable' | 'retry') => Promise<{ action: string }>
   config: () => Promise<KnowledgeConfig>
   storage: () => Promise<Storage>

@@ -3,7 +3,7 @@ const routes = {
   GET: [
     /^\/workflow-apps\/[a-f0-9-]{36}\/runs\/[a-f0-9-]{36}\/(?:events|costs)$/,
     /^\/workflow-apps\/[a-f0-9-]{36}\/conversations(?:\/[a-f0-9-]{36})?$/,
-    /^\/knowledge\/collections\/\d+\/wiki$/,
+    /^\/knowledge\/collections\/\d+\/wiki(?:\/graph)?$/,
     /^\/model-requests$/,
     /^\/storage$/,
     /^\/knowledge\/(?:config|collections|documents|(?:collections|documents)\/\d+|collections\/\d+\/(?:metadata|queries)|documents\/\d+\/chunks|assets\/[a-f0-9-]{36})$/,

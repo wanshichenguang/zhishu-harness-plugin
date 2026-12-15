@@ -165,7 +165,7 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
   throw new Error('Agent 达到最大步数')
 }
 
-/** Keep only bounded live traces; the browser reads deltas by offset. */
+/** Preview subscribers receive node and reply deltas until the run finishes. */
 export async function debugGraph(local, args, grant, request, runs, resource, attachSkills, record) {
   const started = Date.now()
   const inputs = z.record(z.string(), z.json()).parse(args.inputs)
@@ -297,8 +297,8 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       }
       const log={id,conversation_id:conversation,created_at:started,finished_at:Date.now(),state:result.state,error:result.error,
         inputs,outputs:result.outputs,steps:[...steps.values()],version_id:local.hash,files,pool,history,node:args.node,warning:result.warning}
-      record(local.id,JSON.parse(JSON.stringify(log,(key,value)=>
-        /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key)?'…':value)))
+      record(local.id,id,started,JSON.stringify(log,(key,value)=>
+        /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key)?'…':value))
     } catch { result.warning = '本次运行日志未保存' }
     notify()
   })
