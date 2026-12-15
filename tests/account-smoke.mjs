@@ -29,12 +29,24 @@ const sha256 = createHash('sha256').update('{"content": ' + JSON.stringify(conte
 const server = createServer(async (req, res) => {
   let data = ''
   for await (const part of req) data += part
+  if(req.url==='/mcp-check'){
+    assert.equal(req.headers.authorization,'Bearer smoke')
+    if(req.method!=='POST'){res.writeHead(405);res.end();return}
+    const {method,id,params}=JSON.parse(data)
+    if(id===undefined){res.writeHead(202);res.end();return}
+    const result=method==='initialize'?{protocolVersion:params.protocolVersion,serverInfo:{name:'QA',version:'1'},capabilities:{tools:{}}}:
+      {tools:[{name:'list_documents',description:'查询知识库中的文档',inputSchema:{type:'object',required:['keyword'],properties:{
+        keyword:{type:'string',description:'检索关键词'},limit:{type:'integer',description:'最多返回的文档数',default:20}}}},
+        {name:'get_document',description:'查看文档详情',inputSchema:{type:'object',properties:{id:{type:'string'}}}}]}
+    res.setHeader('Content-Type','application/json')
+    return res.end(JSON.stringify({jsonrpc:'2.0',id,result}))
+  }
   const path = req.url.slice('/api/v1/client'.length)
   const reply = value => res.end(JSON.stringify({ code: 0, data: value, request_id: 'test', message: '' }))
   if (path === '/auth/login' && JSON.parse(data).password === 'test-only') return reply({ user, access_token: 'dummy-grant' })
-  if(req.url.startsWith('/chatbot/') || /^\/assets\/[\w.-]+$/.test(req.url)) {
+  if(req.url==='/workflows'||req.url.startsWith('/chatbot/') || /^\/assets\/[\w.-]+$/.test(req.url)) {
     if(!chatBuild) return res.end('<h1>Chatbot</h1>')
-    const file=req.url.startsWith('/chatbot/')?'index.html':req.url.slice(1)
+    const file=req.url==='/workflows'||req.url.startsWith('/chatbot/')?'index.html':req.url.slice(1)
     res.setHeader('Content-Type',file.endsWith('.html')?'text/html':file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript':'application/octet-stream')
     return res.end(readFileSync(resolve(chatBuild,file)))
   }
@@ -90,7 +102,7 @@ const server = createServer(async (req, res) => {
     description: 'QA description', sha256, version: '1.0', download_users: 3 }
   if (path.startsWith('/resources?')) return reply({ items: [skill], total: 1 })
   if (path === '/resources/2' || path === '/resources/2/pull') return reply({ ...skill, payload: { content, zip_base64 } })
-  const collection = { id: '12', name: 'Example knowledge', owner_id: '1', indexing_technique: 'high_quality',
+  const collection = { id: '12', name: 'Example knowledge', owner_id: '1', embedding_model:'qwen3-vl-embedding', document_count:1,word_count:60, indexing_technique: 'high_quality',
     share_state: 'private', description: 'QA', metadata: [], revision: 1,
     processing: { image_mode: 'embedding', description_prompts: [], background: '' },
     retrieval_settings: { search_method: 'hybrid_search', top_k: 5 },
@@ -110,7 +122,9 @@ const server = createServer(async (req, res) => {
     ]})
     return reply({more:true,items:[{topics:['QA topic','QA related'],document_id:'23',chunk_id:'34',name:file.name}]})
   }
+  const defaults={model:'qa',summary:'提取稳定主题',overview:'结合来源归纳'}
   if (path.startsWith('/knowledge/collections/12/wiki')) return reply({
+    options:defaults,defaults,models:[{id:'qa',name:'QA'}],formats:{summary:'{}',overview:'{}'},
     enabled: true, configured: true, model: 'QA', ready: 1, pending: 0, failed: 0, more: false,
     ...path.includes('topic=') ? { sources: [{ summary: 'QA summary', content: 'QA original',
       topics: ['QA topic', 'QA related'], document_id:'23', chunk_id: '34', name: file.name, position: 1 },
@@ -422,6 +436,16 @@ try {
       await external.goto(href)
       await external.getByText('Workflow complete',{exact:true}).waitFor()
       assert.equal(new URL(external.url()).hash,'')
+      const catalog=external.getByRole('link',{name:'应用广场'})
+      const opened=external.waitForEvent('popup')
+      await catalog.click()
+      const gallery=await opened
+      await gallery.waitForURL('**/workflows')
+      await gallery.locator('.catalog-login,.workflow-catalog').waitFor()
+      await gallery.close()
+      await external.getByText('Workflow complete',{exact:true}).waitFor()
+      await external.setViewportSize({width:390,height:810})
+      await external.getByRole('link',{name:'应用广场'}).waitFor()
     } finally {await browser.close()}
     if(process.env.ZHISHU_SCREENSHOTS) {
       await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'gallery-chat.png')})
@@ -434,7 +458,7 @@ try {
   await tab('应用广场')
   await exact('Example chatbot').waitFor()
   await tab('资源管理')
-  await page.locator('.zs-switch').getByText('本地').click()
+  assert.equal(await page.locator('.zs-switch').getByText('本地').getAttribute('aria-pressed'),'true')
   await page.locator('.zs-categories').getByText('工作流',{exact:true}).click()
   await page.locator('.zs-draft').getByText('QA draft edited').waitFor()
   await page.locator('.zs-categories').getByText('技能',{exact:true}).click()
@@ -458,17 +482,45 @@ try {
   await page.locator('.zs-resource').getByText('查天气',{exact:true}).waitFor()
   await page.locator('.zs-categories').getByText('MCP',{exact:true}).click()
   await exact('创建MCP').click()
+  await dialog.getByLabel('传输协议').selectOption('sse')
+  await dialog.getByRole('button',{name:'请求头'}).click()
+  await dialog.getByLabel('请求头名称').fill('Authorization')
+  await dialog.getByLabel('请求头值').fill('Bearer smoke')
   await dialog.locator('input[type=url]').fill('https://example.com/mcp')
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'mcp.png')})
   await dialog.getByLabel('资源名称').fill('示例服务')
   await dialog.getByLabel('唯一标识').fill('example-mcp')
+  await dialog.getByLabel('传输协议').selectOption('streamable-http')
+  await dialog.locator('input[type=url]').fill('http://127.0.0.1:'+server.address().port+'/mcp-check')
+  await dialog.getByText('测试连接',{exact:true}).click()
+  await dialog.getByText('list_documents',{exact:true}).click()
+  await dialog.getByText('检索关键词',{exact:true}).waitFor()
+  await dialog.getByText('20',{exact:true}).waitFor()
   await exact('保存到本地').click()
   await page.locator('.zs-resource').getByText('示例服务',{exact:true}).waitFor()
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'local.png')})
+  await exact('管理').click()
+  await dialog.getByText('Authorization',{exact:false}).waitFor()
+  await dialog.getByText('list_documents',{exact:true}).click()
+  await dialog.getByText('检索关键词',{exact:true}).waitFor()
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'tool-list.png')})
+  await exact('创建新版本').click()
+  await exact('保存到本地').click()
+  await page.getByText('example-mcp · v1.0.1',{exact:true}).waitFor()
+  await exact('管理').click()
+  page.once('dialog',d=>d.accept())
+  await exact('切换版本').click()
+  await page.getByText('example-mcp · v1.0.0',{exact:true}).waitFor()
   await page.locator('.zs-categories').getByText('技能',{exact:true}).click()
   page.once('dialog',d=>d.accept())
   await page.locator('.zs-resource').getByRole('button',{name:'移除'}).click()
-  await page.locator('.zs-resource').waitFor({state:'hidden'})
+  await page.locator('.zs-resource').getByText('qa-skill',{exact:true}).waitFor({state:'hidden'})
+  await exact('Harness 可用').click()
+  await exact('/zhishu-platform').waitFor()
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'skills.png')})
   await page.locator('.zs-switch').getByText('市场').click()
   assert.equal(await page.locator('.zs-categories button').count(),5)
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'market.png')})
   await exact('QA skill').click()
   await page.getByText('QA preview').first().waitFor()
   await exact('安装').click()
@@ -476,10 +528,21 @@ try {
   await exact('移除').click()
   await exact('安装').waitFor()
   await tab('知识库')
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'knowledge.png')})
+  await page.locator('article').getByText('设置',{exact:true}).click()
+  await page.getByText('删除知识库',{exact:true}).waitFor()
+  await page.locator('dialog').getByLabel('关闭').click()
   await exact('Example knowledge').click()
   await exact('知识百科').click()
   const graph=page.locator('section[aria-label="全库图谱"]')
   await graph.locator('[data-point="t:现场安全"]').waitFor()
+  await exact('百科配置').click()
+  assert.equal(await page.getByLabel('分段摘要与主题提取').inputValue(),'提取稳定主题')
+  await page.getByLabel('分段摘要与主题提取').fill('新要求')
+  await exact('恢复默认').click()
+  assert.equal(await page.getByLabel('分段摘要与主题提取').inputValue(),'提取稳定主题')
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'settings.png')})
+  await exact('返回图谱').click()
   await graph.getByLabel('放大查看').click()
   await graph.getByLabel('退出大图').click()
   await exact('主题列表').click()

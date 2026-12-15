@@ -1,5 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { z } from 'zod'
 
 /** Resolve a market definition against the current account's registered platform services. */
@@ -17,24 +18,44 @@ export async function resolveMcp(record, grant, request, signal) {
     return { ...settings, url:grant.base + '/' + id + '/mcp/', platformIdentity:true }
   }
   const url = new URL(server.url)
-  if (server.authentication || url.protocol !== 'https:' || url.username || url.password) throw new Error('不支持该 MCP 连接方式')
-  return { ...settings, url:server.url, platformIdentity:false }
+  if (server.authentication || (url.protocol !== 'https:' && !(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))) || url.username || url.password || url.hash || url.search) throw new Error('不支持该 MCP 连接方式')
+  return { ...settings, url:server.url, platformIdentity:false,
+    timeoutMs:z.number().int().min(1000).max(120000).parse(server.timeoutMs??30000),
+    transport:z.enum(['sse','streamable-http']).parse(server.transport??'streamable-http') }
 }
 
-/** Each Agent invocation owns its clients. External MCP connections belong to the hosted worker. */
+/** Authentication stays in the local credential provider, scoped to this resource and endpoint. */
+export function headerValues(rows) {
+  const headers=new Headers()
+  for(const {name,value} of z.array(z.object({name:z.string().trim().min(1).max(100),value:z.string().min(1).max(8192)})).max(16).parse(rows)){
+    if(!/^[a-z0-9_-]+$/i.test(name)||/^(host|content-length|content-type|accept|connection|transfer-encoding|origin|proxy-.*|mcp-.*)$/i.test(name)||headers.has(name))throw Error('请求头名称无效或重复')
+    headers.set(name,value)
+  }
+  return Object.fromEntries(headers)
+}
+
+export async function discover(record,grant,request,signal){
+  return withMcp(['test'],()=>record,grant,request,signal,tools=>[...tools.values()].map(x=>({...x.definition,name:x.label.split(' · ').at(-1)})))
+}
+
+/** Each Agent invocation owns its clients. */
 export async function withMcp(keys, load, grant, request, signal, invoke) {
   const clients = [], tools = new Map()
   try {
     for (const key of new Set(keys)) {
-      const config = await resolveMcp(load(key), grant, request, signal)
-      if (!config.platformIdentity) throw new Error('外部 MCP 需要通过平台托管运行')
+      const record=load(key)
+      const config = await resolveMcp(record, grant, request, signal)
+      if(!config.platformIdentity&&!record.resource?.own&&!record.tested&&!record.localApproved)throw Error('请先在本地资源详情中测试并确认此 MCP 服务')
+      const privateHeaders = record.readHeaders ? await record.readHeaders() : {}
+      const Transport=config.transport==='sse'?SSEClientTransport:StreamableHTTPClientTransport
       const client = new Client({name:'zhishu',version:'1.0.0'})
       clients.push(client)
-      const transport = new StreamableHTTPClientTransport(new URL(config.url), {
+      const transport = new Transport(new URL(config.url), {
         fetch: (url, init) => {
-          if (String(url) !== config.url) throw new Error('平台 MCP 地址不匹配')
+          if (config.platformIdentity ? String(url)!==config.url : new URL(url).origin!==new URL(config.url).origin) throw new Error('MCP 地址不匹配')
           const headers = new Headers(init?.headers)
-          headers.set('Authorization','Bearer ' + grant.token)
+          if(config.platformIdentity)headers.set('Authorization','Bearer ' + grant.token)
+          else for(const [name,value] of Object.entries(privateHeaders))headers.set(name,value)
           const combined = [signal, init?.signal, AbortSignal.timeout(config.timeoutMs)].filter(Boolean)
           return fetch(url,{...init,headers,redirect:'error',signal:AbortSignal.any(combined)})
         },
@@ -53,6 +74,7 @@ export async function withMcp(keys, load, grant, request, signal, invoke) {
             call:args=>client.callTool({name:tool.name,arguments:args},undefined,options),
           })
         }
+        if(tools.size>1000||page.nextCursor&&page.nextCursor===cursor)throw Error('MCP 工具列表超出限制')
         cursor = page.nextCursor
         signal.throwIfAborted()
       } while (cursor)

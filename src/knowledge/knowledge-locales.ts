@@ -1,5 +1,9 @@
 /** Knowledge page dictionaries. */
 export const en = {
+  wikiSetup:'Wiki settings',wikiReadOnly:'This collection is shared with you. Only its owner or an administrator can enable or edit the Wiki. Platform defaults are shown below.',
+  wikiSummaryPrompt:'Passage summary and topics',wikiOverviewPrompt:'Topic overview',wikiCost:'Passage processing uses the uploader’s quota. Generating an overview uses your quota. Viewing existing content is free.',
+  wikiRebuild:'Reprocess all passages using each uploader’s quota? Existing summaries and overviews will be cleared. Original documents and embeddings stay intact.',
+  wikiDefault:'Platform default',wikiReset:'Restore defaults',wikiModel:'Wiki model',wikiStart:'Save and enable',wikiBack:'Back to graph',wikiFormat:'Required output',wikiSave:'Save settings',wikiChange:'Changing model or passage instructions regenerates all summaries. Changing only the overview instructions clears cached overviews.',
   graphFilter:'Filter by this document',
   atlas:'Knowledge graph', topicList:'Topic list', topicIndex:'Topics', docNodes:'Documents', graphSearch:'Find a topic or document',
   graphHint:'Lines connect topics in the same passage. Larger circles have more sources.',graphFocus:'Show neighbors only',graphFit:'Fit graph',
@@ -138,6 +142,10 @@ export const zh: Record<KnowledgeKey, string> = {
   tabDocuments: '文档', tabHitTesting: '召回测试', tabSettings: '设置', tabMetadata: '元数据',
   graph: '主题关系图', allSources: '全部来源', linked: '同段主题', pageSources:'本页来源',
   atlas:'全库图谱',topicList:'主题列表',topicIndex:'主题',docNodes:'文档',graphSearch:'搜索主题或文档',
+  wikiSetup:'百科配置',wikiReadOnly:'这是共享只读库，请联系库主或平台管理员开启和配置知识百科。下方展示平台默认设置。',
+  wikiSummaryPrompt:'分段摘要与主题提取',wikiOverviewPrompt:'主题综述',wikiCost:'分段整理使用各文档上传者的额度，生成主题综述使用发起人的额度。浏览已有内容不扣费。',
+  wikiRebuild:'确认按各文档上传者的额度重新整理全部分段？已有摘要和综述将清除，原文和向量保留。',
+  wikiDefault:'平台默认',wikiReset:'恢复默认',wikiModel:'百科模型',wikiStart:'保存并启用',wikiBack:'返回图谱',wikiFormat:'固定输出格式',wikiSave:'保存配置',wikiChange:'修改模型或分段提示词将重新整理全部摘要。只改综述提示词会清除旧综述，保留图谱。',
   graphFilter:'只看这份文档',
   graphHint:'连线表示同段共现，圆点越大，引用越多。',graphFocus:'只看邻居',graphFit:'适应画布',
   graphFull:'放大查看',graphExit:'退出大图',graphZoomIn:'放大',graphZoomOut:'缩小',graphReturn:'全部主题',graphRead:'查看主题和原文',

@@ -1,7 +1,8 @@
 /** Knowledge application (V36 P3): knowledge bases, creation, documents, chunks, retrieval testing and settings. */
+import {LibraryBig, Settings2, Network, ScanSearch} from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Button, EmptyState, fileSizeText, IconPlusOutlineRegular, InlineNotice, Input, PageShell,
+  Modal, Button, EmptyState, fileSizeText, IconPlusOutlineRegular, InlineNotice, Input, PageShell,
 } from '../controls.jsx'
 type PlatformAccount = { user: { id: string } | null }
 import { knowledgeApi, type Dataset, type KnowledgeCall, type KnowledgeConfig, type Page, type Storage } from './knowledge-api.ts'
@@ -46,6 +47,10 @@ export function KnowledgePage(props: KnowledgeInjected) {
   const [view, setView] = useState<View>({ kind: 'list' })
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('')
+  const [target,manage]=useState<{item:Dataset;deleting:boolean}|null>(null)
+  const [confirmation,confirm]=useState('')
+  const [saving,save]=useState(false)
+  const [problem,warn]=useState('')
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -55,7 +60,7 @@ export function KnowledgePage(props: KnowledgeInjected) {
 
   useEffect(() => subscribeAccount(() => {
     generation.current++
-    setAccount(null); setConfig(null); setDatasets(null); setDataset(null); setStorage(null); setView({ kind: 'list' }); refresh()
+    manage(null);setAccount(null); setConfig(null); setDatasets(null); setDataset(null); setStorage(null); setView({ kind: 'list' }); refresh()
   }), [subscribeAccount])
 
   useEffect(() => {
@@ -121,17 +126,52 @@ export function KnowledgePage(props: KnowledgeInjected) {
         ? <EmptyState title={t('empty')} description={t('emptyHint')}
           primaryAction={<Button variant="primary" size="sm" onClick={() => { setView({ kind: 'create' }) }}>{t('create')}</Button>} />
         : <section className={css.cards}>
-          {datasets?.items.map(item => <button className={css.card} key={item.id} onClick={() => { openDataset(item.id) }}>
-            <span className={css.book} aria-hidden="true">{item.icon || '📚'}</span>
+          {datasets?.items.map(item => <article key={item.id} className={css.library}>
+            <button className={css.card} key={item.id} onClick={() => { openDataset(item.id) }}>
+            <span className={css.book} aria-hidden="true">{item.icon || <LibraryBig size={20}/>}</span>
             <strong>{item.name}</strong>
             <p>{item.description || '—'}</p>
             <footer>
               <span>{item.document_count ?? 0} {t('documents')} · {item.word_count ?? 0} {t('words')}</span>
               <span>{item.owner_id === account.user?.id ? t('mine') : item.owner_name}{SHARE_TAG[item.share_state] && ` · ${t(SHARE_TAG[item.share_state] as KnowledgeKey).split(/[:：]/)[0]}`}</span>
             </footer>
-            <small className={css.cardMeta}>{t(item.indexing_technique === 'economy' ? 'economy' : 'highQuality')}{item.indexing_technique === 'high_quality' && ` · ${item.embedding_model}`}</small>
-          </button>)}
+            <small className={css.cardMeta}>{t(item.indexing_technique === 'economy' ? 'economy' : 'highQuality')}{item.indexing_technique === 'high_quality' && item.embedding_model && ` · ${item.embedding_model}`}</small>
+          </button>
+          <div className={css.quick}>
+            <button onClick={()=>openDataset(item.id,'wiki')}><Network size={14}/>{t('wiki')}</button>
+            <button onClick={()=>openDataset(item.id,'hit')}><ScanSearch size={14}/>{t('tabHitTesting')}</button>
+            {item.owner_id===account.user?.id?<button className={css.manage} onClick={()=>{manage({item,deleting:false});confirm('');warn('')}}><Settings2 size={14}/>{t('tabSettings')}</button>:<small>{t('readonly')}</small>}
+          </div></article>)}
         </section>}
+      {target&&<Modal open title={target.item.name} closeLabel={t('close')} onClose={()=>{if(!saving)manage(null)}} className={css.modal}>
+        <div className={css.form}>
+          <div className={css.toolbar}><span>{target.item.document_count} {t('documents')} · {target.item.word_count} {t('words')}</span>
+          <small>{target.item.embedding_model}</small></div>
+          {problem&&<p role="alert">{problem}</p>}
+          {!target.deleting?<><div className={css.toolbar}>
+            <button onClick={()=>{manage(null);openDataset(target.item.id,'settings')}}>{t('tabSettings')}</button>
+            <button onClick={()=>{manage(null);openDataset(target.item.id,'wiki')}}>{t('wikiSetup')}</button></div>
+            <section className={css.panel}><strong>{t('sharing')}</strong>
+              <p>{t(SHARE_TAG[target.item.share_state]??({rejected:'shareRejected',withdrawn:'shareWithdrawn'} as const)[target.item.share_state as 'rejected'|'withdrawn']??'sharePrivate')}</p>
+              <button disabled={saving} onClick={async()=>{
+                save(true)
+                try{await api.share(target.item.id,target.item.revision,!SHARE_TAG[target.item.share_state]);manage(null);refresh()}
+                catch(e){warn(message(e,t('unavailable')))}finally{save(false)}
+              }}>{t(SHARE_TAG[target.item.share_state]?'shareWithdraw':'shareSubmit')}</button>
+            </section>
+            <button disabled={saving} className={css.danger} onClick={()=>manage({...target,deleting:true})}>{t('deleteDataset')}</button>
+          </>:<>
+            <p>{t('deleteDatasetHint')}</p>
+            <input value={confirmation} placeholder={target.item.name} onChange={e=>confirm(e.target.value)}/>
+            <div className={css.actions}><button disabled={saving} onClick={()=>manage(null)}>{t('cancel')}</button>
+              <button className={css.danger} disabled={saving||confirmation!==target.item.name} onClick={async()=>{
+                save(true)
+                try{await api.deleteDataset(target.item.id,target.item.revision,confirmation);manage(null);refresh()}
+                catch(e){warn(message(e,t('unavailable')))}finally{save(false)}
+              }}>{t('deleteDataset')}</button></div>
+          </>}
+        </div>
+      </Modal>}
       {filter && datasets?.total === 0 && <EmptyState title={t('noResults')} />}
       {datasets && <Pager page={page} total={datasets.total} size={30} setPage={setPage} t={t} />}
     </>

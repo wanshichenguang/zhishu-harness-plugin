@@ -235,7 +235,7 @@ export function knowledgeApi(call: KnowledgeCall): KnowledgeApi {
     dataset: (id: string) => get<Dataset>(`/knowledge/collections/${id}`),
     wiki: (id, options) => get<WikiPage>(`/knowledge/collections/${id}/wiki${query(options)}`),
     wikiGraph: (id, after) => get<{items:WikiMembership[];more:boolean}>(`/knowledge/collections/${id}/wiki/graph${query({after})}`),
-    configureWiki: (id, action) => post<{ action: string }>(`/knowledge/collections/${id}/wiki`, { action }),
+    configureWiki: (id, action, options, rebuild) => post<{ action: string }>(`/knowledge/collections/${id}/wiki`, { action, options, rebuild }),
     overview: (id, topic) => post<null>(`/knowledge/collections/${id}/wiki/overview${query({ topic })}`),
     createDataset: (input: Partial<Dataset> & { name: string }) => post<Dataset>('/knowledge/collections', input),
     updateDataset: (id: string, revision: number, changes: Partial<Dataset>) =>
@@ -282,7 +282,12 @@ export function knowledgeApi(call: KnowledgeCall): KnowledgeApi {
 
 export type WikiMembership = {document_id:string; name:string; chunk_id:string; topics:string[]}
 /** Topics and evidence are paged separately. */
+export type WikiOptions = {model:string;summary:string;overview:string}
 export interface WikiPage {
+  defaults: WikiOptions
+  options: WikiOptions | null
+  formats: {summary:string;overview:string}
+  models: {id:string;name:string}[]
   claims?: { statement: string; sources: number[]; conflict: boolean }[] | null
   enabled: boolean
   configured: boolean
@@ -300,7 +305,7 @@ export type KnowledgeApi = {
   overview: (id: string, topic: string) => Promise<null>
   wiki: (id: string, options: { topic: string; q: string; offset: number; document_id?:string }) => Promise<WikiPage>
   wikiGraph: (id:string, after:string)=>Promise<{items:WikiMembership[];more:boolean}>
-  configureWiki: (id: string, action: 'enable' | 'disable' | 'retry') => Promise<{ action: string }>
+  configureWiki: (id: string, action: 'enable' | 'disable' | 'retry' | 'save', options?: WikiOptions, rebuild?: boolean) => Promise<{ action: string }>
   config: () => Promise<KnowledgeConfig>
   storage: () => Promise<Storage>
   datasets: (q: string, page: number) => Promise<Page<Dataset>>

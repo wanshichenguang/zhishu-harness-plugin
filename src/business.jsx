@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, BookOpen, Plug, Wrench, TextQuote, Workflow } from 'lucide-react'
 import { LocalWorkflows, MarketInstall, AppIcon } from './studio.jsx'
 import {call} from './requests.js'
-import {LocalResources, resourceZh, resourceEn} from './resources.jsx'
+import {ResourcePreview,LocalResources, resourceZh, resourceEn} from './resources.jsx'
 import {logZh,logEn,RunLogs} from './logs.jsx'
 
 export const businessZh = { ...chatZh,...logZh,
@@ -143,10 +143,10 @@ function Run({ app, t, setRunning, back }) {
 
 const categories = { skill:BookOpen, mcp:Plug, tool:Wrench, prompt:TextQuote, workflow:Workflow }
 
-export function Business({ tab, t, running, setRunning, editorT }) {
+export function Business({ harnessSkills, tab, t, running, setRunning, editorT }) {
   const [editing, setEditing] = useState(false)
   const market = tab === 'market'
-  const [local,setLocal]=useState(false)
+  const [local,setLocal]=useState(true)
   const [kind, choose] = useState('skill')
   const Category = categories[kind]
   const [query, search] = useState('')
@@ -170,7 +170,7 @@ export function Business({ tab, t, running, setRunning, editorT }) {
     {(!selected || market || !data) && <div className="zs-row">
       {selected ? <button onClick={() => { if (!running || window.confirm(t('leaveRun'))) select(null) }}><ArrowLeft size={15}/>{t('back')}</button> : <>
         <h2>{t(tab === 'workflow' ? 'mine' : tab)}</h2>
-        {market && <div className="zs-switch">{[false,true].map(value=><button key={String(value)} aria-pressed={local===value} onClick={()=>{setLocal(value);search('');filterBy('');go(1)}}>{t(value?'localTab':'marketTab')}</button>)}</div>}
+        {market && <div className="zs-switch">{[true,false].map(value=><button key={String(value)} aria-pressed={local===value} onClick={()=>{setLocal(value);search('');filterBy('');go(1)}}>{t(value?'localTab':'marketTab')}</button>)}</div>}
         <form className="zs-row" onSubmit={event => {event.preventDefault(); filterBy(query.trim()); go(1)}}>
           <input type="search" placeholder={t('search')} value={query} maxLength={120} onChange={e => search(e.target.value)}/>
           <button title={t('search')} aria-label={t('search')}><Search size={16}/></button>
@@ -185,14 +185,14 @@ export function Business({ tab, t, running, setRunning, editorT }) {
       </button>)}
     </nav>}
     {workspace?null:
-      market && local ? <LocalResources key={kind} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/> : error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
+      market && local ? <LocalResources harnessSkills={harnessSkills} key={kind} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/> : error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
       : !data ? <p role="status">{t('loadingData')}</p>
-      : selected ? market ? <><h2>{selected.name} · {selected.version}</h2><p>{selected.description}</p>
+      : selected ? market ? <section className="zs-market-detail"><div className="zs-market-head"><Category size={24}/><div><h2>{selected.name} · {selected.version}</h2><p>{selected.description}</p><small>{selected.owner_name} · {t("download")} {selected.download_users}</small></div></div>
         <MarketInstall selected={selected} t={t}/>
-        {data.files?.map(file => <div key={file}>{file}</div>)}<pre>{data.content}</pre></> : <Run app={data} t={t} setRunning={setRunning} back={()=>{if (!running || window.confirm(t("leaveRun"))) select(null)}}/>
+        <ResourcePreview data={data} kind={kind} t={t}/></section> : <Run app={data} t={t} setRunning={setRunning} back={()=>{if (!running || window.confirm(t("leaveRun"))) select(null)}}/>
       : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : <div className="zs-grid">{rows.map(row =>
         <div key={row.id} className={tab==='workflow'?'zs-log-card':'zs-plain-card'}>
-        <button className="zs-item" onClick={() => select(row)}>
+        <button className={market?"zs-item zs-market-item":"zs-item"} onClick={() => select(row)}>
           {market ? <Category size={18}/> : <AppIcon value={row.icon ?? icons.get(row.id)}/>}
           <span><strong>{row.name}</strong><small>{row.description}</small></span>
           <small>{[row.owner_name, typeof row.version === 'object' ? row.version?.number && t('version')+' '+row.version.number : row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
@@ -204,6 +204,6 @@ export function Business({ tab, t, running, setRunning, editorT }) {
         </div>}</>}
   </div>}
   {workspace&&<LocalWorkflows key={revision} t={t} editorT={editorT} setEditing={setEditing} published={()=>{}} query={filter}/>}
-  {workspace&&!editing&&<div className="zs-page"><LocalResources key={revision} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/></div>}
+  {workspace&&!editing&&<div className="zs-page"><LocalResources harnessSkills={harnessSkills} key={revision} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/></div>}
   </>
 }

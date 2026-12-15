@@ -1,7 +1,7 @@
 /** One knowledge base: documents, retrieval testing, metadata and settings, as Dify's dataset pages. */
 import { KnowledgeMarkdown } from './KnowledgeMarkdown.tsx'
 import { ArrowLeft, BookOpen, RefreshCw, Network } from 'lucide-react'
-import type { WikiPage } from './knowledge-api.ts'
+import type { WikiPage, WikiOptions } from './knowledge-api.ts'
 import { TopicMap } from './TopicMap.tsx'
 import { WikiAtlas } from './WikiAtlas.tsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -64,7 +64,35 @@ export function KnowledgeDataset(props: Props) {
   </PageShell>
 }
 
+function WikiSettings({page,t,busy,editable,save}:{
+  page:WikiPage;t:Translate;busy:boolean;editable:boolean;save:(o:WikiOptions)=>void
+}) {
+  const [value,set]=useState(page.options??page.defaults)
+  const valid=page.models.some(m=>m.id===value.model)&&value.summary.trim()&&value.overview.trim()
+  return <section className={css.wikiSettings}>
+    <div className={css.toolbar}><strong>{t('wikiSetup')}</strong>
+      {editable&&<button disabled={busy} onClick={()=>set(page.defaults)}>{t('wikiReset')}</button>}</div>
+    <p>{t(editable?'wikiCost':'wikiReadOnly')}</p>
+    <label className={css.field}>{t('wikiModel')}
+      <select disabled={!editable||busy} value={value.model} onChange={e=>set({...value,model:e.target.value})}>
+        {!page.models.some(m=>m.id===value.model)&&<option value={value.model} disabled>{value.model} · {t('wikiMissing')}</option>}
+        {page.models.map(m=><option key={m.id} value={m.id}>{m.name}{m.id===page.defaults.model?' · '+t('wikiDefault'):''}</option>)}
+      </select><small>{t('wikiDefault')} · {page.defaults.model}</small>
+    </label>
+    <div className={css.wikiPrompts}>{(['summary','overview'] as const).map(k=><section key={k}>
+      <label className={css.field}>{t(k==='summary'?'wikiSummaryPrompt':'wikiOverviewPrompt')}
+        <textarea readOnly={!editable||busy} maxLength={4000} rows={6} value={value[k]} onChange={e=>set({...value,[k]:e.target.value})}/>
+      </label>
+      <small>{t('wikiFormat')} · <code>{page.formats[k]}</code></small>
+      {value[k]!==page.defaults[k]?<details><summary>{t('wikiDefault')}</summary>{page.defaults[k]}</details>:<small>{t('wikiDefault')}</small>}
+    </section>)}</div>
+    {editable&&<>{page.enabled&&<small>{t('wikiChange')}</small>}
+      <button className={css.primary} disabled={!valid||busy} onClick={()=>save(value)}>{t(page.enabled?'wikiSave':'wikiStart')}</button></>}
+  </section>
+}
+
 function Wiki({ api, dataset, editable, t, image }: Props) {
+  const [setup,setSetup]=useState(false)
   const [atlas,setAtlas]=useState(true)
   const [scope,scopeTo]=useState('')
   const [documentId, filterDocument] = useState('')
@@ -93,11 +121,14 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
     void load()
     return () => { active = false; clearTimeout(timer) }
   }, [api, dataset.id, topic, q, offset, revision, t,scope])
-  const configure = async (action: 'enable' | 'disable' | 'retry') => {
-    if (action !== 'retry' && !window.confirm(t(action === 'enable' ? 'wikiEnable' : 'wikiDisable'))) return
+  const configure = async (action: 'enable' | 'disable' | 'retry' | 'save', options?:WikiOptions) => {
+    const rebuild=!!(options&&data?.enabled&&(options.model!==data.model||options.summary.trim()!==data.options?.summary))
+    if (rebuild && !window.confirm(t('wikiRebuild'))) return
+    if ((action==='enable'||action==='disable')&&!window.confirm(t(action==='enable'?'wikiEnable':'wikiDisable')))return
     setBusy(true)
     try {
-      await api.configureWiki(dataset.id, action)
+      await api.configureWiki(dataset.id, action,options,rebuild)
+      setSetup(false)
       open(''); refresh(n => n + 1)
     } catch (failure) { setError(message(failure, t('unavailable'))) }
     finally { setBusy(false) }
@@ -108,15 +139,14 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
       <strong>{topic || t('wiki')}</strong>
       <button title={t('refresh')} onClick={() => refresh(n => n + 1)}><RefreshCw size={15} /></button>
       {data && <small className={css.muted}>{!data.configured ? t('wikiMissing') : data.enabled ? data.model : t('wikiOff')}</small>}
-      {editable && data && <label className={css.inline}>
-        <input type="checkbox" role="switch" checked={data.enabled} disabled={busy || (!data.enabled && !data.configured)}
-          onChange={() => void configure(data.enabled ? 'disable' : 'enable')} />
-        {t('enable')}
-      </label>}
+      {data?.enabled&&!topic&&<button onClick={()=>setSetup(!setup)}>{t(setup?'wikiBack':'wikiSetup')}</button>}
+      {editable&&data?.enabled&&setup&&<button className={css.danger} disabled={busy} onClick={()=>void configure('disable')}>{t('disable')}</button>}
     </div>
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p>{t('loading')}</p>}
-    {data?.enabled && <>
+    {data&&(!data.enabled||setup)&&<WikiSettings key={revision} page={data} t={t} busy={busy} editable={editable}
+      save={o=>void configure(data.enabled?'save':'enable',o)}/>}
+    {data?.enabled && !setup && <>
       <div className={css.toolbar}>
         <span>{t('wikiReady')} {data.ready}</span>
         <span className={css.muted}>{t('wikiPending')} {data.pending}</span>

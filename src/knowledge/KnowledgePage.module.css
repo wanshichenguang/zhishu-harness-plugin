@@ -144,3 +144,33 @@
 .settings { display: flex; flex-direction: column; gap: 18px; max-width: 860px; }
 @media (max-width: 1000px) { .split, .hitLayout, .documentPage { grid-template-columns: 1fr; } .previewPane { position: static; max-height: none; } }
 .root .menuTrigger { border: none; padding: 4px 10px; border-radius: 6px; }
+.wikiSettings {display:grid;gap:16px;padding:22px;border:1px solid var(--zs-line);border-radius:14px;margin-top:8px}
+.wikiSettings p,.wikiSettings small {margin:0;color:var(--zs-muted);line-height:1.6;overflow-wrap:anywhere}
+.wikiSettings .toolbar {justify-content:space-between}
+.wikiSettings select {max-width:420px}
+.wikiSettings > button {justify-self:end}
+.wikiPrompts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:20px}
+.wikiPrompts section {display:flex;flex-direction:column;gap:7px;min-width:0}
+.wikiPrompts textarea {line-height:1.7;resize:vertical;min-height:135px;width:100%}
+.wikiPrompts summary {cursor:pointer;color:var(--zs-accent)}
+.library {display:flex;flex-direction:column;min-width:0;border:1px solid var(--zs-line);border-radius:14px;overflow:hidden;background:var(--zs-paper)}
+.cards .library .card {border:0;width:100%;flex:1;text-align:left;min-height:182px;padding:18px;gap:9px;justify-content:flex-start}
+.library:hover {border-color:var(--zs-accent)}
+.library .quick {display:flex;align-items:center;padding:10px 12px;gap:5px;flex-wrap:wrap;border-top:1px solid var(--zs-line)}
+.library .quick button {padding:5px 8px;color:var(--zs-accent);font-size:12px;border:0}
+.library .quick .manage,.library .quick small {margin-left:auto}
+.library .quick small {font-size:11px;color:var(--zs-muted)}
+.library .quick .manage {background:var(--zs-tint)}
+.library .card strong {max-width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.library .quick button {display:inline-flex;align-items:center;gap:4px}
+.library .book {color:var(--zs-accent);background:var(--zs-tint);border-radius:11px}
+.library .card footer {padding-top:10px}
+.metrics {margin-top:16px;margin-bottom:20px;background:var(--zs-soft);border:0}
+.metrics progress {accent-color:var(--zs-accent)}
+.wikiSettings .primary,.root .primary,.chrome .primary,.modal .primary {background:#4356db;color:#fff;border-color:transparent}
+.wikiSettings {border-radius:14px;max-width:1100px}
+.wikiSettings .toolbar {margin:0}
+.wikiSettings>p {background:var(--zs-tint);border-radius:8px;padding:12px;color:var(--zs-accent)}
+.wikiSettings .wikiPrompts textarea {background:var(--zs-paper);padding:12px}
+.wikiSettings>button.primary {position:sticky;bottom:10px}
+@media(max-width:650px){.metrics{gap:10px;padding:14px}.metrics strong{font-size:15px}}

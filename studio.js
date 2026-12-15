@@ -2100,6 +2100,7 @@ var resource = z12.object({
 // src/runtime/mcp.js
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { z as z13 } from "zod";
 async function resolveMcp(record3, grant, request2, signal) {
   if (record3.kind !== "mcp") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684 MCP");
@@ -2115,22 +2116,43 @@ async function resolveMcp(record3, grant, request2, signal) {
     return { ...settings, url: grant.base + "/" + id2 + "/mcp/", platformIdentity: true };
   }
   const url = new URL(server.url);
-  if (server.authentication || url.protocol !== "https:" || url.username || url.password) throw new Error("\u4E0D\u652F\u6301\u8BE5 MCP \u8FDE\u63A5\u65B9\u5F0F");
-  return { ...settings, url: server.url, platformIdentity: false };
+  if (server.authentication || url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) || url.username || url.password || url.hash || url.search) throw new Error("\u4E0D\u652F\u6301\u8BE5 MCP \u8FDE\u63A5\u65B9\u5F0F");
+  return {
+    ...settings,
+    url: server.url,
+    platformIdentity: false,
+    timeoutMs: z13.number().int().min(1e3).max(12e4).parse(server.timeoutMs ?? 3e4),
+    transport: z13.enum(["sse", "streamable-http"]).parse(server.transport ?? "streamable-http")
+  };
+}
+function headerValues(rows) {
+  const headers = new Headers();
+  for (const { name, value } of z13.array(z13.object({ name: z13.string().trim().min(1).max(100), value: z13.string().min(1).max(8192) })).max(16).parse(rows)) {
+    if (!/^[a-z0-9_-]+$/i.test(name) || /^(host|content-length|content-type|accept|connection|transfer-encoding|origin|proxy-.*|mcp-.*)$/i.test(name) || headers.has(name)) throw Error("\u8BF7\u6C42\u5934\u540D\u79F0\u65E0\u6548\u6216\u91CD\u590D");
+    headers.set(name, value);
+  }
+  return Object.fromEntries(headers);
+}
+async function discover(record3, grant, request2, signal) {
+  return withMcp(["test"], () => record3, grant, request2, signal, (tools) => [...tools.values()].map((x) => ({ ...x.definition, name: x.label.split(" \xB7 ").at(-1) })));
 }
 async function withMcp(keys, load, grant, request2, signal, invoke) {
   const clients = [], tools = /* @__PURE__ */ new Map();
   try {
     for (const key of new Set(keys)) {
-      const config = await resolveMcp(load(key), grant, request2, signal);
-      if (!config.platformIdentity) throw new Error("\u5916\u90E8 MCP \u9700\u8981\u901A\u8FC7\u5E73\u53F0\u6258\u7BA1\u8FD0\u884C");
+      const record3 = load(key);
+      const config = await resolveMcp(record3, grant, request2, signal);
+      if (!config.platformIdentity && !record3.resource?.own && !record3.tested && !record3.localApproved) throw Error("\u8BF7\u5148\u5728\u672C\u5730\u8D44\u6E90\u8BE6\u60C5\u4E2D\u6D4B\u8BD5\u5E76\u786E\u8BA4\u6B64 MCP \u670D\u52A1");
+      const privateHeaders = record3.readHeaders ? await record3.readHeaders() : {};
+      const Transport = config.transport === "sse" ? SSEClientTransport : StreamableHTTPClientTransport;
       const client = new Client({ name: "zhishu", version: "1.0.0" });
       clients.push(client);
-      const transport = new StreamableHTTPClientTransport(new URL(config.url), {
+      const transport = new Transport(new URL(config.url), {
         fetch: (url, init) => {
-          if (String(url) !== config.url) throw new Error("\u5E73\u53F0 MCP \u5730\u5740\u4E0D\u5339\u914D");
+          if (config.platformIdentity ? String(url) !== config.url : new URL(url).origin !== new URL(config.url).origin) throw new Error("MCP \u5730\u5740\u4E0D\u5339\u914D");
           const headers = new Headers(init?.headers);
-          headers.set("Authorization", "Bearer " + grant.token);
+          if (config.platformIdentity) headers.set("Authorization", "Bearer " + grant.token);
+          else for (const [name, value] of Object.entries(privateHeaders)) headers.set(name, value);
           const combined = [signal, init?.signal, AbortSignal.timeout(config.timeoutMs)].filter(Boolean);
           return fetch(url, { ...init, headers, redirect: "error", signal: AbortSignal.any(combined) });
         }
@@ -2149,6 +2171,7 @@ async function withMcp(keys, load, grant, request2, signal, invoke) {
             call: (args) => client.callTool({ name: tool.name, arguments: args }, void 0, options)
           });
         }
+        if (tools.size > 1e3 || page.nextCursor && page.nextCursor === cursor) throw Error("MCP \u5DE5\u5177\u5217\u8868\u8D85\u51FA\u9650\u5236");
         cursor = page.nextCursor;
         signal.throwIfAborted();
       } while (cursor);
@@ -3407,10 +3430,42 @@ function manifest(zip) {
   const parsed = parseDocument4(header[1]).toJS({ maxAliasCount: 0 });
   return { content, slug: z17.string().min(1).parse(parsed?.name), description: z17.string().trim().min(1).max(2e3).parse(parsed?.description) };
 }
-function localResources({ db, grant, request: request2, resource: resource2, bindSkill, workflow }) {
+function localResources({ db, grant, request: request2, resource: resource2, bindSkill, storeHeaders, workflow }) {
   const busy = /* @__PURE__ */ new Set();
+  function archive(key) {
+    db.prepare("INSERT OR REPLACE INTO resource_versions SELECT id,json_extract(info,'$.version'),info,content,? FROM installed WHERE id=?").run(Date.now(), key);
+  }
+  function history(key) {
+    return db.prepare("SELECT version,created,json_extract(info,'$.state') AS state FROM resource_versions WHERE local=? ORDER BY created DESC").all(key).filter((r) => r.version !== resource2(key).resource.version);
+  }
   return {
     busy,
+    archive,
+    history,
+    restore(key, version) {
+      if (busy.has(key)) fail("\u8D44\u6E90\u6B63\u5728\u66F4\u65B0");
+      const row = db.prepare("SELECT * FROM resource_versions WHERE local=? AND version=?").get(key, z17.string().parse(version));
+      if (!row) fail("\u627E\u4E0D\u5230\u6B64\u7248\u672C");
+      const info = JSON.parse(row.info);
+      archive(key);
+      bindSkill(key, info, row.content);
+      db.prepare("UPDATE installed SET info=?,content=? WHERE id=?").run(row.info, row.content, key);
+      return true;
+    },
+    async withdraw(key) {
+      const info = resource2(key).resource;
+      if (!info.own || !info.id || busy.has(key)) fail("\u8D44\u6E90\u4E0D\u53EF\u64A4\u56DE");
+      busy.add(key);
+      try {
+        const { revision } = await request2("/resources/" + info.id, "GET");
+        await request2("/resources/" + info.id + "/unshare", "POST", { revision });
+        info.state = "withdrawn";
+        db.prepare("UPDATE installed SET info=? WHERE id=?").run(JSON.stringify(info), key);
+        return true;
+      } finally {
+        busy.delete(key);
+      }
+    },
     inspect(zip) {
       const { slug, description } = manifest(zip);
       return { slug, description };
@@ -3418,11 +3473,17 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
     async create(args) {
       const info = meta.parse(args);
       const family = "local:" + info.slug;
-      if (db.prepare("SELECT id FROM installed WHERE family=?").get(family)) fail("\u672C\u5730\u5DF2\u6709\u540C\u540D\u6807\u8BC6");
-      const key = randomUUID4();
+      const prior = db.prepare("SELECT id,info FROM installed WHERE family=?").get(family);
+      if (prior?.id !== args.local) fail("\u8BF7\u8F93\u5165\u539F\u8D44\u6E90\u6807\u8BC6\uFF0C\u6216\u4ECE\u5DF2\u6709\u8D44\u6E90\u521B\u5EFA\u65B0\u7248\u672C");
+      const key = prior?.id ?? randomUUID4();
+      if (prior) {
+        const previous = JSON.parse(prior.info);
+        if (busy.has(key) || previous.kind !== info.kind || previous.version === info.version || history(key).some((r) => r.version === info.version)) fail("\u7248\u672C\u53F7\u5DF2\u5B58\u5728\u6216\u7C7B\u578B\u4E0D\u5339\u914D");
+      }
       info.own = true;
       info.state = "local";
       let content;
+      info.created = Date.now();
       if (info.kind === "skill") {
         const skill = manifest(args.zip);
         if (skill.slug !== info.slug) fail("\u6280\u80FD\u6807\u8BC6\u9700\u4E0E SKILL.md \u4E2D\u7684 name \u4E00\u81F4");
@@ -3436,10 +3497,21 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
         content = z17.string().trim().min(1).max(2e6).parse(args.content);
         const item = { kind: info.kind, content };
         if (info.kind === "tool") bindHttp(item, info.slug, grant.controller.signal, 2e5);
-        if (info.kind === "mcp") await resolveMcp(item, grant, request2, grant.controller.signal);
+        if (info.kind === "mcp") {
+          const config = await resolveMcp(item, grant, request2, grant.controller.signal);
+          if (config.platformIdentity) fail("\u5185\u7F6E\u670D\u52A1\u8BF7\u4ECE\u5E02\u573A\u5B89\u88C5");
+          info.transport = config.transport;
+          info.tools = args.tools ?? void 0;
+          info.toolCount = info.tools?.length;
+          if (args.headers?.length) info.headerNames = await storeHeaders(key, content, args.headers, info.version);
+        }
+        if (info.kind === "tool" && args.schema) info.schema = z17.string().max(2e6).parse(args.schema);
       }
       grant.controller.signal.throwIfAborted();
-      db.prepare("INSERT INTO installed VALUES(?,?,?,?)").run(key, family, JSON.stringify(info), content);
+      if (prior) {
+        archive(key);
+        db.prepare("UPDATE installed SET info=?,content=? WHERE id=?").run(JSON.stringify(info), content, key);
+      } else db.prepare("INSERT INTO installed VALUES(?,?,?,?)").run(key, family, JSON.stringify(info), content);
       return key;
     },
     async submit(key, inspectOnly = false) {
@@ -3559,6 +3631,7 @@ function openStudio(ctx, grant, expire) {
     CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, name TEXT, hash TEXT, doc TEXT, updated INTEGER);
     CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, draft TEXT, hash TEXT, doc TEXT, created INTEGER, url TEXT);
     CREATE TABLE IF NOT EXISTS installed(id TEXT PRIMARY KEY, family TEXT UNIQUE, info TEXT, content TEXT);
+    CREATE TABLE IF NOT EXISTS resource_versions(local TEXT,version TEXT,info TEXT,content TEXT,created INTEGER,PRIMARY KEY(local,version));
     CREATE TABLE IF NOT EXISTS previews(id TEXT PRIMARY KEY, draft TEXT, started INTEGER, body TEXT);
     CREATE INDEX IF NOT EXISTS preview_history ON previews(draft, started DESC);
   `);
@@ -3585,13 +3658,29 @@ function openStudio(ctx, grant, expire) {
     );
     return draft(key);
   }
+  const credentialKey = (key, content, version) => "zhishu-plugin/mcp/" + createHash2("sha256").update(location + key + version + content).digest("hex");
+  async function storeHeaders(key, content, rows, version) {
+    const headers = headerValues(rows);
+    const ref = credentialKey(key, content, version);
+    if (!rows.length) await ctx.credentials.deleteRecord(ref);
+    else await ctx.credentials.modifyRecord(ref, async () => ({ kind: "grant", payload: { headers } }));
+    return Object.keys(headers);
+  }
   function resource2(key) {
     const child = db.prepare("SELECT name,doc FROM drafts WHERE id=?").get(id.parse(key));
     if (child) return { id: key, kind: "workflow", name: child.name, content: exportWorkflowDsl(executable({ id: key, document: JSON.parse(child.doc) })), studio: true };
     const row = db.prepare("SELECT * FROM installed WHERE id=?").get(id.parse(key));
     if (!row) fail2("\u8D44\u6E90\u5C1A\u672A\u5B89\u88C5");
     const info = JSON.parse(row.info);
-    return { id: row.id, kind: info.kind, name: info.name, resource: info, content: row.content };
+    return {
+      id: row.id,
+      kind: info.kind,
+      name: info.name,
+      resource: info,
+      content: row.content,
+      localApproved: info.localApproved,
+      readHeaders: async () => info.headerNames?.length ? (await ctx.credentials.readRecord(credentialKey(key, row.content, info.version)))?.payload?.headers ?? fail2("\u8BF7\u91CD\u65B0\u914D\u7F6E\u8BA4\u8BC1\u8BF7\u6C42\u5934") : {}
+    };
   }
   function bindSkill(key, info, content) {
     if (info.kind !== "skill") return;
@@ -3655,7 +3744,7 @@ function openStudio(ctx, grant, expire) {
     }
     return doc;
   }
-  const localStore = localResources({ db, grant, request: request2, resource: resource2, bindSkill, workflow(key) {
+  const localStore = localResources({ db, grant, request: request2, resource: resource2, bindSkill, storeHeaders, workflow(key) {
     const doc = draft(key);
     const source = exportWorkflowDsl(executable(doc));
     workflowGraph(platformWorkflowSource(source), {}, false, "save");
@@ -3682,6 +3771,8 @@ function openStudio(ctx, grant, expire) {
       const doc = cleanDocument(readWorkflowDsl(content).raw);
       info.draftId = create(doc).id;
     }
+    if (localStore.busy.has(local)) fail2("\u8D44\u6E90\u6B63\u5728\u66F4\u65B0");
+    localStore.archive(local);
     bindSkill(local, info, content);
     loadIssues.delete(local);
     db.prepare("INSERT OR REPLACE INTO installed VALUES(?,?,?,?)").run(local, info.resource_id, JSON.stringify(info), content);
@@ -3724,7 +3815,12 @@ function openStudio(ctx, grant, expire) {
     if (access !== "local" && local.document.app.mode !== "advanced-chat") fail2("\u5E73\u53F0\u6258\u7BA1\u4EC5\u652F\u6301\u5BF9\u8BDD\u5DE5\u4F5C\u6D41");
     const snapshot = access === "local" ? null : await collectWorkflowPublication(local.id, source, async (key) => {
       const record4 = resource2(key);
-      if (record4.kind === "mcp") record4.settings = await resolveMcp(record4, grant, request2, grant.controller.signal);
+      if (record4.kind === "mcp") {
+        const config = await resolveMcp(record4, grant, request2, grant.controller.signal);
+        if (record4.resource.headerNames?.length || config.transport === "sse") fail2("\u542B\u672C\u673A\u8BA4\u8BC1\u6216 SSE \u7684 MCP \u4EC5\u652F\u6301\u672C\u5730\u8FD0\u884C");
+        const { transport, ...settings } = config;
+        record4.settings = settings;
+      }
       return record4;
     }, attachSkills, true);
     check();
@@ -3823,7 +3919,7 @@ function openStudio(ctx, grant, expire) {
             drafts: db.prepare("SELECT id,name,updated,hash,json_extract(doc,'$.app') AS app FROM drafts ORDER BY updated DESC").all().map(({ app, ...row }) => ({ ...row, icon: appIcon(JSON.parse(app)) })),
             models: grant.catalog.map(({ id: id2, name, maxTokens, reasoning, reasoningAliases }) => ({ id: id2, name, maxTokens, reasoning, reasoningAliases })),
             installed: db.prepare("SELECT id,info FROM installed").all().map((row) => {
-              const { zip, ...info } = JSON.parse(row.info);
+              const { zip, schema: schema2, tools, ...info } = JSON.parse(row.info);
               return { ...info, local: row.id, issue: loadIssues.get(row.id) };
             })
           };
@@ -3930,6 +4026,36 @@ function openStudio(ctx, grant, expire) {
         }
         case "publish":
           return publish(args);
+        case "mcpTest": {
+          const item = args.id ? resource2(id.parse(args.id)) : { kind: "mcp", content: z18.string().max(1e4).parse(args.content) };
+          if (item.kind !== "mcp") fail2("\u8BF7\u9009\u62E9 MCP");
+          if (args.headers) {
+            const values = headerValues(args.headers);
+            item.readHeaders = async () => values;
+          }
+          const tools = await discover({ ...item, tested: true }, grant, request2, AbortSignal.any([signal ?? grant.controller.signal, grant.controller.signal]));
+          if (args.id) {
+            const key = item.id;
+            if (resource2(key).content !== item.content || resource2(key).resource.version !== item.resource.version) fail2("\u8D44\u6E90\u5DF2\u66F4\u6539");
+            const names = args.headers ? await storeHeaders(key, item.content, args.headers, item.resource.version) : item.resource.headerNames ?? [];
+            db.prepare("UPDATE installed SET info=json_set(info,'$.headerNames',json(?),'$.localApproved',json('true'),'$.toolCount',?,'$.tools',json(?)) WHERE id=? AND content=?").run(JSON.stringify(names), tools.length, JSON.stringify(tools), key, item.content);
+          }
+          return tools;
+        }
+        case "globalSkills":
+          return (await ctx.skills.list({ signal })).filter((skill) => skill.invocation?.userInvocable !== false).map(({ name, description, source, path, invocation }) => ({ name, description, source, path, modelInvocable: invocation?.modelInvocable }));
+        case "resourceTools":
+          return resource2(id.parse(args.id)).resource?.tools ?? null;
+        case "resourceSource": {
+          const item = resource2(id.parse(args.id));
+          return item.resource?.schema ?? item.content;
+        }
+        case "resourceHistory":
+          return localStore.history(id.parse(args.id));
+        case "resourceRestore":
+          return localStore.restore(id.parse(args.id), args.version);
+        case "withdrawResource":
+          return localStore.withdraw(id.parse(args.id));
         case "localCreate":
           return localStore.create(args);
         case "skillInfo":
@@ -3945,6 +4071,9 @@ function openStudio(ctx, grant, expire) {
         case "uninstall": {
           const key = id.parse(args.id);
           if (localStore.busy.has(key)) fail2("\u8D44\u6E90\u6B63\u5728\u63D0\u4EA4");
+          const snapshots = db.prepare("SELECT info,content FROM installed WHERE id=? UNION ALL SELECT info,content FROM resource_versions WHERE local=?").all(key, key);
+          for (const snap of snapshots) if (JSON.parse(snap.info).headerNames?.length) await ctx.credentials.deleteRecord(credentialKey(key, snap.content, JSON.parse(snap.info).version));
+          db.prepare("DELETE FROM resource_versions WHERE local=?").run(key);
           skills.get(key)?.();
           skills.delete(key);
           loadIssues.delete(key);

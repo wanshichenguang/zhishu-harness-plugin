@@ -16,7 +16,7 @@ import { debugGraph } from './debug.js'
 import { childSchema, expandCalls } from './children.js'
 import { localResources } from './resources.js'
 import { modelDefaults } from '../model-defaults.ts'
-import { resolveMcp } from './mcp.js'
+import { resolveMcp, discover, headerValues } from './mcp.js'
 import { appIcon } from '../app-icon.js'
 import { searchKnowledge } from './workflow-knowledge.ts'
 
@@ -88,6 +88,7 @@ function openStudio(ctx, grant, expire) {
     CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, name TEXT, hash TEXT, doc TEXT, updated INTEGER);
     CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, draft TEXT, hash TEXT, doc TEXT, created INTEGER, url TEXT);
     CREATE TABLE IF NOT EXISTS installed(id TEXT PRIMARY KEY, family TEXT UNIQUE, info TEXT, content TEXT);
+    CREATE TABLE IF NOT EXISTS resource_versions(local TEXT,version TEXT,info TEXT,content TEXT,created INTEGER,PRIMARY KEY(local,version));
     CREATE TABLE IF NOT EXISTS previews(id TEXT PRIMARY KEY, draft TEXT, started INTEGER, body TEXT);
     CREATE INDEX IF NOT EXISTS preview_history ON previews(draft, started DESC);
   `)
@@ -109,13 +110,23 @@ function openStudio(ctx, grant, expire) {
       workflowDocumentHash(document), JSON.stringify(document), Date.now())
     return draft(key)
   }
+  const credentialKey=(key,content,version)=>'zhishu-plugin/mcp/'+createHash('sha256').update(location+key+version+content).digest('hex')
+  async function storeHeaders(key,content,rows,version){
+    const headers=headerValues(rows)
+    const ref=credentialKey(key,content,version)
+    if(!rows.length)await ctx.credentials.deleteRecord(ref)
+    else await ctx.credentials.modifyRecord(ref,async()=>({kind:'grant',payload:{headers}}))
+    return Object.keys(headers)
+  }
   function resource(key) {
     const child = db.prepare('SELECT name,doc FROM drafts WHERE id=?').get(id.parse(key))
     if (child) return {id:key,kind:'workflow',name:child.name,content:exportWorkflowDsl(executable({id:key,document:JSON.parse(child.doc)})),studio:true}
     const row = db.prepare('SELECT * FROM installed WHERE id=?').get(id.parse(key))
     if (!row) fail('资源尚未安装')
     const info = JSON.parse(row.info)
-    return { id: row.id, kind: info.kind, name: info.name, resource: info, content: row.content }
+    return { id: row.id, kind: info.kind, name: info.name, resource: info, content: row.content,
+      localApproved:info.localApproved,
+      readHeaders:async()=>info.headerNames?.length?(await ctx.credentials.readRecord(credentialKey(key,row.content,info.version)))?.payload?.headers??fail('请重新配置认证请求头'):{} }
   }
   function bindSkill(key, info, content) {
     if (info.kind !== 'skill') return
@@ -156,7 +167,7 @@ function openStudio(ctx, grant, expire) {
     }
     return doc
   }
-  const localStore=localResources({db,grant,request,resource,bindSkill,workflow(key) {
+  const localStore=localResources({db,grant,request,resource,bindSkill,storeHeaders,workflow(key) {
     const doc=draft(key)
     const source=exportWorkflowDsl(executable(doc))
     workflowGraph(platformWorkflowSource(source),{},false,'save')
@@ -174,6 +185,8 @@ function openStudio(ctx, grant, expire) {
       const doc = cleanDocument(readWorkflowDsl(content).raw)
       info.draftId = create(doc).id
     }
+    if(localStore.busy.has(local))fail('资源正在更新')
+    localStore.archive(local)
     bindSkill(local, info, content)
     loadIssues.delete(local)
     db.prepare('INSERT OR REPLACE INTO installed VALUES(?,?,?,?)').run(local, info.resource_id, JSON.stringify(info), content)
@@ -213,7 +226,12 @@ function openStudio(ctx, grant, expire) {
     if (access !== 'local' && local.document.app.mode !== 'advanced-chat') fail('平台托管仅支持对话工作流')
     const snapshot = access === 'local' ? null : await collectWorkflowPublication(local.id, source, async key => {
       const record = resource(key)
-      if (record.kind === 'mcp') record.settings = await resolveMcp(record, grant, request, grant.controller.signal)
+      if (record.kind === 'mcp') {
+        const config=await resolveMcp(record,grant,request,grant.controller.signal)
+        if(record.resource.headerNames?.length||config.transport==='sse')fail('含本机认证或 SSE 的 MCP 仅支持本地运行')
+        const {transport,...settings}=config
+        record.settings=settings
+      }
       return record
     }, attachSkills, true)
     check()
@@ -297,7 +315,7 @@ function openStudio(ctx, grant, expire) {
           models: grant.catalog.map(({ id, name, maxTokens, reasoning, reasoningAliases }) =>
             ({ id, name, maxTokens, reasoning, reasoningAliases })),
           installed: db.prepare('SELECT id,info FROM installed').all().map(row => {
-            const { zip, ...info } = JSON.parse(row.info)
+            const { zip, schema, tools, ...info } = JSON.parse(row.info)
             return { ...info, local: row.id, issue: loadIssues.get(row.id) }
           }),
         }
@@ -375,6 +393,33 @@ function openStudio(ctx, grant, expire) {
           return JSON.parse(row.doc)
         }
         case 'publish': return publish(args)
+        case 'mcpTest': {
+          const item=args.id?resource(id.parse(args.id)):{kind:'mcp',content:z.string().max(10000).parse(args.content)}
+          if(item.kind!=='mcp')fail('请选择 MCP')
+          if(args.headers){
+            const values=headerValues(args.headers)
+            item.readHeaders=async()=>values
+          }
+          const tools=await discover({...item,tested:true},grant,request,AbortSignal.any([signal??grant.controller.signal,grant.controller.signal]))
+          if(args.id){
+            const key=item.id
+            if(resource(key).content!==item.content||resource(key).resource.version!==item.resource.version)fail('资源已更改')
+            const names=args.headers?await storeHeaders(key,item.content,args.headers,item.resource.version):item.resource.headerNames??[]
+            db.prepare("UPDATE installed SET info=json_set(info,'$.headerNames',json(?),'$.localApproved',json('true'),'$.toolCount',?,'$.tools',json(?)) WHERE id=? AND content=?")
+              .run(JSON.stringify(names),tools.length,JSON.stringify(tools),key,item.content)
+          }
+          return tools
+        }
+        case 'globalSkills': return (await ctx.skills.list({signal})).filter(skill=>skill.invocation?.userInvocable!==false)
+          .map(({name,description,source,path,invocation})=>({name,description,source,path,modelInvocable:invocation?.modelInvocable}))
+        case 'resourceTools': return resource(id.parse(args.id)).resource?.tools??null
+        case 'resourceSource': {
+          const item=resource(id.parse(args.id))
+          return item.resource?.schema??item.content
+        }
+        case 'resourceHistory': return localStore.history(id.parse(args.id))
+        case 'resourceRestore': return localStore.restore(id.parse(args.id),args.version)
+        case 'withdrawResource': return localStore.withdraw(id.parse(args.id))
         case 'localCreate': return localStore.create(args)
         case 'skillInfo': return localStore.inspect(args.zip)
         case 'submitResource': return localStore.submit(id.parse(args.id))
@@ -384,6 +429,9 @@ function openStudio(ctx, grant, expire) {
         case 'uninstall': {
           const key = id.parse(args.id)
           if(localStore.busy.has(key)) fail('资源正在提交')
+          const snapshots=db.prepare("SELECT info,content FROM installed WHERE id=? UNION ALL SELECT info,content FROM resource_versions WHERE local=?").all(key,key)
+          for(const snap of snapshots)if(JSON.parse(snap.info).headerNames?.length)await ctx.credentials.deleteRecord(credentialKey(key,snap.content,JSON.parse(snap.info).version))
+          db.prepare('DELETE FROM resource_versions WHERE local=?').run(key)
           skills.get(key)?.()
           skills.delete(key)
           loadIssues.delete(key)

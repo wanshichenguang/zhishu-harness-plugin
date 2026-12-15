@@ -27,10 +27,39 @@ function manifest(zip) {
   return {content,slug:z.string().min(1).parse(parsed?.name),description:z.string().trim().min(1).max(2000).parse(parsed?.description)}
 }
 
-export function localResources({db,grant,request,resource,bindSkill,workflow}) {
+export function localResources({db,grant,request,resource,bindSkill,storeHeaders,workflow}) {
   const busy=new Set()
+  function archive(key){
+    db.prepare("INSERT OR REPLACE INTO resource_versions SELECT id,json_extract(info,'$.version'),info,content,? FROM installed WHERE id=?").run(Date.now(),key)
+  }
+  function history(key){
+    return db.prepare("SELECT version,created,json_extract(info,'$.state') AS state FROM resource_versions WHERE local=? ORDER BY created DESC").all(key)
+      .filter(r=>r.version!==resource(key).resource.version)
+  }
   return {
-    busy,
+    busy,archive,history,
+    restore(key,version){
+      if(busy.has(key))fail('资源正在更新')
+      const row=db.prepare('SELECT * FROM resource_versions WHERE local=? AND version=?').get(key,z.string().parse(version))
+      if(!row)fail('找不到此版本')
+      const info=JSON.parse(row.info)
+      archive(key)
+      bindSkill(key,info,row.content)
+      db.prepare('UPDATE installed SET info=?,content=? WHERE id=?').run(row.info,row.content,key)
+      return true
+    },
+    async withdraw(key){
+      const info=resource(key).resource
+      if(!info.own||!info.id||busy.has(key))fail('资源不可撤回')
+      busy.add(key)
+      try{
+        const {revision}=await request('/resources/'+info.id,'GET')
+        await request('/resources/'+info.id+'/unshare','POST',{revision})
+        info.state='withdrawn'
+        db.prepare('UPDATE installed SET info=? WHERE id=?').run(JSON.stringify(info),key)
+        return true
+      }finally{busy.delete(key)}
+    },
     inspect(zip) {
       const {slug,description}=manifest(zip)
       return {slug,description}
@@ -38,11 +67,17 @@ export function localResources({db,grant,request,resource,bindSkill,workflow}) {
     async create(args){
       const info=meta.parse(args)
       const family='local:'+info.slug
-      if(db.prepare('SELECT id FROM installed WHERE family=?').get(family))fail('本地已有同名标识')
-      const key=randomUUID()
+      const prior=db.prepare('SELECT id,info FROM installed WHERE family=?').get(family)
+      if(prior?.id!==args.local)fail('请输入原资源标识，或从已有资源创建新版本')
+      const key=prior?.id??randomUUID()
+      if(prior){
+        const previous=JSON.parse(prior.info)
+        if(busy.has(key)||previous.kind!==info.kind||previous.version===info.version||history(key).some(r=>r.version===info.version))fail('版本号已存在或类型不匹配')
+      }
       info.own=true
       info.state='local'
       let content
+      info.created=Date.now()
       if(info.kind==='skill'){
         const skill=manifest(args.zip)
         if(skill.slug!==info.slug)fail('技能标识需与 SKILL.md 中的 name 一致')
@@ -56,10 +91,21 @@ export function localResources({db,grant,request,resource,bindSkill,workflow}) {
         content=z.string().trim().min(1).max(2000000).parse(args.content)
         const item={kind:info.kind,content}
         if(info.kind==='tool')bindHttp(item,info.slug,grant.controller.signal,200000)
-        if(info.kind==='mcp')await resolveMcp(item,grant,request,grant.controller.signal)
+        if(info.kind==='mcp'){
+          const config=await resolveMcp(item,grant,request,grant.controller.signal)
+          if(config.platformIdentity)fail('内置服务请从市场安装')
+          info.transport=config.transport
+          info.tools=args.tools??undefined
+          info.toolCount=info.tools?.length
+          if(args.headers?.length)info.headerNames=await storeHeaders(key,content,args.headers,info.version)
+        }
+        if(info.kind==='tool'&&args.schema)info.schema=z.string().max(2000000).parse(args.schema)
       }
       grant.controller.signal.throwIfAborted()
-      db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(key,family,JSON.stringify(info),content)
+      if(prior){
+        archive(key)
+        db.prepare('UPDATE installed SET info=?,content=? WHERE id=?').run(JSON.stringify(info),content,key)
+      }else db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(key,family,JSON.stringify(info),content)
       return key
     },
     async submit(key,inspectOnly=false){

@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
-import { Workflow, Database, LayoutGrid, Blocks, CircleUserRound, Mail, LockKeyhole, Eye, EyeOff, ArrowRight, Network, RefreshCw, LogOut, Server, Cpu, Clock3, CalendarDays } from 'lucide-react'
+import { Workflow, Database, LayoutGrid, Blocks, CircleUserRound, Mail, LockKeyhole, Eye, EyeOff, ArrowRight, RefreshCw, LogOut, Server, Cpu, Clock3, CalendarDays } from 'lucide-react'
 import { KnowledgePage } from './knowledge/KnowledgePage.tsx'
 import * as knowledge from './knowledge/knowledge-locales.ts'
+import { studio } from './requests.js'
 import { Business, Usage, businessZh, businessEn, knowledgeProps } from './business.jsx'
 import './style.css'
 import * as editorCopy from './editor/locales.ts'
@@ -26,10 +27,15 @@ const en = { ...businessEn, ...studioEn,
   title: 'Zhishu', workflow: 'Workflows', knowledge: 'Knowledge',
 }
 
-const Mark = () => <Network size={17} aria-hidden="true"/>
+const Mark = ({size=18}) => <svg aria-hidden="true" width={size} height={size} viewBox="0 0 32 32" fill="none">
+  <rect x="1" y="1" width="30" height="30" rx="9" fill="#4b59ed"/>
+  <path d="M1 21 23 1a8 8 0 0 1 8 8v10L18 31h-8a9 9 0 0 1-9-10Z" fill="#7955ef"/>
+  <path d="M8 10.5h12l-12 11h12" stroke="white" strokeWidth="3.3" strokeLinejoin="round" strokeLinecap="round"/>
+  <path d="m23 13 1.3 3.2L27.5 18l-3.2 1.3L23 23l-1.4-3.7-3.1-1.3 3.1-1.8Z" fill="#a8f5ff"/>
+</svg>
 const tabs = { workflow:Workflow, knowledge:Database, gallery:LayoutGrid, market:Blocks, account:CircleUserRound }
 
-export const inject = ['slots', 'locale']
+export const inject = ['slots', 'locale','sessions','remote','remote.skills']
 export function apply(ctx) {
   ctx.effect(() => {
     const style = document.createElement('style')
@@ -43,6 +49,13 @@ export function apply(ctx) {
   const editorT = ctx.locale.bind('zhishu-editor')
   ctx.effect(() => ctx.locale.register(id, { en, zh }))
   const t = ctx.locale.bind(id)
+  async function harnessSkills(signal){
+    const sessionId=ctx.sessions.list.getSnapshot().current
+    if(!sessionId||ctx.sessions.subagentAddress(sessionId)!==undefined)return studio('globalSkills',{},signal)
+    const result=await ctx.remote.skills.list({sessionId},signal)
+    if(!result.ok)throw Error(result.error.message)
+    return result.value.skills
+  }
   function Panel() {
     const [tab, setTab] = useState('workflow')
     const [running, setRunning] = useState(false)
@@ -84,7 +97,7 @@ export function apply(ctx) {
     const server = account && <span className="zs-server" title={t('serverLabel')}><Server size={14}/>{account.server}</span>
     return <section className="zs-main">
       <nav className="zs-nav" aria-label={t('title')}>
-        <span className="zs-brand"><span><Mark/></span>{t('title')}</span>
+        <span className="zs-brand"><Mark size={33}/>{t('title')}</span>
         {Object.entries(tabs).map(([key, Icon]) =>
           <button type="button" key={key} className={'zs-nav-' + key} disabled={!online && key !== 'account'}
             aria-pressed={tab === key} onClick={() => {
@@ -101,7 +114,7 @@ export function apply(ctx) {
             reveal(false)
             void send('login',fields)
           }}>
-            <div className="zs-sign"><Network size={28}/></div>
+            <div className="zs-sign"><Mark size={46}/></div>
             <h1>{t('welcome')}</h1>
             {account && <>
               <label htmlFor="zs-email">{t('email')}</label>
@@ -150,7 +163,7 @@ export function apply(ctx) {
           </div>
           <Usage key={account.user.email} t={t}/>
         </section> : tab === 'knowledge' ? <div className="zs-content"><KnowledgePage {...knowledgeProps} t={kt}/></div> :
-        <Business key={tab} tab={tab} t={t} editorT={editorT} running={running} setRunning={setRunning}/>}
+        <Business harnessSkills={harnessSkills} key={tab} tab={tab} t={t} editorT={editorT} running={running} setRunning={setRunning}/>}
     </section>
   }
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: id, locale: id }, Panel))
