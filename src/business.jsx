@@ -5,8 +5,9 @@ import { LocalWorkflows, MarketInstall, AppIcon, ShareDraft } from './studio.jsx
 import {call} from './requests.js'
 import {ResourcePreview,LocalResources, resourceTitle, resourceZh, resourceEn} from './resources.jsx'
 import {logZh,logEn,RunLogs} from './logs.jsx'
+import {ResourcePager,marketPageSize,pageCount,pagerZh,pagerEn} from './resource-pager.jsx'
 
-export const businessZh = { ...chatZh,...logZh,
+export const businessZh = { ...chatZh,...logZh,...pagerZh,
   docChat:'文档总结',webChat:'网页抓取整理',infoDescription:'描述',imageUrl:'图片地址',pickTemplate:'创建工作流',
   basicChatHint:'由模型直接回答用户的问题。',blankChatHint:'空白画布，只有开始节点。',agentChatHint:'由 Agent 回复消息，可挂载工具和技能。',
   knowledgeChatHint:'先检索知识库，再依据检索到的内容回答。',docChatHint:'上传文档，提取正文并整理成要点摘要。',webChatHint:'抓取一个网址的内容，整理成简短摘要。',
@@ -22,7 +23,7 @@ export const businessZh = { ...chatZh,...logZh,
   needsChat: '请在 Chatbot 中上传文件。', again: '新对话', version: '版本',
   reviewCommand: 'Agent 请求执行以下命令', allowOnce: '允许一次', denyOnce: '拒绝', answerNow: '提交回答', skipQuestion: '跳过', enterAnswer: '输入回答',
 }
-export const businessEn = { ...chatEn,...logEn,
+export const businessEn = { ...chatEn,...logEn,...pagerEn,
   docChat:'Document summary',webChat:'Web digest',infoDescription:'Description',imageUrl:'Image URL',pickTemplate:'Create workflow',
   basicChatHint:'Answer with a language model.',blankChatHint:'Start with a single Start node.',agentChatHint:'An Agent with tools and skills.',
   knowledgeChatHint:'Answer using retrieved passages.',docChatHint:'Extract and summarize an uploaded file.',webChatHint:'Fetch and summarize a web page.',
@@ -158,6 +159,10 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
   const path = selected ? base + '/' + selected.id : market ? base + '?' + new URLSearchParams({ kind, q: filter, page })
     : tab === 'gallery' ? base + '/catalog' : base
   const { data, error } = useData(market&&local?null:path, revision)
+  const lastPage=market&&!local&&!selected&&data?pageCount(data.total,marketPageSize):null
+  useEffect(()=>{
+    if(lastPage!==null&&page>lastPage)go(lastPage)
+  },[lastPage,page])
   const rows = data?.items?.filter(row => market || [row.name,row.description,row.owner_name].join(' ').toLowerCase().includes(filter.toLowerCase()))
   const {data:catalog} = useData(tab === 'workflow' && !editing && !selected && data?.items?.some(row=>!row.icon)
     ? '/workflow-apps/catalog' : null,revision)
@@ -187,7 +192,7 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
     </nav>}
     {workspace?null:
       market && local ? <LocalResources harnessSkills={harnessSkills} key={kind} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/> : error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
-      : !data ? <p role="status">{t('loadingData')}</p>
+      : !data || (lastPage!==null&&page>lastPage) ? <p role="status">{t('loadingData')}</p>
       : selected ? market ? <section className="zs-market-detail"><div className="zs-market-head"><Category size={24}/><div><h2>{resourceTitle(selected)} · {selected.version}</h2><p>{selected.description}</p><small>{selected.owner_name} · {t("download")} {selected.download_users}</small></div></div>
         <MarketInstall selected={selected} t={t}/>
         <ResourcePreview data={data} kind={kind} marketId={selected.id} t={t}/></section> : <Run app={data} t={t} setRunning={setRunning} back={()=>{if (!running || window.confirm(t("leaveRun"))) select(null)}}/>
@@ -199,12 +204,10 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
           <small>{[row.owner_name, typeof row.version === 'object' ? row.version?.number && t('version')+' '+row.version.number : row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
           <ChevronRight size={15}/></button>
         {tab==='workflow' && <>{row.workflow_id&&<ShareDraft id={row.workflow_id} t={t}/>}<RunLogs hosted row={row} t={t}/></>}</div>)}</div>}
-        {market && (page > 1 || data.total > rows.length) && <div className="zs-row">
-          <button aria-label={t('previous')} disabled={page === 1} onClick={() => go(page-1)}><ChevronLeft size={16}/></button>
-          {page}<button aria-label={t('next')} disabled={page * 20 >= data.total} onClick={() => go(page+1)}><ChevronRight size={16}/></button>
-        </div>}</>}
+        {market&&<ResourcePager t={t} label={t(kind==='prompt'?'promptType':kind)}
+          page={page} go={go} total={data.total} size={marketPageSize}/>}</>}
   </div>}
-  {workspace&&<LocalWorkflows key={revision} t={t} editorT={editorT} setEditing={setEditing} published={()=>updateShares(n=>n+1)} shared={()=>updateShares(n=>n+1)} query={filter}/>}
+  {workspace&&<LocalWorkflows key={revision} t={t} editorT={editorT} setEditing={setEditing} published={()=>updateShares(n=>n+1)} shared={()=>updateShares(n=>n+1)} query={filter} paginate/>}
   {workspace&&!editing&&<LocalResources harnessSkills={harnessSkills} kind={kind} query={filter} revision={shares+revision} t={t} Glyph={Category}/>}
   </>
 }

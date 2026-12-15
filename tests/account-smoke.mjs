@@ -1,6 +1,6 @@
 /** Run with a disposable DSH_HOME, a packaged plugin already installed, and the official CLI entry as argv[2]. */
 import { createServer } from 'node:http'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { zipSync, strToU8 } from 'fflate'
 import { spawn } from 'node:child_process'
@@ -14,11 +14,36 @@ import assert from 'node:assert/strict'
 assert(process.argv[2] && process.env.DSH_HOME, 'Supply the Harness CLI path and a disposable DSH_HOME')
 const home = relative(tmpdir(), resolve(process.env.DSH_HOME))
 assert(home && !home.startsWith('..') && !isAbsolute(home), 'A disposable profile is required')
+// Provide a second page even on machines with no user skills installed.
+process.env.DSH_AGENTS_HOME=resolve(process.env.DSH_HOME,'test-agents')
+for(let i=1;i<=15;i++){
+  const name='zz-pagination-'+String(i).padStart(2,'0')
+  const dir=resolve(process.env.DSH_AGENTS_HOME,'skills',name)
+  mkdirSync(dir,{recursive:true})
+  writeFileSync(resolve(dir,'SKILL.md'),'---\nname: '+name+'\ndescription: Pagination sample '+i+'\n---\nExample')
+}
 const user = { id: '1', email: 'qa@example.test', display_name: 'QA Zhishu' }
 let chats = 0
 let loaded = false
 let finishStream
 let continuePreview
+let streamTable
+// Hold the response open until the UI shows each individual chunk.
+async function checkTable(surface,kind){
+  streamTable('| Model | Count |\n')
+  await surface.getByText('| Model | Count |',{exact:false}).first().waitFor()
+  assert.equal(await surface.locator('table th').count(),0)
+  streamTable('| --- | --- |\n')
+  await surface.locator('th').getByText('Model',{exact:true}).or(surface.locator('th').filter({hasText:'Model'})).first().waitFor()
+  streamTable('| Alpha | 11 |\n')
+  await surface.locator('td').filter({hasText:'Alpha'}).first().waitFor()
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,kind+'-table.png')})
+  streamTable('| Beta | 22 |\n')
+  await surface.locator('td').filter({hasText:'Beta'}).first().waitFor()
+  assert.equal(await surface.locator('tbody tr').count(),2)
+  console.log(kind,'table header and both rows rendered before completion')
+  streamTable('\n')
+}
 let previewTurns = 0
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l+kAAAAASUVORK5CYII='
 let collectionRequests = 0
@@ -110,12 +135,21 @@ const server = createServer(async (req, res) => {
   if(path.startsWith(runPath+'/'+app.id+'/events?')) {
     res.writeHead(200,{'Content-Type':'text/event-stream'})
     finishStream=()=>res.end('event: status\ndata: '+JSON.stringify({...run,state:'succeeded',outputs:{answer:'Workflow complete'}})+'\n\n')
-    return res.write('event: live_text\ndata: {"text":"Streaming now"}\n\n')
+    streamTable=text=>res.write('event: live_text\ndata: '+JSON.stringify({text})+'\n\n')
+    return streamTable('Streaming now\n\n')
   }
   if(path===runPath+'/'+app.id+'/artifacts') return reply({items:[]})
   const skill = { name: 'QA skill', id: '2', resource_id: '12', slug: 'qa-skill', kind: 'skill', state: 'published',
     description: 'QA description', sha256, version: '1.0', download_users: 3 }
-  if (path.startsWith('/resources?')) return reply({ items: [skill], total: 1 })
+  if (path.startsWith('/resources?')) {
+    const params=new URLSearchParams(path.split('?')[1])
+    const kind=params.get('kind')
+    const items=[skill,...Array.from({length:20},(_,i)=>({...skill,
+      id:String(i+3),resource_id:String(i+13),slug:'qa-market-'+(i+1)}))]
+      .map(row=>kind==='skill'?row:{...row,kind,name:kind+' '+row.slug})
+    const offset=(Number(params.get('page')||1)-1)*20
+    return reply({items:items.slice(offset,offset+20),total:items.length})
+  }
   if (path === '/resources/2' || path === '/resources/2/pull') return reply({ ...skill, payload: { content, zip_base64 },skill_files:Object.keys(skillFiles).map(path=>({path})) })
   if (path === '/resources/2/file?path=qa-skill%2Freferences%2Fhelp.md') return reply({content:'QA guide'})
   const collection = { id: '12', name: 'Example knowledge', owner_id: '1', embedding_model:'qwen3-vl-embedding', document_count:1,word_count:60, indexing_technique: 'high_quality',
@@ -192,7 +226,8 @@ const server = createServer(async (req, res) => {
   chats++
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   if(previewTurns===1 && JSON.stringify(body.messages).includes('Test preview')) {
-    res.write('data: '+JSON.stringify({choices:[{delta:{content:'**Preview streaming**\n\n'}}]})+'\n\n')
+    streamTable=content=>res.write('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n')
+    streamTable('**Preview streaming**\n\n')
     await new Promise(resolve=>{continuePreview=resolve})
   }
   if (body.stop?.includes('interrupt')) return res.end('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n')
@@ -375,6 +410,7 @@ try {
   await preview.locator('.zs-write textarea').fill('Test preview')
   await preview.locator('.zs-write textarea').press('Enter')
   await preview.locator('strong').filter({hasText:'Preview streaming'}).waitFor()
+  await checkTable(preview,'preview')
   continuePreview()
   await studio.locator('.zs-debug').getByText('Sample title', {exact:true}).waitFor()
   assert.equal(await studio.locator('.zs-debug .zs-trace').count(), 3)
@@ -436,6 +472,7 @@ try {
     await web.locator('.shared-dock textarea').fill('QA request')
     await web.locator('.shared-dock textarea').press('Enter')
     await web.getByText('Streaming now',{exact:true}).waitFor()
+    await checkTable(web,'chatbot')
     finishStream()
     await web.getByText('Workflow complete',{exact:true}).waitFor()
     await web.getByText('QA history',{exact:true}).click()
@@ -481,12 +518,32 @@ try {
   await tab('应用广场')
   await exact('Example chatbot').waitFor()
   await tab('资源管理')
+  const pager=page.locator('.zs-pager')
+  const nextPage=pager.getByRole('button',{name:'下一页',exact:true})
+  const previousPage=pager.getByRole('button',{name:'上一页',exact:true})
+  const currentPage=pager.locator('[aria-current=page]')
   assert.equal(await page.locator('.zs-switch').getByText('本地').getAttribute('aria-pressed'),'true')
   await page.locator('.zs-categories').getByText('工作流',{exact:true}).click()
   await page.locator('.zs-draft').getByText('QA draft edited').waitFor()
+  assert(await nextPage.isDisabled())
   assert.equal(await page.getByText('创建工作流发布快照').count(),0)
   await page.locator('.zs-draft').filter({hasText:'QA Child'}).getByText('分享到市场').click()
   await page.locator('.zs-dependency-dialog').getByText('取消').click()
+  await page.evaluate(async()=>{
+    for(let index=1;index<=13;index++){
+      const res=await fetch('/api/zhishu/studio',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'localCreate',kind:'prompt',slug:'sample-'+index,name:'Prompt '+index,version:'1.0.0',description:'',content:'Example'})})
+      if(!res.ok)throw new Error('Unable to seed local prompts')
+    }
+  })
+  await page.locator('.zs-categories').getByText('提示词',{exact:true}).click()
+  await nextPage.click()
+  assert.equal(await page.locator('.zs-resource').count(),1)
+  page.once('dialog',d=>d.accept())
+  await page.locator('.zs-resource').getByRole('button',{name:'移除'}).click()
+  await pager.getByText('共 12 条').waitFor()
+  assert.equal(await currentPage.textContent(),'1')
+  assert(await nextPage.isDisabled())
   await page.locator('.zs-categories').getByText('技能',{exact:true}).click()
   await page.locator('.zs-draft').first().waitFor({state:'detached'})
   await exact('创建技能').click()
@@ -508,6 +565,7 @@ try {
   if(process.env.ZHISHU_SCREENSHOTS)await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'resources.png')})
   await exact('保存到本地').click()
   await page.locator('.zs-resource').getByText('查天气',{exact:true}).waitFor()
+  assert(await nextPage.isDisabled())
   await page.locator('.zs-resource').getByText('分享到市场').waitFor()
   await page.locator('.zs-categories').getByText('MCP',{exact:true}).click()
   await exact('创建MCP').click()
@@ -527,6 +585,7 @@ try {
   await dialog.getByText('20',{exact:true}).waitFor()
   await exact('保存到本地').click()
   await page.locator('.zs-resource').getByText('示例服务',{exact:true}).waitFor()
+  assert(await nextPage.isDisabled())
   await page.locator('.zs-resource').getByText('分享到市场').waitFor()
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'local.png')})
   await exact('管理').click()
@@ -563,7 +622,28 @@ try {
   assert.deepEqual(await page.locator('.zs-resource-list [role=alert]').allTextContents(),[])
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'skills.png')})
   console.log('visible skills',await page.locator('.zs-native').count())
+  assert.equal(await page.locator('.zs-native').count(),12)
+  assert(await previousPage.isDisabled())
+  await nextPage.click()
+  await page.locator('.zs-native').getByText('zz-pagination-15',{exact:true}).waitFor()
+  assert.equal(await currentPage.textContent(),'2')
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'skills-page2.png')})
+  await pager.getByRole('combobox').selectOption('24')
+  assert.equal(await currentPage.textContent(),'1')
+  assert(await nextPage.isDisabled())
+  await pager.getByRole('combobox').selectOption('12')
+  await nextPage.click()
+  const search=page.locator('.zs-page input[type=search]')
+  await search.fill('zz-pagination-01')
+  await search.press('Enter')
+  await pager.getByText('共 1 条').waitFor()
+  assert.equal(await currentPage.textContent(),'1')
+  await search.fill('')
+  await search.press('Enter')
+  await nextPage.click()
   await exact('Harness 可用').click()
+  await exact('zhishu-platform').waitFor()
+  assert.equal(await currentPage.textContent(),'1')
   await exact('zhishu-platform').click()
   await dialog.getByRole('heading',{name:'智枢平台操作手册'}).waitFor()
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'skill-detail.png')})
@@ -572,6 +652,21 @@ try {
   await dialog.getByRole('button',{name:'关闭'}).click()
   await page.locator('.zs-switch').getByText('市场').click()
   assert.equal(await page.locator('.zs-categories button').count(),5)
+  for(const [label,kind] of [['工具','tool'],['工作流','workflow'],['MCP','mcp'],['提示词','prompt']]){
+    await page.locator('.zs-categories').getByText(label,{exact:true}).click()
+    await page.locator('.zs-market-item').getByText(kind+' qa-skill',{exact:true}).waitFor()
+    await nextPage.click()
+    await page.locator('.zs-market-item').getByText(kind+' qa-market-20',{exact:true}).waitFor()
+  }
+  await page.locator('.zs-categories').getByText('技能',{exact:true}).click()
+  await page.locator('.zs-market-item').getByText('qa-skill',{exact:true}).waitFor()
+  assert.equal(await page.locator('.zs-market-item').count(),20)
+  await nextPage.click()
+  await page.locator('.zs-market-item').getByText('qa-market-20',{exact:true}).waitFor()
+  assert.equal(await page.locator('.zs-market-item').count(),1)
+  assert(await nextPage.isDisabled())
+  await previousPage.click()
+  await page.locator('.zs-market-item').getByText('qa-skill',{exact:true}).waitFor()
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'market.png')})
   await page.locator('.zs-market-item').getByText('qa-skill',{exact:true}).click()
   await page.getByText('QA preview').first().waitFor()

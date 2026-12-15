@@ -9,6 +9,7 @@ import { EnvironmentPanel } from './editor/EnvironmentPanel.tsx'
 import { ConversationPanel } from './editor/ConversationPanel.tsx'
 import { Modal, MarkdownText } from './controls.jsx'
 import { DependencyDialog } from './dependencies.jsx'
+import {ResourcePager,useResourcePage} from './resource-pager.jsx'
 import { call,studio } from './requests.js'
 import { RunLogs } from './logs.jsx'
 import './studio.css'
@@ -431,7 +432,7 @@ export function ShareDraft({id,hash,t,done}){
   </>
 }
 
-export function LocalWorkflows({ t, editorT, setEditing, published, query='', shared }) {
+export function LocalWorkflows({ t, editorT, setEditing, published, query='', shared, paginate=false }) {
   const [list, loaded] = useState(null)
   const [draft, open] = useState(null)
   const [error, report] = useState('')
@@ -453,9 +454,10 @@ export function LocalWorkflows({ t, editorT, setEditing, published, query='', sh
     } catch (e) { report(e.status === 401 ? t('offline') : e.message) } finally { wait(false) }
   }
   useEffect(() => { void show('list') }, [])
+  const drafts=list?.drafts.filter(row=>row.name.toLowerCase().includes(query.trim().toLowerCase()))??[]
+  const {visible,pager}=useResourcePage(drafts,query)
   if (draft) return <Editor initial={draft} catalog={list} t={t} et={editorT} published={published}
     leave={() => { open(null); setEditing(false); void show('list') }}/>
-  const drafts=list?.drafts.filter(row=>row.name.toLowerCase().includes(query.trim().toLowerCase()))
   if (!list && error) return <div role="alert">{error}</div>
   return <div className="zs-page">
     <div className="zs-row"><h2>{t('local')}</h2>
@@ -469,7 +471,7 @@ export function LocalWorkflows({ t, editorT, setEditing, published, query='', sh
     </div>
     {error && !creating && <p role="alert">{error}</p>}
     {list && !drafts.length && <p>{t(query?'empty':'emptyDraft')}</p>}
-    <div className="zs-grid">{drafts?.map(row => <div className="zs-draft" key={row.id}>
+    <div className="zs-grid">{(paginate?visible:drafts).map(row => <div className="zs-draft" key={row.id}>
       <button className="zs-item" onClick={() => show('open', { id: row.id })}><AppIcon value={row.icon}/>
         <span><strong>{row.name}</strong></span><small>{new Date(row.updated).toLocaleString()}</small></button>
       <ShareDraft id={row.id} hash={row.hash} t={t} done={shared}/>
@@ -478,6 +480,7 @@ export function LocalWorkflows({ t, editorT, setEditing, published, query='', sh
         if (window.confirm(t('remove') + ' · ' + row.name + '?')) show('remove', { id: row.id, hash: row.hash })
       }}/>
     </div>)}</div>
+    {paginate&&list&&<ResourcePager {...pager} label={t('local')} t={t}/>}
     <Modal open={creating && !template} className="zs-gallery-picker" onClose={()=>modal(false)} closeLabel={t('close')} title={t('pickTemplate')}>
       <div className="zs-templates">{[['blankChat','📄',5],['basicChat','💬',3],['knowledgeChat','📚',1],['docChat','📝',8],['webChat','🌐',11],['agentChat','🤖',0]].map(([key,value,color])=>{
         const preset={type:'emoji',value,background:ICON_BACKGROUNDS[color]}

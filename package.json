@@ -1,6 +1,6 @@
 {
   "name": "@zhishu/dsh-plugin",
-  "version": "0.1.0-alpha.20",
+  "version": "0.1.0-alpha.21",
   "description": "智枢 · 平台账号、模型、知识库、托管工作流和资源管理",
   "type": "module",
   "repository": {
@@ -26,7 +26,7 @@
     "reactflow": "11.11.4"
   },
   "engines": {
-    "dsh": "0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2"
+    "dsh": ">=0.2.2-rc.5"
   },
   "main": "./host.js",
   "exports": {

@@ -95,6 +95,25 @@
 .zs-main .zs-grid .zs-card-share,.zs-main button.zs-share-resource {background:var(--zs-tint);color:var(--zs-accent);border-color:transparent}
 .zs-grid :is(.zs-log-card,.zs-draft)>[role] {width:100%;order:2;font-size:12px;overflow-wrap:anywhere}
 .zs-resource-list>.zs-row {margin:14px 0}
+.zs-page .zs-pager {
+  position:sticky;bottom:0;z-index:1;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+  margin-top:18px;padding:12px 0;background:var(--zs-paper);border-top:1px solid var(--zs-line);
+  font-size:13px;font-variant-numeric:tabular-nums;
+}
+.zs-page-count {margin-right:auto}
+.zs-page-count,.zs-page-fixed,.zs-page-links span {color:var(--zs-muted)}
+.zs-page-links {display:flex;align-items:center;gap:4px;max-width:100%;flex-wrap:wrap}
+.zs-page-links span {padding:0 3px}
+.zs-page .zs-pager :is(button,select) {min-height:32px;border-radius:8px;padding:4px 8px}
+.zs-page .zs-pager button {min-width:32px;border:1px solid transparent}
+.zs-page .zs-pager button[aria-current=page] {background:var(--zs-tint);color:var(--zs-accent);border-color:currentColor;font-weight:600}
+.zs-page .zs-pager select {background:var(--zs-paper);border-color:var(--zs-line);cursor:pointer}
+@container zs (max-width:610px) {
+  .zs-page .zs-pager {gap:8px;padding:8px 0}
+  .zs-page-links {order:1;justify-content:center;width:100%;gap:2px}
+  .zs-page .zs-pager button {min-width:28px;padding:4px}
+}
+@media(max-height:480px) { .zs-page .zs-pager {position:static} }
 .zs-grid .zs-draft>button:last-child {position:absolute;right:10px;top:12px;border:0;color:var(--zs-muted)}
 .zs-grid .zs-item strong { overflow-wrap:anywhere }
 .zs-categories {display:flex;flex-wrap:wrap;gap:4px;margin:0 0 14px;border-bottom:1px solid var(--zs-line);padding-bottom:8px}

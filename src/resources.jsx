@@ -5,6 +5,7 @@ import {studio} from './requests.js'
 import {parse} from 'yaml'
 import {DependencyDialog,dependencyZh,dependencyEn} from './dependencies.jsx'
 import {SkillViewer,skillZh,skillEn,skillStatus,skillOrigin} from './skill-viewer.jsx'
+import {ResourcePager,useResourcePage} from './resource-pager.jsx'
 
 /** Both ZIP import and the market require the skill slug to match SKILL.md's name. */
 export function resourceTitle(row){
@@ -57,16 +58,17 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
     (mode==='all'||(mode==='directory')===!!r.discoveredOnly)&&
     [r.name,r.description,r.source].join(' ').toLowerCase().includes(query.toLowerCase())):[]
   const rows=data?.installed.filter(r=>r.kind===kind && !r.workflowOnly && (mode==='all'||mode===(r.own?'own':'downloaded')||mode==='harness'&&available.has('zs-'+r.slug.replaceAll('_','-'))) && (kind!=='workflow'||r.own||!r.draftId) && [r.slug,r.name,r.description].join(' ').toLowerCase().includes(query.toLowerCase()))
+  const {visible,pager}=useResourcePage([...(rows??[]),...others],query,mode)
   if(kind==='workflow'&&!rows?.length&&!error)return null
-  return <div className={kind==='workflow'?'zs-page':'zs-resource-list'}>
-    <div className="zs-row"><h2>{title} · {(rows?.length??0)+others.length}</h2>
+  return <div className={kind==='workflow'?'zs-page zs-versions':'zs-resource-list'}>
+    <div className="zs-row"><h2>{title} · {pager.total}</h2>
       {kind!=='workflow'&&<><div className="zs-filters">{['all','own','downloaded',...(kind==='skill'?['harness','directory']:[])].map(k=><button key={k} aria-pressed={mode===k} onClick={()=>setMode(k)}>{t('filter_'+k)}</button>)}</div>
       <button className="zs-primary" disabled={!data||busy} onClick={()=>create({})}><Plus size={15}/>{t('newResource')+title}</button></>}</div>
     {error&&<p role="alert">{error}</p>}
     {!data&&!error&&<p>{t('loadingData')}</p>}
     {skillIssue&&<p role="alert">{skillIssue}</p>}
     {rows && !rows.length&&!others.length&&<p className="zs-empty">{t('empty')}</p>}
-    <div className="zs-grid">{rows?.map(row=><article key={row.local} className="zs-resource">
+    <div className="zs-grid">{visible.filter(row=>row.local).map(row=><article key={row.local} className="zs-resource">
       <button className="zs-resource-body" onClick={()=>show(row)}>
         <span className="zs-resource-icon"><Glyph size={19}/></span>
         <span><strong title={resourceTitle(row)}>{resourceTitle(row)}</strong>
@@ -82,7 +84,7 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
         <button title={t('uninstall')} aria-label={t('uninstall')} disabled={busy} onClick={()=>{if(window.confirm(t('uninstall')+' · '+resourceTitle(row)+'?'))void refresh('uninstall',row)}}><Trash2 size={15}/></button>
       </footer>
     </article>)}
-    {others.map(skill=><article className="zs-resource zs-native" key={skill.name}>
+    {visible.filter(skill=>!skill.local).map(skill=><article className="zs-resource zs-native" key={skill.name}>
       <button className="zs-resource-body" onClick={()=>show({native:skill})}>
         <span className="zs-resource-icon"><Glyph size={19}/></span>
         <span><strong title={skill.name}>{skill.name}</strong><small>{skillOrigin(skill,t)}</small></span>
@@ -91,6 +93,7 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
       <footer><small>{skillStatus(skill,t)}</small>
         <button onClick={()=>show({native:skill})}>{t('skillInfo')}</button></footer>
     </article>)}</div>
+    {data&&<ResourcePager {...pager} label={title} t={t}/>}
     <DependencyDialog plan={plan} t={t} busy={busy} close={()=>setPlan(null)} confirm={async()=>{
       await refresh('submitResource',plan,plan.confirmation)
       setPlan(null)
