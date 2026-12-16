@@ -67,6 +67,7 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
     template(root,fingerprint){
       const slug='studio-'+root.id
       const current=db.prepare('SELECT id FROM installed WHERE family=?').get('local:'+slug)
+      const floor=db.prepare('SELECT next_patch FROM template_numbers WHERE draft=?').get(root.id)?.next_patch??0
       let number=0
       if(current){
         const row=resource(current.id)
@@ -77,7 +78,7 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
       }
       return {...root,create:true,resource:{
         local:current?.id,kind:'workflow',name:root.name,slug,description:root.description,
-        version:'1.0.'+number,draftId:root.id,own:true,state:'local',templateFingerprint:fingerprint,
+        version:'1.0.'+Math.max(number,floor),draftId:root.id,own:true,state:'local',templateFingerprint:fingerprint,
       }}
     },
     async create(args,capturedWorkflow,templateFingerprint){

@@ -11,6 +11,7 @@ import { PlatformError } from './errors.ts'
 import { blankWorkflowDocument, normalizeWorkflowDocument, workflowDocumentHash, extractWorkflowSecrets,
   exportWorkflowDsl, readWorkflowDsl, workflowEngineSource } from './workflow-dsl.ts'
 import { platformWorkflowSource, publicationNodes } from './workflow-publication.ts'
+import { hostedWorkflows,editorSources } from './hosted.js'
 import { publicationPlan } from './dependencies.js'
 import { installDependencies } from './publication-install.js'
 import { workflowGraph } from './workflow-graph.ts'
@@ -107,8 +108,7 @@ function openStudio(ctx, grant, expire) {
     db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(run,key,started,body)
     db.prepare('DELETE FROM previews WHERE id IN (SELECT id FROM previews WHERE draft=? ORDER BY started DESC LIMIT -1 OFFSET 50)').run(key)
   }
-  function create(document) {
-    const key = randomUUID()
+  function create(document,key=randomUUID()) {
     db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)').run(key, title.parse(document.app.name),
       workflowDocumentHash(document), JSON.stringify(document), Date.now())
     return draft(key)
@@ -188,6 +188,7 @@ function openStudio(ctx, grant, expire) {
     if (zip_base64) info.zip = zip_base64
     return {info,content}
   }
+  const hosted=hostedWorkflows({db,request,pull,cleanDocument,create,draft})
   async function install(key, cloud=false) {
     const {info,content}=await pull(key,cloud)
     if(cloud && !info.own)fail('只能恢复自己的云端版本')
@@ -318,21 +319,38 @@ function openStudio(ctx, grant, expire) {
   }
   async function publish(args) {
     const {local,access,plan}=preparePublication(args)
-    const snapshot = await plan?.execute(args.confirmation)
+    const hosting=['owner','signed-in'].includes(access)
+    let existing, sources
+    const snapshot=await plan?.execute(args.confirmation,hosting?async()=>{
+      const listing=await request('/workflow-apps','GET')
+      existing=listing.items.find(row=>row.workflow_id===local.id)
+      const base=hosted.link(local.id)
+      if(base&&existing&&(existing.id!==base.app||existing.current_version_id!==base.version))
+        fail('线上版本已更新，请在已托管工作流中拉取最新版本，或先另存为副本')
+      if(existing&&!base&&existing.local_version_id&&!db.prepare('SELECT 1 FROM versions WHERE draft=? AND id=?').get(local.id,existing.local_version_id))
+        fail('未找到对应的本地发布记录，请先拉取线上版本')
+      if(existing&&args.current&&existing.current_version_id!==args.current)
+        fail('线上版本已更新，请刷新')
+      if(!existing&&args.current)fail('原托管应用已下线，请刷新')
+      sources=editorSources(local,draft,db)
+    }:undefined)
     check()
     if (access==='market'||access==='cloud') return {template:snapshot}
     const version = randomUUID()
-    db.prepare('INSERT INTO versions VALUES(?,?,?,?,?,NULL)').run(version, local.id, local.hash, JSON.stringify(local.document), Date.now())
-    if (!snapshot) return { version }
-    const listing = await request('/workflow-apps', 'GET')
-    const existing = listing.items.find(row => row.workflow_id === local.id)
-    const body = { snapshot: { ...snapshot, icon:appIcon(local.document.app), local_version_id: version, document_hash: local.hash }, access }
+    const saveVersion=url=>db.prepare('INSERT INTO versions VALUES(?,?,?,?,?,?)').run(version, local.id, local.hash, JSON.stringify(local.document), Date.now(),url)
+    if (!snapshot){saveVersion(null);return { version }}
+    if(draft(local.id).hash!==local.hash)fail('工作流已变化，请重新确认')
+    const body = { snapshot: { ...snapshot, editor_sources:sources, icon:appIcon(local.document.app), local_version_id: version, document_hash: local.hash },
+      ...(existing?{expected_version_id:existing.current_version_id}:{access}) }
     const published = existing
       ? await request('/workflow-apps/' + id.parse(existing.id) + '/versions', 'POST', body)
       : await request('/workflow-apps', 'POST', { ...body, name: local.name, description: local.document.app.description || '' })
     const url = published.web_url ?? existing?.web_url ?? null
-    db.prepare('UPDATE versions SET url=? WHERE id=?').run(url, version)
-    const result = { version, url, state: published.review_state }
+    const appId=existing?.id??published.id
+    const current=existing?published.id:published.current_version_id??published.version?.id
+    saveVersion(url)
+    if(appId&&current)hosted.bind(local.id,appId,current,local.hash)
+    const result = { version, url, state: published.review_state, current, access:existing?.access??access }
     if (plan.preview.share) result.template = await plan.publishTemplate()
     return result
   }
@@ -398,7 +416,7 @@ function openStudio(ctx, grant, expire) {
             catch(error){return [{id,name,issue:error.message}]}
           })
         case 'list': return {
-          drafts: db.prepare("SELECT id,name,updated,hash,json_extract(doc,'$.app') AS app FROM drafts ORDER BY updated DESC")
+          drafts: db.prepare("SELECT d.id,d.name,d.updated,d.hash,h.hash AS hostedHash,h.version AS hostedVersion,json_extract(d.doc,'$.app') AS app FROM drafts d LEFT JOIN hosted_links h ON h.draft=d.id ORDER BY d.updated DESC")
             .all().map(({app,...row})=>({ ...row, icon:appIcon(JSON.parse(app)) })),
           models: grant.catalog.map(({ id, name, maxTokens, reasoning, reasoningAliases }) =>
             ({ id, name, maxTokens, reasoning, reasoningAliases })),
@@ -455,7 +473,14 @@ function openStudio(ctx, grant, expire) {
         }
         case 'import': return create(cleanDocument(readWorkflowDsl(z.string().max(8000000).parse(args.source)).raw))
         case 'export': return exportWorkflowDsl(draft(args.id).document)
-        case 'open': return draft(args.id)
+        case 'hostHistory': return hosted.history(args,signal)
+        case 'hostRestore': return hosted.restore(args,signal)
+        case 'copyDraft': {
+          const row=draft(args.id)
+          row.document.app.name=row.name.slice(0,115)+' · 副本'
+          return create(row.document)
+        }
+        case 'open': return {...draft(args.id),hostedVersion:hosted.link(args.id)?.version}
         case 'save': {
           const doc = cleanDocument(args.document)
           const hash = workflowDocumentHash(doc)
@@ -468,6 +493,9 @@ function openStudio(ctx, grant, expire) {
           const local = draft(args.id)
           if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
           checkUnused(local.id)
+          db.prepare('DELETE FROM restored_children WHERE local=?').run(local.id)
+          db.prepare('DELETE FROM template_numbers WHERE draft=?').run(local.id)
+          db.prepare('DELETE FROM hosted_links WHERE draft=?').run(local.id)
           db.prepare('DELETE FROM drafts WHERE id=?').run(local.id)
           db.prepare('DELETE FROM versions WHERE draft=?').run(local.id)
           db.prepare('DELETE FROM previews WHERE draft=?').run(local.id)

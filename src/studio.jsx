@@ -46,7 +46,7 @@ function IconPicker({ app, t, close, save }) {
   </Modal>
 }
 
-function Editor({ initial, catalog, et, t, leave, published }) {
+function Editor({ initial, hosted, catalog, et, t, leave, published }) {
   const [store] = useState(() => new EditorStore(initial.document))
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const doc = snapshot.document
@@ -59,6 +59,8 @@ function Editor({ initial, catalog, et, t, leave, published }) {
   const [share,setShare] = useState(true)
   const [versions, history] = useState([])
   const [publishedVersion, notify] = useState(null)
+  const [publishedId,setPublishedId] = useState(null)
+  const liveVersion=publishedId??hosted?.current_version_id??initial.hostedVersion
   const [publication, setPublication] = useState(null)
   const [panel, show] = useState('')
   const [step, choose] = useState(null)
@@ -223,7 +225,7 @@ function Editor({ initial, catalog, et, t, leave, published }) {
   }
   function publish(approved) {
     return action(async () => {
-      const request = approved?.request ?? { ...await save(), access, share:access!=='local'&&share }
+      const request = approved?.request ?? { ...await save(), access, current:liveVersion, share:access!=='local'&&share }
       if (!approved && access !== 'local') {
         const plan = await studio('publicationDependencies', request)
         if (plan.share || plan.items.length) {
@@ -234,6 +236,7 @@ function Editor({ initial, catalog, et, t, leave, published }) {
       }
       const result = await studio('publish', { ...request, ...(approved && { confirmation:approved.plan.confirmation }) })
         .finally(()=>setPublication(null))
+      if(result.current)setPublishedId(result.current)
       notify(result); published(); close()
     })
   }
@@ -271,7 +274,7 @@ function Editor({ initial, catalog, et, t, leave, published }) {
       })}/>
       <ChecklistButton store={store} platform t={et}/>
       <button onClick={() => selectPanel('preview')}><Play size={14}/>{t('preview')}</button>
-      <button className="zs-primary" onClick={() => { setAccess('local'); setShare(true); show('publish') }}><CloudUpload size={15}/>{t('publish')}</button>
+      <button className="zs-primary" onClick={() => { setAccess(liveVersion?'owner':'local'); setShare(!liveVersion); show('publish') }}><CloudUpload size={15}/>{t('publish')}</button>
     </div>
     {error && <div role="alert">{error}<Icon icon={X} label={t('close')} onClick={() => report('')}/></div>}
     {needsKnowledge && !knowledge && knowledgeIssue && <div role="alert" className="zs-row">
@@ -331,10 +334,11 @@ function Editor({ initial, catalog, et, t, leave, published }) {
     <DependencyDialog plan={publication?.plan} t={t} busy={busy} close={()=>setPublication(null)} confirm={()=>publish(publication)}/>
     <Modal open={panel === 'publish' && !publication} title={t('publish')} onClose={()=>{ if(!busy) close() }} closeLabel={t('close')}>
       <div className="zs-fields"><select disabled={busy} aria-label={t('publish')} value={access} onChange={e => setAccess(e.target.value)}>
-        <option value="local">{t('localVersion')}</option><option value="owner">{t('owner')}</option>
-        <option value="signed-in">{t('publicApp')}</option>
+        <option value="local">{t('localVersion')}</option><option value="owner">{t(liveVersion?'hostUpdate':'owner')}</option>
+        {!liveVersion&&<option value="signed-in">{t('publicApp')}</option>}
       </select>
         {access!=='local'&&<div className="zs-share-choice">
+          {liveVersion&&<small>{t('hostPublishHint')}</small>}
           <strong>{t('templateScope')}</strong>
           <label><input type="checkbox" disabled={busy} checked={share} onChange={e=>setShare(e.target.checked)}/>{t('shareTemplate')}</label>
           <small>{t(share?'shareDescription':'privateHint')}</small>
@@ -440,12 +444,13 @@ function VersionLabels({row,t,hosted,catalog}){
   if(!app&&!copy)return null
   return <div className="zs-life-meta">
     {app&&<span>{t('hostVersion')} v{app.version?.number}{app.enabled===false?' · '+t('paused'):''}</span>}
-    {app?.document_hash&&app.document_hash!==row.hash&&<span>{t('draftChanged')}</span>}
+    {row.hostedVersion&&app&&row.hostedVersion!==app.current_version_id?<span>{t('hostRefresh')}</span>:
+      app?.document_hash&&(row.hostedVersion?row.hostedHash:app.document_hash)!==row.hash&&<span>{t('draftChanged')}</span>}
     {copy&&<span>{t(({published:'marketTab',pending:'pendingReview',local:'localOnly'})[copy.state]??'cloud')} v{copy.version}</span>}
   </div>
 }
 
-export function LocalWorkflows({ t, editorT, setEditing, published, hosted=[], query='', shared, paginate=false }) {
+export function LocalWorkflows({ t, editorT, setEditing, published, recovered, hosted=[], query='', shared, paginate=false }) {
   const [list, loaded] = useState(null)
   const [draft, open] = useState(null)
   const [error, report] = useState('')
@@ -467,9 +472,13 @@ export function LocalWorkflows({ t, editorT, setEditing, published, hosted=[], q
     } catch (e) { report(e.status === 401 ? t('offline') : e.message) } finally { wait(false) }
   }
   useEffect(() => { void show('list') }, [])
+  useEffect(()=>{
+    if(!recovered)return
+    studio('list').then(result=>{loaded(result);open(recovered);setEditing(true)},e=>report(e.message))
+  },[recovered])
   const drafts=list?.drafts.filter(row=>row.name.toLowerCase().includes(query.trim().toLowerCase()))??[]
   const {visible,pager}=useResourcePage(drafts,query)
-  if (draft) return <Editor initial={draft} catalog={list} t={t} et={editorT} published={published}
+  if (draft) return <Editor initial={draft} hosted={hosted.find(row=>row.workflow_id===draft.id)} catalog={list} t={t} et={editorT} published={published}
     leave={() => { open(null); setEditing(false); void show('list') }}/>
   if (!list && error) return <div role="alert">{error}</div>
   return <div className="zs-page">
@@ -489,9 +498,10 @@ export function LocalWorkflows({ t, editorT, setEditing, published, hosted=[], q
         <span><strong>{row.name}</strong></span><small>{new Date(row.updated).toLocaleString()}</small></button>
       <VersionLabels row={row} t={t} hosted={hosted} catalog={list.installed}/>
       <ShareDraft id={row.id} hash={row.hash} t={t} done={()=>{shared?.();void show('list')}}/>
+      <button disabled={busy} className="zs-card-share" onClick={()=>show('copyDraft',{id:row.id})}>{t('hostCopy')}</button>
       <RunLogs row={row} t={t}/>
       <Icon label={t('remove')} icon={Trash2} disabled={busy} onClick={() => {
-        if (window.confirm(t('remove') + ' · ' + row.name + '?')) show('remove', { id: row.id, hash: row.hash })
+        if (window.confirm(t('remove') + ' · ' + row.name + '?\n\n'+t('hostDeleteHint'))) show('remove', { id: row.id, hash: row.hash })
       }}/>
     </div>)}</div>
     {paginate&&list&&<ResourcePager {...pager} label={t('local')} t={t}/>}

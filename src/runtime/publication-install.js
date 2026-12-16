@@ -14,12 +14,12 @@ const dependencies=z.object({
 })
 
 /** Linked installs never replace a user's active version or register a global skill. */
-export async function installDependencies(source, db, pull) {
+export async function installDependencies(source, db, pull, ids=new Map()) {
   const manifest=parse(source,{maxAliasCount:0}).dsh?.dependencies
   if (!manifest) return {source,rows:[]}
   const {resources,skills}=dependencies.parse(manifest)
   const refs=[...resources,...skills.map(s=>({...s,id:s.key,kind:'skill'}))]
-  const ids=new Map(), rows=[], versions=new Map()
+  const rows=[], versions=new Map()
   for (const item of refs) {
     const version=String(item.source_version_id)
     const family='dependency:'+version
@@ -42,5 +42,5 @@ export async function installDependencies(source, db, pull) {
   for (const row of rows) {
     if (JSON.parse(row.info).kind==='workflow') row.content=remapSharedWorkflow(row.content,ids)
   }
-  return {source:remapSharedWorkflow(source,ids),rows}
+  return {source:remapSharedWorkflow(source,ids),rows,ids}
 }

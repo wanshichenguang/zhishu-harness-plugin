@@ -47,6 +47,7 @@ async function checkTable(surface,kind){
 let previewTurns = 0
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l+kAAAAASUVORK5CYII='
 let collectionRequests = 0
+let deployed
 const chatBuild=process.env.ZHISHU_WEB_DIST
 const content = '---\nname: qa-skill\ndescription: QA description\n---\nQA preview'
 const skillFiles={
@@ -98,6 +99,7 @@ const server = createServer(async (req, res) => {
     inputs: [{ variable: 'sys.query', label: 'Message', type: 'paragraph', required: true }] }
   if (path === '/workflow-apps' && req.method === 'POST') {
     const body = JSON.parse(data)
+    deployed=body.snapshot
     assert.equal(body.name, 'QA draft edited')
     assert.deepEqual(body.snapshot.icon, { type:'emoji', value:'📚', background:'#E0F2FE' })
     assert.equal(body.access, 'owner')
@@ -111,7 +113,11 @@ const server = createServer(async (req, res) => {
     if(path.startsWith('/workflow-apps/'+secondId+'/conversations?'))return reply({items:[]})
   }
   if (path === '/workflow-apps/catalog') return reply({ items: [{...app,icon:{type:'emoji',value:'🔍',background:'#ECE9FE'}}] })
-  if (path === '/workflow-apps') return reply({ items: [{...app,version:{number:2}}] })
+  const host={...app,workflow_id:deployed?.workflow_id,revision:1,current_version_id:app.version.id,access:'owner'}
+  if(path==='/workflow-apps/'+app.id+'/versions')return reply({current_version_id:app.version.id,items:[
+    {...app.version,created_at:'2026-12-15T16:15:00Z',editable_source:true,dependency_count:0}]})
+  if(path==='/workflow-apps/'+app.id+'/versions/'+app.version.id)return reply({...host,snapshot:deployed})
+  if (path === '/workflow-apps') return reply({ items: [host] })
   if (path.startsWith('/workflow-apps/'+app.id+'/conversations?')) return reply({items:[{id:app.id,title:'QA history',updated_at:new Date().toISOString()}]})
   if (path === '/workflow-apps/'+app.id+'/conversations/'+app.id) return reply({items:[{
     id:app.id,conversation_id:app.id,state:'succeeded',can_continue:true,inputs:{'sys.query':'QA request'},outputs:{answer:'Workflow complete'},
@@ -459,6 +465,20 @@ try {
   await failure.waitFor({state:'hidden'})
   await studio.locator('.zs-bar button').first().click()
   await exact('QA draft edited').waitFor()
+  const hostCard=page.locator('.zs-log-card').first()
+  await hostCard.getByRole('button',{name:'管理应用'}).click()
+  await page.getByRole('menuitem',{name:'另存为副本'}).waitFor()
+  await page.keyboard.press('Escape')
+  await hostCard.getByText('历史版本',{exact:true}).click()
+  await hostCard.locator('dialog[open]').getByText('线上当前版').waitFor()
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'versions.png')})
+  await page.keyboard.press('Escape')
+  await hostCard.getByText('编辑',{exact:true}).click()
+  await studio.locator('.zs-bar').getByText('发布').click()
+  assert.equal(await studio.locator('dialog[open] select').inputValue(),'owner')
+  assert(!await sharing.isChecked())
+  await page.keyboard.press('Escape')
+  await studio.locator('.zs-bar button').first().click()
   await page.locator('.zs-log-card .zs-log-trigger').first().click()
   await page.locator('.zl-step').getByText('Hosted trace',{exact:true}).click()
   await page.locator('.zl-attempt summary').filter({hasText:'qa-log-model'}).first().waitFor()

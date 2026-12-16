@@ -281,3 +281,10 @@
 .zs-main .zs-life-actions button,.zs-main .zs-log-card>button:not(.zs-item) {padding:5px 8px;font-size:12px}
 .zs-main button.zs-life-danger {color:light-dark(#bd3131,#ffa4a4)}
 @container zs (max-width:780px){.zs-life-actions{width:100%}.zs-main .zs-switch button{min-width:60px}}
+
+.zs-main .zs-log-card>button.zs-host-edit {background:var(--zs-tint);color:var(--zs-accent);font-weight:600}
+.zs-main dialog.zs-host-history {width:min(680px,92vw);max-height:78vh;overflow:auto}
+.zs-host-version {display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:16px 0;border-top:1px solid var(--zs-line)}
+.zs-host-version>div {flex:1 1 245px}
+.zs-host-version small {display:block;margin-top:6px;color:var(--zs-muted)}
+.zs-host-version strong {margin-right:6px}

@@ -117,8 +117,9 @@ export function publicationPlan(root, access, {resource, childSnapshot, localSto
   }
   return {
     preview,
-    async execute(approved) {
+    async execute(approved,beforeUpload) {
       if ((share || cloud || items.length || approved !== undefined) && approved !== confirmation) fail('工作流或依赖已变化，请重新确认')
+      if(beforeUpload)await beforeUpload()
       for (const row of records.values()) if (row.kind==='mcp') await configure(row)
       if (!market) {
         for (const item of items) {

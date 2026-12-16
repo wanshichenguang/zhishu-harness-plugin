@@ -165,6 +165,9 @@ export function remapSharedWorkflow(source: string, ids: ReadonlyMap<string, Too
   const graph = graphSchema.parse(document.toJS({ maxAliasCount: 0 }))
   const remap = (id: string): string => ids.get(id) ?? id
   for (const {data,path} of publicationNodes(graph.workflow.graph)) {
+    if (data.type === 'workflow-call' && typeof data.workflow_id === 'string') {
+      document.setIn([...path, 'workflow_id'], remap(data.workflow_id))
+    }
     if (data.type !== 'dsh-agent') continue
     const selected = z.record(z.string(), z.array(z.string())).parse(data.resources)
     for (const [kind, values] of Object.entries(selected)) {

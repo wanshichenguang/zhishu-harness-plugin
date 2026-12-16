@@ -147,6 +147,7 @@ const categories = { skill:BookOpen, mcp:Plug, tool:Wrench, prompt:TextQuote, wo
 
 export function Business({ harnessSkills, tab, t, running, setRunning, editorT }) {
   const [editing, setEditing] = useState(false)
+  const [recovered,recover]=useState(null)
   const market = tab === 'market'
   const [source,setSource]=useState('localTab')
   const local=source==='localTab',cloud=source==='cloud'
@@ -172,8 +173,8 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
   const [shares,updateShares]=useState(0)
   const workspace=market&&local&&kind==='workflow'
   return <>
-    {tab === 'workflow' && !selected && <LocalWorkflows t={t} editorT={editorT} setEditing={setEditing}
-      hosted={data?.items} published={() => refresh(value => value + 1)}/>}
+    {tab === 'workflow' && !selected && <LocalWorkflows t={t} editorT={editorT} setEditing={active=>{setEditing(active);if(!active)recover(null)}}
+      hosted={data?.items} recovered={recovered} published={() => refresh(value => value + 1)}/>}
     {!editing && <div className="zs-page">
     {(!selected || market || !data) && <div className="zs-row">
       {selected ? <button onClick={() => { if (!running || window.confirm(t('leaveRun'))) select(null) }}><ArrowLeft size={15}/>{t('back')}</button> : <>
@@ -205,7 +206,7 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
           <span><strong>{market?resourceTitle(row):row.name}</strong><small>{row.description}</small></span>
           <small>{[row.owner_name, typeof row.version === 'object' ? row.version?.number && t('version')+' '+row.version.number : row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
           <ChevronRight size={15}/></button>
-        {tab==='workflow' && <><HostedActions row={row} t={t} reload={()=>refresh(n=>n+1)}/><RunLogs hosted row={row} t={t}/></>}</div>)}</div>}
+        {tab==='workflow' && <><HostedActions open={recover} row={row} t={t} reload={()=>refresh(n=>n+1)}/><RunLogs hosted row={row} t={t}/></>}</div>)}</div>}
         {market&&<ResourcePager t={t} label={t(kind==='prompt'?'promptType':kind)}
           page={page} go={go} total={data.total} size={marketPageSize}/>}</>}
   </div>}

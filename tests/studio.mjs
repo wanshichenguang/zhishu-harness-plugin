@@ -358,11 +358,56 @@ try {
   assert.doesNotMatch(published.source,/workflow-call/)
   assert.match(published.source,/group_name: score/)
   assert.match(published.source,/llm\.score\.output/)
+  {
+    const appId=randomUUID(), versionId=randomUUID(), newerId=randomUUID()
+    const live={id:appId,workflow_id:direct.id,current_version_id:versionId,access:'signed-in',web_url:'http://example.test/chatbot/'+appId}
+    const captured=published
+    const restoreArgs={app:appId,workflow:direct.id,version:versionId,current:versionId,mode:'edit'}
+    let posts=0
+    globalThis.fetch=async(url,init)=>{
+      const path=new URL(url).pathname
+      const ok=data=>Response.json({code:0,data})
+      if(path==='/workflow-apps'){assert.equal(init.method,'GET');return ok({items:[live]})}
+      if(path.endsWith('/versions/'+versionId))return ok({...live,id:versionId,snapshot:captured,next_patch:4})
+      assert.equal(path,'/workflow-apps/'+appId+'/versions')
+      const body=JSON.parse(init.body)
+      assert.equal(body.snapshot.workflow_id,direct.id)
+      assert.equal(body.expected_version_id,versionId)
+      assert.equal(body.access,undefined)
+      posts++
+      live.current_version_id=newerId
+      return ok({id:newerId,number:2})
+    }
+    await call('remove',{id:direct.id,...bound})
+    const recovered=await call('hostRestore',restoreArgs)
+    assert.equal(recovered.id,direct.id)
+    assert.equal((await call('publicationDependencies',{id:direct.id,hash:recovered.hash,access:'market'})).template.version,'1.0.4')
+    const restoredCall=recovered.document.workflow.graph.nodes[1].data
+    assert.equal(restoredCall.type,'workflow-call')
+    assert.notEqual(restoredCall.workflow_id,child.id)
+    const runAfterRestore=await call('debug',{id:recovered.id,hash:recovered.hash,inputs:{amount:42,'sys.query':'test'}})
+    assert.equal((await readRun(runAfterRestore)).outputs.answer,'Count: 42 / 42')
+    const fork=await call('hostRestore',{...restoreArgs,mode:'copy'})
+    assert.notEqual(fork.id,recovered.id)
+    recovered.document.app.name='Edited offline'
+    const edited=await call('save',recovered)
+    assert.equal((await call('hostRestore',restoreArgs)).name,'Edited offline')
+    await assert.rejects(call('hostRestore',{...restoreArgs,mode:'pull',hash:recovered.hash}),/草稿已变化/)
+    const pulled=await call('hostRestore',{...restoreArgs,mode:'pull',...edited})
+    assert.equal(pulled.document.workflow.graph.nodes[1].data.workflow_id,restoredCall.workflow_id)
+    const original=(await call('versions',{id:direct.id}))[0]
+    assert.equal((await call('version',{id:direct.id,version:original.id})).app.name,'Edited offline')
+    const update={id:direct.id,hash:pulled.hash,access:'owner',current:versionId}
+    assert.equal((await call('publish',update)).url,live.web_url)
+    await assert.rejects(call('publish',update),/线上版本已更新/)
+    assert.equal(posts,1)
+    console.log('Recover after removal, typed child, copy, local backup, stable URL and stale updates verified')
+  }
   const callable=await studio.operate({action:'interface',id:child.id})
   assert.deepEqual(callable.outputs,plugin.outputs)
   assert.deepEqual(callable.inputs[0].value_selector,[])
   const copied=await studio.operate({action:'create',source:await studio.operate({action:'read',id:direct.id})})
-  assert.equal((await call('open',copied)).document.workflow.graph.nodes[1].data.workflow_id,child.id)
+  assert.equal((await call('open',copied)).document.workflow.graph.nodes[1].data.workflow_id,(await call('open',{id:direct.id})).document.workflow.graph.nodes[1].data.workflow_id)
   const mcpLocal=await call('localCreate',{name:'MCP test',kind:'mcp',slug:'example',description:'QA',version:'1.0.0',
     content:JSON.stringify({mcpServers:{example:{url:'https://example.test/mcp',transport:'streamable-http'}}})})
   const submissions=[]
@@ -448,6 +493,17 @@ try {
   assert.equal(published.resources.find(r=>r.kind==='workflow').studio,true)
   assert.equal(published.resources.find(r=>r.kind==='prompt').source_version_id,32)
   assert.equal(published.skills[0].source_version_id,31)
+  const hostedCopyId=randomUUID(),hostedVersion=randomUUID()
+  const originalFetch=globalThis.fetch
+  globalThis.fetch=async(url,init)=>url.endsWith('/versions/'+hostedVersion)
+    ?Response.json({code:0,data:{id:hostedVersion,workflow_id:main.id,current_version_id:hostedVersion,snapshot:published}})
+    :originalFetch(url,init)
+  const restoredAgent=await call('hostRestore',{app:hostedCopyId,workflow:main.id,version:hostedVersion,current:hostedVersion,mode:'copy'})
+  const restoredChild=(await call('open',{id:restoredAgent.document.workflow.graph.nodes[1].data.resources.workflow[0]}))
+  const restoredRefs=restoredChild.document.workflow.graph.nodes[1].data.resources
+  assert.equal(await call('resource',{id:restoredRefs.prompt[0]}),'Updated version')
+  assert.equal(await call('resource',{id:restoredRefs.skill[0]}),skillText)
+  globalThis.fetch=originalFetch
   const marketId=await makeResource('workflow','agent-snapshot',{draftId:main.id})
   const marketPlan=await call('publicationDependencies',{id:marketId})
   assert.deepEqual(marketPlan.items.map(row=>row.kind),['skill','prompt','workflow'])
