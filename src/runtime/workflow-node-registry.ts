@@ -138,7 +138,7 @@ export const workflowNodes: Readonly<Record<string, WorkflowNodeDefinition>> = {
   'document-extractor': { services: ['document'], recoverable: true, placement: anywhere, outputs: fields(['text']),
     references: data => [selector.parse(data.variable_selector)] },
   // Dify's knowledge retrieval over the run account's platform knowledge bases; manual metadata values may reference variables.
-  'knowledge-retrieval': { services: ['knowledge'], recoverable: true, placement: anywhere, outputs: fields(['result']),
+  'knowledge-retrieval': { services: ['knowledge'], recoverable: true, placement: anywhere, outputs: fields(['result', 'context', 'sources', 'diagnostics']),
     references: (data) => {
       const query = z.array(z.string()).optional().parse(data.query_variable_selector) ?? []
       const values = z.object({ conditions: z.array(z.object({ value: z.unknown() }).loose()).nullish() }).loose().nullish()

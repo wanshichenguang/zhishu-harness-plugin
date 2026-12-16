@@ -5,7 +5,7 @@ import { Evidence } from './Evidence.jsx'
 import './chat.css'
 
 export const chatZh = {
-  citeSources:'参考来源', citeDocs:'份文档', citeChunks:'个分段', citeGraph:'百科子图', citeSegment:'分段',
+  moreHits:'其他检索结果', citeSources:'参考来源', citeDocs:'份文档', citeChunks:'个分段', citeGraph:'百科子图', citeSegment:'分段',
   citeView:'查看引用', citeRelated:'对应引用', citeText:'原文片段', noTopics:'这个分段暂无可展示的百科主题。',
   history:'对话历史', activity:'模型执行过程', moreChats:'查看更多', noChats:'暂无历史对话', toolResult:'工具结果', traceUnavailable:'暂时无法加载执行过程',
   send:'发送', message:'发送消息', attach:'添加图片', removeImage:'移除图片', parameters:'输入参数',
@@ -13,7 +13,7 @@ export const chatZh = {
   imageRead:'图片读取失败，请重新选择', imageOnly:'请查看图片', emptyResponse:'未返回文本', resetChat:'新对话',
 }
 export const chatEn = {
-  citeSources:'Sources', citeDocs:'documents', citeChunks:'chunks', citeGraph:'Wiki graph', citeSegment:'Chunk',
+  moreHits:'Other results', citeSources:'Sources', citeDocs:'documents', citeChunks:'chunks', citeGraph:'Wiki graph', citeSegment:'Chunk',
   citeView:'View source', citeRelated:'References', citeText:'Excerpt', noTopics:'No Wiki topics for this chunk.',
   history:'Chat history', activity:'Model activity', moreChats:'Load more', noChats:'No conversations', toolResult:'Tool result', traceUnavailable:'Unable to load run details',
   send:'Send', message:'Message', attach:'Add images', removeImage:'Remove image', parameters:'Inputs',
@@ -65,9 +65,13 @@ function Reply({ turn, t, trace }) {
   const [zoom,setZoom]=useState(null)
   const [selected,select]=useState(null)
   const text=turn.text || ''
-  const footer=turn.evidence?.footer
-  const body=footer && text.trimEnd().endsWith(footer)?text.trimEnd().slice(0,-footer.length).trimEnd():text
-  const parts=body.split(/(<think>[\s\S]*?(?:<\/think>|$))/g)
+  const used = new Set()
+  const parts=text.split(/(<think>[\s\S]*?(?:<\/think>|$))/g)
+  if (turn.evidence) for (const part of parts) {
+    if (!part.startsWith('<think>')) for (const match of part.matchAll(/`{3}[\s\S]*?`{3}|`[^`\n]*`|(?<![\\!])\[([1-9]\d?)\](?!\()/g)) {
+      if (match[1]) used.add(Number(match[1]))
+    }
+  }
   const steps=turn.traces ?? []
   const tools=steps.flatMap(row=>row.node_run_result?.outputs?.steps ?? []).filter(step=>step?.name)
   return <div onClick={event=>{if(event.target.tagName==='IMG')setZoom(event.target.src)}}>
@@ -83,7 +87,8 @@ function Reply({ turn, t, trace }) {
       <details className="zs-steps" key={i} open={!part.endsWith('</think>') && turn.state==='running'}>
         <summary>{t('activity')}</summary><MarkdownText text={part.slice(7).replace(/<\/think>$/,'')}/>
       </details>:part && <MarkdownText key={i} text={part} evidence={turn.evidence} selectSource={select}/>)}
-    {turn.evidence && <Evidence evidence={turn.evidence} selected={selected} select={select} t={t}/>}
+
+    {turn.evidence && <Evidence evidence={turn.evidence} used={used} selected={selected} select={select} t={t}/>}
     {turn.state && turn.state!=='succeeded' && <div className="zs-turn-state" role="status">{t(turn.state)}</div>}
     {turn.error && <div role="alert">{typeof turn.error==='string'?turn.error:JSON.stringify(turn.error)}</div>}
     {turn.warning && <div role="alert">{turn.warning}</div>}

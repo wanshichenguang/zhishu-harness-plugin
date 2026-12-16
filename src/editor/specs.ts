@@ -143,7 +143,7 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
       ...memoryWindow(data) ? [] : ['memory-window-invalid' as const]] },
   'if-else': { type: 'if-else', classification: 'logic', sort: 1, recoverable: false,
     defaults: () => ({ cases: [{ case_id: 'true', logical_operator: 'and', conditions: [] }] }),
-    outputs: nothing, references: data => list(data.cases).flatMap(item => conditions(record(item).conditions)),
+    outputs: named([['result','boolean'],['selected_case_id','string']]), references: data => list(data.cases).flatMap(item => conditions(record(item).conditions)),
     validate: data => list(data.cases).every(item => list(record(item).conditions).length
       && list(record(item).conditions).every(condition =>
         selectorOf(record(condition).variable_selector) && string(record(condition).comparison_operator)))
@@ -209,7 +209,7 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
     defaults: () => ({ query_variable_selector: [], dataset_ids: [], retrieval_mode: 'multiple', multiple_retrieval_config: {},
       metadata_filtering_mode: 'disabled', metadata_filtering_conditions: { logical_operator: 'and', conditions: [] } }),
     outputs: () => [{ name: 'result', type: 'array[object]', children: [{ name: 'content', type: 'string' }, { name: 'title', type: 'string' },
-      { name: 'metadata', type: 'object' }] }],
+      { name: 'metadata', type: 'object', children: ['dataset_id','document_id','document_name','segment_id'].map(name=>({name,type:'string' as const})) }] }, { name: 'context', type: 'string' }, { name: 'sources', type: 'array[object]' }, { name: 'diagnostics', type: 'array[object]' }],
     references: data => [...selectors([data.query_variable_selector]),
       ...textReferences(...list(record(data.metadata_filtering_conditions).conditions).flatMap(item => [record(item).value].flat()))],
     // Imported Dify documents carry their own dataset ids; only platform knowledge bases run.
@@ -248,7 +248,7 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
   'dsh-agent': { type: 'dsh-agent', classification: 'agent', sort: 1, recoverable: true,
     defaults: () => ({ model: { provider: '', name: '', completion_params:{temperature:0.7,max_tokens:20000} }, context:{enabled:false,turns:10}, instructions: '', task: '{{#sys.query#}}', variables: [], max_steps: 20, timeout_seconds: 3600,
       execution: { environment: 'sandbox', sandbox: 'platform' },
-      resources: { skill: [], tool: [], mcp: [], prompt: [], workflow: [] } }),
+      resources: { skill: [], tool: [], mcp: [], prompt: [], workflow: [], knowledge: [] } }),
     outputs: named([['text', 'string']]), references: data => [...mappings(data.variables), ...textReferences(data.task, data.instructions)],
     validate: data => [...model(data) ? [] : ['model-required' as const], ...string(data.task).trim() ? [] : ['task-required' as const],
       ...nameIssues(declared(data).map(item => string(item.variable)))] },

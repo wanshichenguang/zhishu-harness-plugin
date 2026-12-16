@@ -190,7 +190,7 @@ const server = createServer(async (req, res) => {
       : { topics: [{ title: 'QA topic', documents: 1, citations: 1 }] },
   })
   if (path === '/knowledge/search') {
-    if (JSON.parse(data).query === 'QA sources') return reply({items:[1,2].map(i=>({
+    if (JSON.parse(data).query === 'QA sources') return reply({items:[1,2,3].map(i=>({
       content:'Excerpt '+i, title:'Example.pdf',
       metadata:{document_name:'Example.pdf',dataset_id:'12',document_id:'23',segment_id:String(40+i),
         segment_position:i,wiki:{topics:['Shared topic','Topic '+i]}}
@@ -239,7 +239,7 @@ const server = createServer(async (req, res) => {
   chats++
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   if(JSON.stringify(body.messages).includes('Excerpt 1')) {
-    res.write('data: '+JSON.stringify({choices:[{delta:{content:'Evidence [2] and `[1]`'}}]})+'\n\n')
+    res.write('data: '+JSON.stringify({choices:[{delta:{content:'Evidence [1][2] and `[3]`'}}]})+'\n\n')
     return res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
   }
   if(previewTurns===1 && JSON.stringify(body.messages).includes('Test preview')) {
@@ -539,7 +539,8 @@ try {
     await web.getByText('QA history',{exact:true}).click()
     await web.locator('.shared-node-steps summary').first().click()
     await web.getByText('QA step',{exact:true}).waitFor()
-    await web.locator('.evidence-doc').getByText('[1]').click()
+    await web.locator('.evidence-more summary').click()
+    await web.locator('.evidence-more button').click()
     await web.getByText('Hosted excerpt',{exact:true}).waitFor()
     await page.keyboard.press('Escape')
     await page.evaluate(()=>{
@@ -825,7 +826,8 @@ try {
   await preview.locator('button.zs-cite').filter({hasText:'[2]'}).click()
   const sourcePanel=preview.locator('.zs-cite-panel')
   await sourcePanel.getByText('Excerpt 2',{exact:true}).waitFor()
-  assert.equal(await preview.locator('.zs-cite').count(),1)
+  assert.equal(await preview.locator('.zs-cite').count(),2)
+  assert.equal(await preview.getByText('其他检索结果 · 1').count(),1)
   assert.equal(await preview.locator('.zs-cite-doc').count(),1)
   await sourcePanel.locator('.zs-topic-tree').getByText('Shared topic').click()
   await sourcePanel.locator('.zs-cite-links').last().getByText('[1]').click()

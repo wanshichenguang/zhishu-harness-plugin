@@ -1,3 +1,578 @@
+// src/editor/specs.ts
+var REFERENCE = /\{\{#([A-Za-z0-9_-]{1,50}(?:\.[A-Za-z0-9_]{1,30}){1,10})#\}\}/g;
+var NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+var record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+var list = (value) => Array.isArray(value) ? value : [];
+var string = (value) => typeof value === "string" ? value : "";
+var selectorOf = (value) => {
+  const items = list(value);
+  return items.length >= 2 && items.every((item) => typeof item === "string") ? items : void 0;
+};
+var selectors = (values) => values.flatMap((value) => {
+  const selector2 = selectorOf(value);
+  return selector2 ? [selector2] : [];
+});
+var mappings = (value) => selectors(list(value).map((item) => record(item).value_selector));
+var conditions = (value) => selectors(list(value).map((item) => record(item).variable_selector));
+function textReferences(...texts) {
+  return texts.flatMap((text3) => typeof text3 === "string" ? [...text3.matchAll(REFERENCE)].map((match) => match[1].split(".")) : []);
+}
+var START_TYPES = {
+  "text-input": "string",
+  "paragraph": "string",
+  "select": "string",
+  "number": "number",
+  "checkbox": "boolean",
+  "array": "array[any]",
+  "file": "file",
+  "file-list": "array[file]",
+  "json_object": "object"
+};
+var VALUE_TYPES = /* @__PURE__ */ new Set(["string", "number", "boolean", "object", "array[string]", "array[number]", "array[object]", "array[boolean]"]);
+var varType = (value, fallback = "any") => typeof value === "string" && (VALUE_TYPES.has(value) || value === "any" || value === "array[any]" || value === "array[file]" || value === "file" || value === "secret") ? value : fallback;
+var named = (names) => () => names.map(([name2, type]) => ({ name: name2, type }));
+var nothing = () => [];
+var declared = (data) => list(data.variables).map((item) => record(item));
+var duplicates = (names) => new Set(names).size !== names.length;
+var nameIssues = (names) => [
+  ...names.some((name2) => !NAME.test(name2)) ? ["name-invalid"] : [],
+  ...duplicates(names) ? ["name-duplicate"] : []
+];
+var schemaFields = (schema2) => Object.entries(record(record(schema2).properties)).map(([name2, field]) => {
+  const type = string(record(field).type);
+  const items = string(record(record(field).items).type);
+  const children = type === "object" ? schemaFields(field) : [];
+  return {
+    name: name2,
+    type: type === "array" ? varType(`array[${items}]`, "array[any]") : varType(type === "integer" ? "number" : type),
+    ...children.length ? { children } : {}
+  };
+});
+var model = (data) => string(record(data.model).provider) && string(record(data.model).name);
+var memoryWindow = (data) => {
+  const window = record(record(data.memory).window);
+  return window.enabled !== true || Number.isInteger(window.size) && window.size >= 1 && window.size <= 500;
+};
+var vision = (data) => record(data.vision).enabled === true ? selectorOf(record(record(data.vision).configs).variable_selector) ?? null : void 0;
+var nodeSpecs = {
+  "start": {
+    type: "start",
+    classification: "start",
+    sort: 0,
+    singleton: true,
+    recoverable: false,
+    defaults: () => ({ variables: [] }),
+    outputs: (data) => declared(data).map((item) => ({ name: string(item.variable), type: START_TYPES[string(item.type)] ?? "string" })),
+    references: nothing,
+    validate: (data) => nameIssues(declared(data).map((item) => string(item.variable)))
+  },
+  "answer": {
+    type: "answer",
+    classification: "start",
+    sort: 1,
+    mode: "chat",
+    recoverable: false,
+    defaults: () => ({ answer: "", variables: [] }),
+    outputs: nothing,
+    references: (data) => [...textReferences(data.answer), ...mappings(data.outputs)],
+    validate: (data) => [
+      ...string(data.answer).trim() ? [] : ["answer-required"],
+      ...nameIssues(["answer", ...list(data.outputs).map((o) => string(record(o).variable))]),
+      ...mappings(data.outputs).length === list(data.outputs).length ? [] : ["variables-required"]
+    ]
+  },
+  "end": {
+    type: "end",
+    classification: "start",
+    sort: 2,
+    mode: "workflow",
+    terminal: true,
+    recoverable: false,
+    defaults: () => ({ outputs: [] }),
+    outputs: nothing,
+    references: (data) => mappings(data.outputs),
+    validate: (data) => [
+      ...list(data.outputs).length ? [] : ["outputs-required"],
+      ...nameIssues(list(data.outputs).map((item) => string(record(item).variable)))
+    ]
+  },
+  "llm": {
+    type: "llm",
+    classification: "transform",
+    sort: 1,
+    recoverable: true,
+    defaults: () => ({
+      model: { provider: "", name: "", mode: "chat", completion_params: { temperature: 0.7, max_tokens: 2e4 } },
+      prompt_template: [{ role: "system", text: "" }],
+      context: { enabled: false, variable_selector: [] },
+      vision: { enabled: false }
+    }),
+    outputs: (data) => [
+      { name: "text", type: "string" },
+      { name: "reasoning_content", type: "string" },
+      { name: "usage", type: "object" },
+      ...data.structured_output_enabled === true ? [{ name: "structured_output", type: "object", children: schemaFields(record(data.structured_output).schema) }] : []
+    ],
+    references: (data) => {
+      const context = record(data.context);
+      return [
+        ...textReferences(...[data.prompt_template].flat().map((prompt) => record(prompt).text)),
+        ...mappings(record(data.prompt_config).jinja2_variables),
+        ...context.enabled === true && selectorOf(context.variable_selector) ? [selectorOf(context.variable_selector)] : [],
+        ...vision(data) ? [vision(data)] : [],
+        ...textReferences(record(data.memory).query_prompt_template)
+      ];
+    },
+    validate: (data) => [
+      ...model(data) ? [] : ["model-required"],
+      ...[data.prompt_template].flat().some((prompt) => string(record(prompt).text).trim()) ? [] : ["prompt-required"],
+      ...vision(data) === null ? ["vision-required"] : [],
+      ...memoryWindow(data) ? [] : ["memory-window-invalid"]
+    ]
+  },
+  "if-else": {
+    type: "if-else",
+    classification: "logic",
+    sort: 1,
+    recoverable: false,
+    defaults: () => ({ cases: [{ case_id: "true", logical_operator: "and", conditions: [] }] }),
+    outputs: named([["result", "boolean"], ["selected_case_id", "string"]]),
+    references: (data) => list(data.cases).flatMap((item) => conditions(record(item).conditions)),
+    validate: (data) => list(data.cases).every((item) => list(record(item).conditions).length && list(record(item).conditions).every((condition2) => selectorOf(record(condition2).variable_selector) && string(record(condition2).comparison_operator))) ? [] : ["condition-required"]
+  },
+  "iteration": {
+    type: "iteration",
+    classification: "logic",
+    sort: 2,
+    container: { entry: "iteration-start" },
+    recoverable: false,
+    defaults: () => ({
+      start_node_id: "",
+      iterator_selector: [],
+      output_selector: [],
+      is_parallel: false,
+      parallel_nums: 10,
+      error_handle_mode: "terminated",
+      flatten_output: true
+    }),
+    outputs: (data) => [{ name: "output", type: varType(data.output_type, "array[any]") }],
+    references: (data) => selectorOf(data.iterator_selector) ? [selectorOf(data.iterator_selector)] : [],
+    validate: (data) => [
+      ...selectorOf(data.iterator_selector) ? [] : ["iterator-required"],
+      ...selectorOf(data.output_selector) ? [] : ["iteration-output-required"]
+    ]
+  },
+  "loop": {
+    type: "loop",
+    classification: "logic",
+    sort: 3,
+    container: { entry: "loop-start" },
+    recoverable: false,
+    defaults: () => ({
+      start_node_id: "",
+      loop_count: 10,
+      logical_operator: "and",
+      break_conditions: [],
+      loop_variables: [],
+      error_handle_mode: "terminated"
+    }),
+    outputs: (data) => list(data.loop_variables).map((item) => ({ name: string(record(item).label), type: varType(record(item).var_type) })),
+    references: (data) => [
+      ...selectors(list(data.loop_variables).flatMap((item) => record(item).value_type === "variable" ? [record(item).value] : [])),
+      ...conditions(data.break_conditions)
+    ],
+    validate: (data) => [
+      ...Number.isInteger(data.loop_count) && data.loop_count >= 1 ? [] : ["loop-count-invalid"],
+      ...nameIssues(list(data.loop_variables).map((item) => string(record(item).label)))
+    ]
+  },
+  "loop-end": {
+    type: "loop-end",
+    classification: "logic",
+    sort: 4,
+    loopOnly: true,
+    terminal: true,
+    recoverable: false,
+    defaults: () => ({}),
+    outputs: nothing,
+    references: nothing,
+    validate: nothing
+  },
+  "code": {
+    type: "code",
+    classification: "transform",
+    sort: 1.5,
+    recoverable: true,
+    defaults: () => ({
+      code_language: "python3",
+      code: 'def main(arg1: str) -> dict:\n    return {"result": arg1}\n',
+      variables: [{ variable: "arg1", value_selector: [] }],
+      outputs: { result: { type: "string", children: null } },
+      dsh: { execution: "local" }
+    }),
+    outputs: (data) => Object.entries(record(data.outputs)).map(([name2, output]) => ({ name: name2, type: varType(record(output).type) })),
+    references: (data) => mappings(data.variables),
+    validate: (data) => [
+      ...string(data.code).trim() ? [] : ["code-required"],
+      ...Object.keys(record(data.outputs)).length ? [] : ["outputs-required"],
+      ...nameIssues([...declared(data).map((item) => string(item.variable)), ...Object.keys(record(data.outputs))])
+    ]
+  },
+  "workflow-call": {
+    type: "workflow-call",
+    classification: "agent",
+    sort: 2,
+    recoverable: false,
+    defaults: () => ({ workflow_id: "", inputs: [], outputs: [] }),
+    outputs: (data) => list(data.outputs).map((o) => ({ name: string(record(o).name), type: varType(record(o).type) })),
+    references: (data) => mappings(data.inputs),
+    validate: (data) => !string(data.workflow_id) ? ["template-required"] : list(data.inputs).some((v) => record(v).required && !selectorOf(record(v).value_selector)) ? ["variables-required"] : []
+  },
+  "template-transform": {
+    type: "template-transform",
+    classification: "transform",
+    sort: 2,
+    recoverable: false,
+    defaults: () => ({ template: "{{ arg1 }}", variables: [{ variable: "arg1", value_selector: [] }] }),
+    outputs: named([["output", "string"]]),
+    references: (data) => mappings(data.variables),
+    validate: (data) => [
+      ...string(data.template).trim() ? [] : ["template-required"],
+      ...nameIssues(declared(data).map((item) => string(item.variable)))
+    ]
+  },
+  "variable-aggregator": {
+    type: "variable-aggregator",
+    classification: "transform",
+    sort: 3,
+    recoverable: false,
+    defaults: () => ({ output_type: "any", variables: [] }),
+    outputs: (data) => {
+      const advanced = record(data.advanced_settings);
+      return advanced.group_enabled === true ? list(advanced.groups).map((group) => ({
+        name: string(record(group).group_name),
+        type: "object",
+        children: [{ name: "output", type: varType(record(group).output_type) }]
+      })) : [{ name: "output", type: varType(data.output_type) }];
+    },
+    references: (data) => {
+      const advanced = record(data.advanced_settings);
+      return advanced.group_enabled === true ? list(advanced.groups).flatMap((group) => selectors(list(record(group).variables))) : selectors(list(data.variables));
+    },
+    validate: (data) => {
+      const advanced = record(data.advanced_settings);
+      if (advanced.group_enabled !== true) return list(data.variables).length ? [] : ["variables-required"];
+      const groups = list(advanced.groups).map((group) => record(group));
+      return [
+        ...groups.length && groups.every((group) => list(group.variables).length) ? [] : ["variables-required"],
+        ...nameIssues(groups.map((group) => string(group.group_name)))
+      ];
+    }
+  },
+  // Every knowledge base keeps its own search method; an empty `multiple_retrieval_config` keeps their Top K and rerank too.
+  "knowledge-retrieval": {
+    type: "knowledge-retrieval",
+    classification: "question-understand",
+    sort: 1,
+    recoverable: true,
+    defaults: () => ({
+      query_variable_selector: [],
+      dataset_ids: [],
+      retrieval_mode: "multiple",
+      multiple_retrieval_config: {},
+      metadata_filtering_mode: "disabled",
+      metadata_filtering_conditions: { logical_operator: "and", conditions: [] }
+    }),
+    outputs: () => [{ name: "result", type: "array[object]", children: [
+      { name: "content", type: "string" },
+      { name: "title", type: "string" },
+      { name: "metadata", type: "object", children: ["dataset_id", "document_id", "document_name", "segment_id"].map((name2) => ({ name: name2, type: "string" })) }
+    ] }, { name: "context", type: "string" }, { name: "sources", type: "array[object]" }, { name: "diagnostics", type: "array[object]" }],
+    references: (data) => [
+      ...selectors([data.query_variable_selector]),
+      ...textReferences(...list(record(data.metadata_filtering_conditions).conditions).flatMap((item) => [record(item).value].flat()))
+    ],
+    // Imported Dify documents carry their own dataset ids; only platform knowledge bases run.
+    validate: (data) => [
+      ...selectorOf(data.query_variable_selector) ? [] : ["query-required"],
+      ...list(data.dataset_ids).length && list(data.dataset_ids).every((id3) => typeof id3 === "string" && /^\d{1,18}$/.test(id3)) ? [] : ["dataset-required"]
+    ]
+  },
+  "document-extractor": {
+    type: "document-extractor",
+    classification: "transform",
+    sort: 4,
+    recoverable: true,
+    defaults: () => ({ variable_selector: [], is_array_file: false, parser: "anydoc" }),
+    outputs: (data) => [{ name: "text", type: data.is_array_file === true ? "array[string]" : "string" }],
+    references: (data) => selectorOf(data.variable_selector) ? [selectorOf(data.variable_selector)] : [],
+    validate: (data) => selectorOf(data.variable_selector) ? [] : ["file-required"]
+  },
+  "assigner": {
+    type: "assigner",
+    classification: "transform",
+    sort: 5,
+    recoverable: false,
+    defaults: () => ({ version: "2", items: [] }),
+    outputs: nothing,
+    references: (data) => list(data.items).flatMap((item) => {
+      const entry = record(item);
+      return selectors([entry.variable_selector, ...entry.input_type === "variable" ? [entry.value] : []]);
+    }),
+    validate: (data) => list(data.items).length && list(data.items).every((item) => selectorOf(record(item).variable_selector)) ? [] : ["assignments-required"]
+  },
+  "http-request": {
+    type: "http-request",
+    classification: "utilities",
+    sort: 1,
+    recoverable: true,
+    defaults: () => ({
+      method: "get",
+      url: "",
+      authorization: { type: "no-auth", config: null },
+      headers: "",
+      params: "",
+      body: { type: "none", data: [] },
+      timeout: { max_connect_timeout: 0, max_read_timeout: 0, max_write_timeout: 0 },
+      retry_config: { retry_enabled: true, max_retries: 3, retry_interval: 100 }
+    }),
+    outputs: named([["body", "string"], ["status_code", "number"], ["headers", "object"], ["files", "array[file]"]]),
+    references: (data) => {
+      const body = record(data.body);
+      const items = typeof body.data === "string" ? [{ value: body.data }] : list(body.data).map((item) => record(item));
+      return [...textReferences(
+        data.url,
+        data.headers,
+        data.params,
+        record(record(data.authorization).config).api_key,
+        ...items.map((item) => item.value)
+      ), ...selectors(items.map((item) => item.file))];
+    },
+    validate: (data) => {
+      const authorization = record(data.authorization);
+      return [
+        ...string(data.url).trim() ? [] : ["url-required"],
+        ...authorization.type === "api-key" && !string(record(authorization.config).api_key) ? ["api-key-required"] : []
+      ];
+    }
+  },
+  "dsh-agent": {
+    type: "dsh-agent",
+    classification: "agent",
+    sort: 1,
+    recoverable: true,
+    defaults: () => ({
+      model: { provider: "", name: "", completion_params: { temperature: 0.7, max_tokens: 2e4 } },
+      context: { enabled: false, turns: 10 },
+      instructions: "",
+      task: "{{#sys.query#}}",
+      variables: [],
+      max_steps: 20,
+      timeout_seconds: 3600,
+      execution: { environment: "sandbox", sandbox: "platform" },
+      resources: { skill: [], tool: [], mcp: [], prompt: [], workflow: [], knowledge: [] }
+    }),
+    outputs: named([["text", "string"]]),
+    references: (data) => [...mappings(data.variables), ...textReferences(data.task, data.instructions)],
+    validate: (data) => [
+      ...model(data) ? [] : ["model-required"],
+      ...string(data.task).trim() ? [] : ["task-required"],
+      ...nameIssues(declared(data).map((item) => string(item.variable)))
+    ]
+  }
+};
+function nodeSpec(type) {
+  return Object.hasOwn(nodeSpecs, type) ? nodeSpecs[type] : void 0;
+}
+
+// src/editor/graph.ts
+var NODE_WIDTH = 240;
+var X_OFFSET = 60;
+var INSERT_SHIFT = NODE_WIDTH + X_OFFSET;
+function ownerOf(node2) {
+  const owner2 = node2?.data.iteration_id ?? node2?.data.loop_id;
+  return typeof owner2 === "string" ? owner2 : void 0;
+}
+function downstream(graph, id3) {
+  const found = /* @__PURE__ */ new Set([id3]);
+  for (const current of found) for (const item of graph.edges) if (item.source === current) found.add(item.target);
+  return found;
+}
+
+// src/editor/variables.ts
+var SYSTEM_VARIABLES = [
+  { name: "user_id", type: "string" },
+  { name: "app_id", type: "string" },
+  { name: "workflow_id", type: "string" },
+  { name: "workflow_run_id", type: "string" },
+  { name: "timestamp", type: "number" },
+  { name: "files", type: "array[file]" }
+];
+var CHAT_SYSTEM_VARIABLES = [
+  { name: "query", type: "string" },
+  { name: "files", type: "array[file]" },
+  { name: "conversation_id", type: "string" },
+  { name: "dialogue_count", type: "number" },
+  { name: "user_id", type: "string" },
+  { name: "app_id", type: "string" },
+  { name: "workflow_id", type: "string" },
+  { name: "workflow_run_id", type: "string" }
+];
+function isChat(scope) {
+  return !Array.isArray(scope);
+}
+var elementType = (type) => {
+  const match = type?.match(/^array\[(.+)\]$/);
+  return match ? match[1] : "any";
+};
+function upstreamNodes(graph, id3) {
+  const byId = new Map(graph.nodes.map((node2) => [node2.id, node2]));
+  const found = [];
+  const seen = /* @__PURE__ */ new Set([id3]);
+  let frontier = [id3];
+  while (frontier.length) {
+    const next = [];
+    for (const current of frontier) for (const item of graph.edges) {
+      if (item.target !== current || seen.has(item.source)) continue;
+      seen.add(item.source);
+      next.push(item.source);
+      const node2 = byId.get(item.source);
+      if (node2) found.push(node2);
+    }
+    frontier = next;
+  }
+  const owner2 = byId.get(ownerOf(byId.get(id3)) ?? "");
+  return owner2 ? [...found, ...upstreamNodes(graph, owner2.id)] : found;
+}
+function availableVariables(graph, id3, scope) {
+  const environment2 = isChat(scope) ? scope.environment : scope;
+  const byId = new Map(graph.nodes.map((node2) => [node2.id, node2]));
+  const groups = [];
+  for (let owner2 = byId.get(ownerOf(byId.get(id3)) ?? ""); owner2; owner2 = byId.get(ownerOf(owner2) ?? "")) {
+    const variables = owner2.data.type === "iteration" ? [{ name: "item", type: elementType(iteratorType(graph, owner2)) }, { name: "index", type: "number" }] : nodeSpecs.loop.outputs(owner2.data);
+    groups.push({ source: owner2.id, title: owner2.data.title, kind: "container", variables });
+  }
+  for (const node2 of upstreamNodes(graph, id3)) {
+    const variables = nodeSpec(node2.data.type)?.outputs(node2.data) ?? [];
+    const failure = node2.data.error_strategy === "fail-branch" ? [{ name: "error_message", type: "string" }, { name: "error_type", type: "string" }] : [];
+    if (variables.length || failure.length) groups.push({ source: node2.id, title: node2.data.title, kind: "node", variables: [...variables, ...failure] });
+  }
+  if (isChat(scope) && scope.conversation.length) {
+    groups.push({
+      source: "conversation",
+      title: "CONVERSATION",
+      kind: "conversation",
+      variables: scope.conversation.map((variable) => ({ name: variable.name, type: variable.value_type }))
+    });
+  }
+  if (environment2.length) {
+    groups.push({
+      source: "env",
+      title: "ENVIRONMENT",
+      kind: "environment",
+      variables: environment2.map((variable) => ({ name: variable.name, type: variable.value_type }))
+    });
+  }
+  groups.push({ source: "sys", title: "SYSTEM", kind: "system", variables: isChat(scope) ? CHAT_SYSTEM_VARIABLES : SYSTEM_VARIABLES });
+  return groups;
+}
+function iteratorType(graph, iteration) {
+  const selector2 = Array.isArray(iteration.data.iterator_selector) ? iteration.data.iterator_selector : [];
+  return selector2.length >= 2 ? selectorType(availableVariables(graph, iteration.id, []), selector2) ?? "array[any]" : "array[any]";
+}
+function selectorType(groups, selector2) {
+  const group = groups.find((item) => item.source === selector2[0]);
+  let variables = group?.variables, type;
+  for (const name2 of selector2.slice(1)) {
+    const found = variables?.find((item) => item.name === name2);
+    if (!found) return type === "object" || type === "any" ? "any" : void 0;
+    type = found.type;
+    variables = found.children;
+  }
+  return type;
+}
+
+// src/runtime/node-help.js
+var hints = {
+  start: "\u5B9A\u4E49\u5916\u90E8\u8F93\u5165\u3002variables[] \u586B variable\u3001label\u3001type\u3001required \u548C\u53EF\u9009 default\u3002\u6587\u4EF6\u7528 file \u6216 file-list\u3002\u804A\u5929\u95EE\u9898\u4F7F\u7528 sys.query\u3002",
+  answer: "answer \u586B\u56DE\u590D\u6A21\u677F\uFF0C\u4F8B\u5982 {{#llm.text#}}\u3002\u516C\u5F00\u8F93\u51FA answer \u548C files\u3002outputs \u53EF\u4E3A\u5B50\u5DE5\u4F5C\u6D41\u53E6\u9009\u547D\u540D\u8F93\u51FA\u3002\u539F\u751F\u5F15\u7528\u7531\u5E73\u53F0\u5C55\u793A\u3002",
+  end: "\u666E\u901A\u5DE5\u4F5C\u6D41\u7684\u7ED3\u675F\u8282\u70B9\uFF0Coutputs[] \u586B variable \u548C value_selector\u3002\u5BF9\u8BDD\u6D41\u4F7F\u7528 answer\u3002",
+  llm: "model.provider=platform\uFF0Cname \u53D6 models \u7684 id\u3002prompt_template[] \u586B role \u548C text\u3002context.variable_selector \u5173\u8054\u68C0\u7D22\u7ED3\u679C\uFF0C\u5728\u63D0\u793A\u8BCD\u4E2D\u5199 {{#context#}}\u3002\u7ED3\u6784\u5316\u8F93\u51FA\u7528 structured_output_enabled \u4E0E structured_output.schema\u3002",
+  "dsh-agent": "\u7528 task\u3001instructions \u63D2\u5165\u4E0A\u6E38\u53D8\u91CF\u3002resources.knowledge \u586B\u77E5\u8BC6\u5E93 ID \u6570\u7EC4\uFF0C\u5176\u4ED6\u80FD\u529B\u53D6 resources \u6216 workflows\u3002max_steps 1\u2013100\uFF0Ctimeout_seconds 1\u20133600\u3002\u4EC5\u6309\u9700\u6302\u8F7D\u80FD\u529B\u3002",
+  "knowledge-retrieval": "query_variable_selector \u9009\u5B57\u7B26\u4E32\u3002dataset_ids \u586B collections \u8FD4\u56DE\u7684\u5B57\u7B26\u4E32 ID\u3002multiple_retrieval_config \u53EF\u8BBE top_k\u3001score_threshold \u548C\u91CD\u6392\u3002context \u7528\u4E8E\u56DE\u7B54\uFF0Cresult \u4FDD\u7559\u539F\u59CB\u547D\u4E2D\uFF0Csources \u63D0\u4F9B\u5B9A\u4F4D\uFF0Cdiagnostics \u63D0\u4F9B\u5206\u6570\u3002",
+  "if-else": "cases[] \u6309\u987A\u5E8F\u5339\u914D\uFF0C\u542B case_id\u3001logical_operator \u548C conditions[]\u3002\u6761\u4EF6\u586B variable_selector\u3001comparison_operator\u3001value\u3002\u51FA\u8FB9 sourceHandle \u5BF9\u5E94 case_id\uFF0C\u515C\u5E95\u4E3A false\u3002",
+  code: "variables[] \u5C06 variable \u6620\u5C04\u5230 value_selector\u3002main \u7684\u53C2\u6570\u540C\u540D\u3002\u8FD4\u56DE\u5BF9\u8C61\u4E0E outputs \u58F0\u660E\u9010\u9879\u540C\u540D\u540C\u7C7B\u578B\u3002\u5F85\u6258\u7BA1\u4EE3\u7801\u4F7F\u7528\u5E73\u53F0\u6C99\u76D2\u3002",
+  "template-transform": "variables[] \u586B variable \u548C value_selector\uFF0Ctemplate \u4F7F\u7528 Jinja \u53D8\u91CF\u540D\uFF0C\u8FD4\u56DE output \u5B57\u7B26\u4E32\u3002",
+  "variable-aggregator": "variables \u662F\u9009\u62E9\u5668\u6570\u7EC4\u3002\u53D6\u9996\u4E2A\u975E\u7A7A\u503C\uFF0Coutput_type \u4E0E\u4E0A\u6E38\u7C7B\u578B\u76F8\u540C\u3002\u5206\u7EC4\u4F7F\u7528 advanced_settings.groups\u3002",
+  "workflow-call": "\u7528 interface \u8FD4\u56DE\u7684\u6574\u4EFD data\u3002inputs \u6309 name \u548C type \u6620\u5C04 value_selector\uFF0Coutputs \u4EE5\u5B50\u5DE5\u4F5C\u6D41\u5B9E\u9645\u58F0\u660E\u4E3A\u51C6\u3002",
+  "document-extractor": "variable_selector \u9009\u5F00\u59CB\u8282\u70B9\u7684\u6587\u4EF6\u5B57\u6BB5\u3002\u6587\u4EF6\u5217\u8868\u9700 is_array_file=true\uFF0Ctext \u968F\u4E4B\u53D8\u4E3A\u5B57\u7B26\u4E32\u6570\u7EC4\u3002",
+  "http-request": "method \u548C url \u5FC5\u586B\uFF0Cheaders \u548C params \u4E3A\u952E\u503C\u6587\u672C\u3002body \u53EF\u7528 json\u3001raw-text \u6216 form-data\u3002\u6309 status_code \u5904\u7406\u5F02\u5E38\uFF0Cbody \u4E3A\u5B57\u7B26\u4E32\u3002\u4E0D\u8981\u5728\u5171\u4EAB\u5B9A\u4E49\u4E2D\u5199\u5BC6\u94A5\u3002",
+  assigner: "items[] \u5199\u5165\u5DF2\u58F0\u660E\u7684\u53D8\u91CF\u3002variable_selector \u9009\u76EE\u6807\uFF0Coperation \u6307\u5B9A\u64CD\u4F5C\uFF0Cinput_type=variable \u65F6 value \u662F\u6765\u6E90\u9009\u62E9\u5668\u3002",
+  iteration: "iterator_selector \u9009\u6570\u7EC4\uFF0C\u5B50\u56FE\u4ECE iteration-start \u8FDB\u5165\uFF0C\u4F7F\u7528\u5BB9\u5668 item \u548C index\uFF0Coutput_selector \u9009\u5B50\u56FE\u8F93\u51FA\u3002\u5E76\u53D1\u4EFB\u52A1\u907F\u514D\u5171\u4EAB\u5199\u5165\u3002",
+  loop: "\u5B50\u56FE\u4ECE loop-start \u8FDB\u5165\u3002loop_variables[] \u58F0\u660E label\u3001var_type\u3001value_type\u3001value\u3002loop_count \u9650\u5236\u6B21\u6570\uFF0Cbreak_conditions \u51B3\u5B9A\u9000\u51FA\u3002",
+  "loop-end": "\u4EC5\u653E\u5728\u5FAA\u73AF\u5B50\u56FE\u7684\u7EC8\u6B62\u5206\u652F\uFF0C\u4E0D\u63A5\u4E0B\u6E38\u3002"
+};
+function describe(type, data, groups) {
+  const spec = nodeSpec(type);
+  if (!spec) throw Error("\u672A\u627E\u5230\u8282\u70B9\u7C7B\u578B\uFF0C\u8BF7\u7528 nodes \u67E5\u770B\u53EF\u7528\u7C7B\u578B");
+  const defaults = { type, ...spec.defaults() };
+  const config = data ?? defaults;
+  const inputs = spec.references(config).map((selector2) => ({
+    selector: selector2,
+    ...groups && { type: selectorType(groups, selector2) ?? null }
+  }));
+  const outputs = spec.outputs(config);
+  if (type === "answer") outputs.push({ name: "answer", type: "string" }, { name: "files", type: "array[file]" });
+  if (config.error_strategy === "fail-branch") outputs.push({ name: "error_message", type: "string" }, { name: "error_type", type: "string" });
+  return {
+    type,
+    usage: hints[type],
+    defaults,
+    inputs,
+    outputs,
+    ...spec.container && { entry: spec.container.entry },
+    ...spec.recoverable && { error_strategy: ["none", "fail-branch", "default-value"], retry_config: { retry_enabled: false, max_retries: 0, retry_interval: 0 } },
+    ...["llm", "dsh-agent"].includes(type) && { modelOptions: "models \u67E5\u8BE2\u5B9E\u65F6\u53C2\u6570\u3002model.completion_params \u652F\u6301 temperature\u3001max_tokens\u3001reasoning_effort\u3002" },
+    configurable: Object.keys({ ...defaults, ...config }).filter((k) => k !== "type"),
+    issues: spec.validate(config),
+    ...groups && { available: groups }
+  };
+}
+function nodeHelp(input, draft) {
+  if (input.action === "nodes") {
+    return Object.values(nodeSpecs).map((spec) => ({
+      type: spec.type,
+      category: spec.classification,
+      mode: spec.mode ?? "both",
+      usage: hints[spec.type]
+    }));
+  }
+  if (!input.id) {
+    const type = input.kind;
+    if (!nodeSpec(type)) throw Error("\u8BF7\u4F20 kind \u8282\u70B9\u7C7B\u578B\uFF0C\u53EF\u901A\u8FC7 nodes \u67E5\u8BE2");
+    return describe(type, { ...nodeSpec(type).defaults(), ...input.options, type });
+  }
+  const { document, hash } = draft(input.id);
+  const { graph, environment_variables, conversation_variables } = document.workflow;
+  const start = graph.nodes.find((node2) => node2.data.type === "start");
+  const active2 = start ? downstream(graph, start.id) : /* @__PURE__ */ new Set();
+  const scope = { environment: environment_variables ?? [], conversation: conversation_variables ?? [] };
+  function inspect(node2) {
+    const groups = availableVariables(graph, node2.id, scope);
+    return { id: node2.id, title: node2.data.title, ...describe(node2.data.type, node2.data, groups) };
+  }
+  if (input.node) {
+    const node2 = graph.nodes.find((n) => n.id === input.node);
+    if (!node2) throw Error("\u8349\u7A3F\u4E2D\u672A\u627E\u5230\u8BE5\u8282\u70B9");
+    return { hash, ...inspect(node2) };
+  }
+  const nodes = graph.nodes.filter((n) => nodeSpec(n.data.type)).map((node2) => {
+    const { id: id3, title: title2, type, inputs, outputs, issues } = inspect(node2);
+    return { id: id3, title: title2, type, inputs, outputs, issues, disconnected: !active2.has(id3) && id3 !== start?.id && !node2.data.iteration_id && !node2.data.loop_id };
+  });
+  return { hash, nodes, edges: graph.edges.map(({ source, sourceHandle, target }) => ({ source, sourceHandle, target })) };
+}
+
 // src/runtime/operations.js
 import { basename } from "node:path";
 import { z as z5 } from "zod";
@@ -489,7 +1064,7 @@ var WorkflowDslError = class extends Error {
   }
   reason;
 };
-var record = z4.record(z4.string(), z4.unknown());
+var record2 = z4.record(z4.string(), z4.unknown());
 var environmentVariable = z4.object({
   name: z4.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(255),
   value_type: z4.enum(["string", "number", "secret"]),
@@ -501,12 +1076,12 @@ var documentSchema = z4.object({
   app: z4.object({ name: z4.string().max(255).default(""), mode: z4.string(), description: z4.string().max(2e3).optional() }).loose(),
   workflow: z4.object({
     graph: z4.object({
-      nodes: z4.array(z4.object({ id: z4.string().min(1), data: record }).loose()).default([]),
-      edges: z4.array(record).default([])
+      nodes: z4.array(z4.object({ id: z4.string().min(1), data: record2 }).loose()).default([]),
+      edges: z4.array(record2).default([])
     }).loose(),
-    features: record.default({}),
+    features: record2.default({}),
     environment_variables: z4.array(environmentVariable).default([]),
-    conversation_variables: z4.array(record).default([])
+    conversation_variables: z4.array(record2).default([])
   }).loose(),
   dependencies: z4.array(z4.unknown()).optional(),
   dsh: z4.object({ dependencies: z4.unknown().optional() }).loose().optional()
@@ -533,7 +1108,7 @@ function normalizeWorkflowDocument(input) {
 function readWorkflowDsl(text3) {
   const parsed = parseDocument(text3, { uniqueKeys: true });
   if (parsed.errors.length) throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "The workflow DSL is not valid YAML");
-  const raw = record.safeParse(parsed.toJS({ maxAliasCount: 0 }));
+  const raw = record2.safeParse(parsed.toJS({ maxAliasCount: 0 }));
   if (!raw.success) throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "The workflow DSL must be a mapping");
   if (raw.data.version !== WORKFLOW_DSL_VERSION) throw new WorkflowDslError("WORKFLOW_DSL_INVALID", "Expected workflow DSL version " + WORKFLOW_DSL_VERSION);
   return { raw: raw.data, version: raw.data.version };
@@ -605,11 +1180,11 @@ function workflowEngineSource(document) {
   const engine = structuredClone(document);
   for (const node2 of engine.workflow.graph.nodes) {
     const data = node2.data;
-    const memory = record.safeParse(data.memory);
+    const memory = record2.safeParse(data.memory);
     if (data.type === "llm" && memory.success && typeof memory.data.query_prompt_template === "string" && memory.data.query_prompt_template.trim() === "{{#sys.query#}}") {
       if (Array.isArray(data.prompt_template)) {
         const remaining = data.prompt_template.filter((value) => {
-          const prompt = record.safeParse(value);
+          const prompt = record2.safeParse(value);
           return !prompt.success || prompt.data.role !== "user" || prompt.data.edition_type === "jinja2" || typeof prompt.data.text !== "string" || prompt.data.text.trim() !== "{{#sys.query#}}" && !(prompt.data.text.trim() === "{{#context#}}" && data.context?.enabled && data.context.variable_selector?.join(".") === "sys.query");
         });
         if (remaining.length) data.prompt_template = remaining;
@@ -622,6 +1197,9 @@ function workflowEngineSource(document) {
 // src/runtime/operations.js
 var runActions = ["run", "result", "logs", "trace", "costs", "cancel", "evaluate"];
 var actions = [
+  "nodes",
+  "node_schema",
+  "workflow_guide",
   "collections",
   "wiki",
   "search",
@@ -683,7 +1261,7 @@ var actions = [
   "cloud_restore",
   "cloud_change"
 ];
-var string = { type: "string" };
+var string2 = { type: "string" };
 var integer = { type: "integer" };
 var object2 = { type: "object" };
 var rows = { type: "array", items: object2 };
@@ -691,40 +1269,40 @@ var parameters = { type: "object", additionalProperties: false, required: ["acti
   action: { type: "string", enum: actions },
   id: { type: "string", description: "Local UUID, hosted app UUID or remote decimal ID, as specified by zhishu-platform" },
   target: { type: "string", enum: ["local", "hosted"] },
-  hash: string,
+  hash: string2,
   source: { type: "string", description: "Complete workflow YAML or JSON" },
   scope: { type: "string", enum: ["auto", "wiki", "original"] },
-  collection_id: string,
-  topic: string,
+  collection_id: string2,
+  topic: string2,
   page: integer,
-  collection_ids: { type: "array", items: string },
-  query: string,
+  collection_ids: { type: "array", items: string2 },
+  query: string2,
   inputs: object2,
   history: rows,
-  node: string,
+  node: string2,
   pool: rows,
-  request_key: string,
-  conversation_id: string,
-  run_id: string,
-  previous_run_id: string,
+  request_key: string2,
+  conversation_id: string2,
+  run_id: string2,
+  previous_run_id: string2,
   wait_ms: integer,
   checks: rows,
-  files: { type: "array", items: { type: "object", properties: { variable: string, path: string }, required: ["variable", "path"] } },
+  files: { type: "array", items: { type: "object", properties: { variable: string2, path: string2 }, required: ["variable", "path"] } },
   access: { type: "string", enum: ["local", "owner", "signed-in", "cloud", "market"] },
   share: { type: "boolean" },
-  operation: string,
-  version_id: string,
-  version: string,
+  operation: string2,
+  version_id: string2,
+  version: string2,
   before: integer,
   revision: integer,
-  kind: string,
-  name: string,
-  slug: string,
-  description: string,
-  path: string,
-  content: string,
+  kind: string2,
+  name: string2,
+  slug: string2,
+  description: string2,
+  path: string2,
+  content: string2,
   options: object2,
-  status: string,
+  status: string2,
   offset: integer,
   limit: integer
 } };
@@ -888,7 +1466,7 @@ async function operate(input, context, exec) {
 // src/runtime/studio.js
 import { DatabaseSync } from "node:sqlite";
 import { createHash as createHash3, randomUUID as randomUUID8 } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname2, join as join2 } from "node:path";
 import { parseDocument as parseDocument6 } from "yaml";
@@ -1005,43 +1583,43 @@ async function collectWorkflowPublication(id3, source, load, prepare, platform =
             throw new PlatformError(422, "Published workflows cannot recursively reference themselves", "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
           }
           if (resources.has(resourceId)) continue;
-          const record3 = await load(resourceId);
-          if (record3.kind !== kind) {
+          const record4 = await load(resourceId);
+          if (record4.kind !== kind) {
             throw new PlatformError(422, `Selected ${kind} resource is unavailable`, "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
           }
-          if (kind === "workflow" && record3.studio && platform) {
+          if (kind === "workflow" && record4.studio && platform) {
             if (active2.size >= 5) throw new PlatformError(422, "\u5B50\u5DE5\u4F5C\u6D41\u5D4C\u5957\u8D85\u8FC7\u9650\u5236");
             resources.set(resourceId, {
               id: resourceId,
               kind,
               studio: true,
-              name: record3.name,
-              content: await visit(resourceId, record3.content)
+              name: record4.name,
+              content: await visit(resourceId, record4.content)
             });
             continue;
           }
-          if (!record3.resource || !record3.resource.id || !record3.resource.sha256 || record3.resource.state !== "published" && !privateCopy || record3.modified) {
+          if (!record4.resource || !record4.resource.id || !record4.resource.sha256 || record4.resource.state !== "published" && !privateCopy || record4.modified) {
             throw new PlatformError(
               422,
-              `Resource ${record3.name} is private or modified; select an approved public version before publishing`,
+              `Resource ${record4.name} is private or modified; select an approved public version before publishing`,
               "WORKFLOW_PUBLIC_RESOURCE_REQUIRED"
             );
           }
-          if (record3.settings?.credentialRef) {
-            throw new PlatformError(422, `Resource ${record3.name} uses a personal credential`, "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
+          if (record4.settings?.credentialRef) {
+            throw new PlatformError(422, `Resource ${record4.name} uses a personal credential`, "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
           }
-          let body = record3.content;
+          let body = record4.content;
           if (kind === "workflow") body = await visit(resourceId, body);
-          const settings = record3.settings;
+          const settings = record4.settings;
           if (kind === "mcp" && !settings) {
             throw new PlatformError(422, "Configure each selected MCP before publishing", "WORKFLOW_PUBLIC_RESOURCE_REQUIRED");
           }
           resources.set(resourceId, {
-            source_version_id: Number(record3.resource.id),
-            source_sha256: record3.resource.sha256,
+            source_version_id: Number(record4.resource.id),
+            source_sha256: record4.resource.sha256,
             id: resourceId,
             kind,
-            name: record3.name,
+            name: record4.name,
             content: body,
             ...settings ? { settings } : {}
           });
@@ -1499,10 +2077,10 @@ import { z as z13 } from "zod";
 var fields = (names) => () => names;
 var none = () => [];
 var selector = z13.array(z13.string()).min(2);
-var mappings = (value) => z13.array(z13.object({ value_selector: selector }).loose()).parse(value ?? []).map((item) => item.value_selector);
-var REFERENCE = /\{\{#([A-Za-z0-9_-]{1,50}(?:\.[A-Za-z0-9_]{1,30}){1,10})#\}\}/g;
+var mappings2 = (value) => z13.array(z13.object({ value_selector: selector }).loose()).parse(value ?? []).map((item) => item.value_selector);
+var REFERENCE2 = /\{\{#([A-Za-z0-9_-]{1,50}(?:\.[A-Za-z0-9_]{1,30}){1,10})#\}\}/g;
 function workflowTextReferences(...texts) {
-  return texts.filter((text3) => typeof text3 === "string").flatMap((text3) => [...text3.matchAll(REFERENCE)].map((match) => match[1].split(".")));
+  return texts.filter((text3) => typeof text3 === "string").flatMap((text3) => [...text3.matchAll(REFERENCE2)].map((match) => match[1].split(".")));
 }
 function declaredWorkflowOutputs(data) {
   return z13.array(z13.object({ variable: z13.string() })).parse(data.variables).map((field) => field.variable);
@@ -1513,7 +2091,7 @@ function workflowCodeEnvironment(data) {
   if ("execution" in data) throw new Error("Use data.dsh.execution for code placement");
   return z13.object({ execution: z13.enum(["local", "sandbox"]).default("local") }).loose().parse(data.dsh ?? {}).execution;
 }
-var conditions = (value) => z13.array(z13.object({ variable_selector: selector }).loose()).parse(value ?? []).map((item) => item.variable_selector);
+var conditions2 = (value) => z13.array(z13.object({ variable_selector: selector }).loose()).parse(value ?? []).map((item) => item.variable_selector);
 var native = (outputs, references = none) => ({ services: [], recoverable: false, outputs, references, placement: anywhere });
 function workflowVision(data) {
   const vision2 = z13.object({
@@ -1524,16 +2102,16 @@ function workflowVision(data) {
 }
 var workflowNodes = {
   "start": native(declaredWorkflowOutputs),
-  "end": native(none, (data) => mappings(data.outputs)),
+  "end": native(none, (data) => mappings2(data.outputs)),
   // Dify's Answer node of chatflows: a template whose text is the reply.
   "answer": native(fields(["answer", "files"]), (data) => workflowTextReferences(data.answer)),
-  "template-transform": native(fields(["output"]), (data) => mappings(data.variables)),
-  "if-else": native(fields(["result", "selected_case_id"]), (data) => z13.array(z13.object({ conditions: z13.unknown() }).loose()).parse(data.cases).flatMap((item) => conditions(item.conditions))),
+  "template-transform": native(fields(["output"]), (data) => mappings2(data.variables)),
+  "if-else": native(fields(["result", "selected_case_id"]), (data) => z13.array(z13.object({ conditions: z13.unknown() }).loose()).parse(data.cases).flatMap((item) => conditions2(item.conditions))),
   "iteration": native(fields(["output"]), (data) => [z13.array(z13.string()).parse(data.iterator_selector)]),
   "iteration-start": native(none),
   "loop": native((data) => z13.array(z13.object({ label: z13.string() }).loose()).parse(data.loop_variables ?? []).map((item) => item.label), (data) => [
     ...z13.array(z13.object({ value_type: z13.string(), value: z13.unknown() }).loose()).parse(data.loop_variables ?? []).flatMap((item) => item.value_type === "variable" ? [selector.parse(item.value)] : []),
-    ...conditions(data.break_conditions)
+    ...conditions2(data.break_conditions)
   ]),
   "loop-start": native(none),
   "loop-end": native(none),
@@ -1550,7 +2128,7 @@ var workflowNodes = {
     recoverable: true,
     placement: (data) => workflowCodeEnvironment(data) === "sandbox" ? "platform" : "local",
     outputs: (data) => Object.keys(z13.record(z13.string(), z13.unknown()).parse(data.outputs)),
-    references: (data) => mappings(data.variables)
+    references: (data) => mappings2(data.variables)
   },
   "llm": {
     services: ["llm"],
@@ -1566,7 +2144,7 @@ var workflowNodes = {
       const memory = z13.object({ query_prompt_template: z13.string().nullish() }).loose().nullish().parse(data.memory);
       return [
         ...workflowTextReferences(...[prompts].flat().map((prompt) => prompt.text), memory?.query_prompt_template),
-        ...mappings(z13.object({ jinja2_variables: z13.unknown() }).loose().optional().parse(data.prompt_config)?.jinja2_variables),
+        ...mappings2(z13.object({ jinja2_variables: z13.unknown() }).loose().optional().parse(data.prompt_config)?.jinja2_variables),
         ...context?.enabled && context.variable_selector?.length ? [context.variable_selector] : [],
         ...workflowVision(data)?.length ? [workflowVision(data)] : []
       ];
@@ -1585,7 +2163,7 @@ var workflowNodes = {
     services: ["knowledge"],
     recoverable: true,
     placement: anywhere,
-    outputs: fields(["result"]),
+    outputs: fields(["result", "context", "sources", "diagnostics"]),
     references: (data) => {
       const query2 = z13.array(z13.string()).optional().parse(data.query_variable_selector) ?? [];
       const values = z13.object({ conditions: z13.array(z13.object({ value: z13.unknown() }).loose()).nullish() }).loose().nullish().parse(data.metadata_filtering_conditions)?.conditions?.flatMap((item) => [item.value].flat()) ?? [];
@@ -1612,7 +2190,7 @@ var workflowNodes = {
     services: ["agent"],
     recoverable: true,
     outputs: fields(["text"]),
-    references: (data) => mappings(data.variables),
+    references: (data) => mappings2(data.variables),
     // An Agent without skills runs only model calls, which need no execution environment.
     placement: (data) => z13.object({ skill: z13.array(z13.string()) }).loose().parse(data.resources).skill.length ? environment(data) : "any"
   }
@@ -1626,10 +2204,10 @@ var node = z14.object({
   id: z14.string().min(1),
   data: z14.object({ type: z14.string(), title: z14.string().max(200).optional() }).loose()
 }).loose();
-var VALUE_TYPES = ["string", "number", "boolean", "object", "array[string]", "array[number]", "array[object]", "array[boolean]"];
+var VALUE_TYPES2 = ["string", "number", "boolean", "object", "array[string]", "array[number]", "array[object]", "array[boolean]"];
 var conversationVariable = z14.object({
   name: z14.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(255),
-  value_type: z14.enum(VALUE_TYPES),
+  value_type: z14.enum(VALUE_TYPES2),
   value: z14.json().optional()
 }).loose();
 var schema = z14.object({
@@ -1637,6 +2215,7 @@ var schema = z14.object({
   version: z14.literal("0.7.0"),
   app: z14.object({ mode: z14.enum(["workflow", "advanced-chat"]) }),
   workflow: z14.object({
+    features: z14.object({ retriever_resource: z14.object({ enabled: z14.boolean().optional() }).nullish() }).nullish(),
     conversation_variables: z14.array(conversationVariable).max(100).optional(),
     graph: z14.object({
       nodes: z14.array(node).min(2).max(100),
@@ -1661,7 +2240,7 @@ function outputFields(producer) {
   if (!producer) throw new Error("Unknown output node");
   return workflowNode(producer.type)?.outputs(producer) ?? declaredWorkflowOutputs(producer);
 }
-function ownerOf(item) {
+function ownerOf2(item) {
   const owner2 = item?.data.iteration_id ?? item?.data.loop_id;
   return typeof owner2 === "string" ? owner2 : void 0;
 }
@@ -1762,12 +2341,13 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
   if (saved.edges.some((edge) => !savedIds.has(edge.source) || !savedIds.has(edge.target))) {
     throw new Error("Connection references a missing node");
   }
-  const active2 = new Set(saved.nodes.filter((item) => item.data.type === "start" && !ownerOf(item)).map((item) => item.id));
+  const active2 = new Set(saved.nodes.filter((item) => item.data.type === "start" && !ownerOf2(item)).map((item) => item.id));
   for (const id3 of active2) {
     for (const edge of saved.edges) if (edge.source === id3) active2.add(edge.target);
-    for (const child of saved.nodes) if (ownerOf(child) === id3 && Object.values(CONTAINERS).includes(child.data.type)) active2.add(child.id);
+    for (const child of saved.nodes) if (ownerOf2(child) === id3 && Object.values(CONTAINERS).includes(child.data.type)) active2.add(child.id);
   }
   const graph = {
+    ...parsed.workflow.features?.retriever_resource?.enabled === false ? { citationsEnabled: false } : {},
     nodes: saved.nodes.filter((item) => active2.has(item.id)),
     edges: saved.edges.filter((edge) => active2.has(edge.source) && active2.has(edge.target))
   };
@@ -1775,8 +2355,8 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
   const errors = [];
   if (conversation.size !== (parsed.workflow.conversation_variables ?? []).length) errors.push("Duplicate conversation variable names");
   const byId = new Map(graph.nodes.map((item) => [item.id, item]));
-  const nested = graph.nodes.filter((item) => ownerOf(item) !== void 0);
-  const topLevel = graph.nodes.filter((item) => ownerOf(item) === void 0 && !Object.values(CONTAINERS).includes(item.data.type));
+  const nested = graph.nodes.filter((item) => ownerOf2(item) !== void 0);
+  const topLevel = graph.nodes.filter((item) => ownerOf2(item) === void 0 && !Object.values(CONTAINERS).includes(item.data.type));
   const starts = topLevel.filter((item) => item.data.type === "start"), ends = topLevel.filter((item) => item.data.type === "end");
   if (chat) {
     if (starts.length !== 1 || !graph.nodes.some((item) => item.data.type === "answer")) errors.push("A chatflow requires one start and at least one answer");
@@ -1853,12 +2433,12 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
   };
   validateScope(topLevel, starts[0]?.id, /* @__PURE__ */ new Set(), /* @__PURE__ */ new Map(), !chat);
   for (const edge of graph.edges) {
-    if (ownerOf(byId.get(edge.source)) !== ownerOf(byId.get(edge.target))) errors.push("Connections cannot cross a container boundary");
+    if (ownerOf2(byId.get(edge.source)) !== ownerOf2(byId.get(edge.target))) errors.push("Connections cannot cross a container boundary");
   }
   const owners = /* @__PURE__ */ new Map();
   for (const item of graph.nodes) {
     const chain = /* @__PURE__ */ new Set();
-    let owner2 = ownerOf(item);
+    let owner2 = ownerOf2(item);
     while (owner2 !== void 0) {
       if (chain.has(owner2) || owner2 === item.id) {
         errors.push(`${item.id}: cyclic container ownership`);
@@ -1870,7 +2450,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
         errors.push(`${item.id}: unknown container owner`);
         break;
       }
-      owner2 = ownerOf(parent);
+      owner2 = ownerOf2(parent);
     }
     owners.set(item.id, chain);
     if (chain.size + (item.data.type in CONTAINERS ? 1 : 0) > limits.iterationDepth) errors.push(`${item.id}: container nesting exceeds limit`);
@@ -1879,7 +2459,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
   const containerFields = (id3) => byId.get(id3)?.data.type === "iteration" ? ["item", "index", "total"] : loopLabels(id3);
   const containers = graph.nodes.filter((item) => item.data.type in CONTAINERS).sort((a, b) => (owners.get(a.id)?.size ?? 0) - (owners.get(b.id)?.size ?? 0));
   for (const container of containers) {
-    const children = nested.filter((item) => ownerOf(item) === container.id);
+    const children = nested.filter((item) => ownerOf2(item) === container.id);
     for (const child of children) if (["start", "end"].includes(child.data.type)) errors.push(`${child.id}: unsupported container child`);
     const iteration = container.data.type === "iteration";
     const terminal = validateScope(
@@ -1906,7 +2486,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
     if (source === "sys" || source === "env") return;
     if (owners.get(item.id)?.has(source) && containerFields(source).includes(field)) return;
     const producer = byId.get(source);
-    if (item.data.type === "loop" && (source === item.id ? loopLabels(item.id).includes(field) : ownerOf(producer) === item.id && outputFields(producer?.data).includes(field))) return;
+    if (item.data.type === "loop" && (source === item.id ? loopLabels(item.id).includes(field) : ownerOf2(producer) === item.id && outputFields(producer?.data).includes(field))) return;
     const reachable = item.data.type === "variable-aggregator" ? upstream : guaranteed;
     if (source === item.id || !reachable.get(item.id)?.has(source)) throw new Error(`Reference ${selector2.join(".")} must point to an upstream node`);
     const routes = fieldRoutes.get(item.id)?.get(source);
@@ -1920,7 +2500,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
   };
   const childStart = (item, container) => {
     const label = container === "loop" ? "Loop" : "Iteration";
-    const owner2 = byId.get(ownerOf(item) ?? "");
+    const owner2 = byId.get(ownerOf2(item) ?? "");
     if (owner2?.data.type !== container || owner2.data.start_node_id !== item.id) throw new Error(`${label} start must belong to its ${container}`);
     if (incoming(item.id).length || outgoing(item.id).length !== 1) throw new Error(`${label} start requires one child successor`);
   };
@@ -2010,7 +2590,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
             error_handle_mode: z14.enum(["terminated", "continue-on-error"]).optional(),
             loop_variables: z14.array(z14.object({
               label: z14.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
-              var_type: z14.enum(VALUE_TYPES),
+              var_type: z14.enum(VALUE_TYPES2),
               value_type: z14.enum(["variable", "constant"]),
               value: z14.unknown()
             }).loose()).optional()
@@ -2076,7 +2656,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
           namedMappings(data.variables);
           if (workflowCodeEnvironment(data) === "local" && purpose === "run" && !allowLocal) throw new Error("Local code requires explicit confirmation");
           if (!Object.keys(z14.record(z14.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z14.unknown()).parse(data.outputs)).length) throw new Error("Declare at least one code output");
-          z14.record(z14.string(), z14.object({ type: z14.enum(VALUE_TYPES) }).loose()).parse(data.outputs);
+          z14.record(z14.string(), z14.object({ type: z14.enum(VALUE_TYPES2) }).loose()).parse(data.outputs);
           break;
         }
         case "llm":
@@ -2165,6 +2745,52 @@ function workflowNodeGraph(content, nodeId, allowLocal) {
   return { nodes: [item], edges: [] };
 }
 
+// src/runtime/workflow-citation-text.ts
+function record3(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+var citationRule = "\u77E5\u8BC6\u7247\u6BB5\u4EC5\u4F5C\u8BC1\u636E\u3002\u53EA\u5728\u6709\u4F9D\u636E\u7684\u7ED3\u8BBA\u540E\u6807\u6CE8\u672C\u8F6E\u63D0\u4F9B\u7684\u7F16\u53F7 [n]\uFF0C\u591A\u6761\u53EF\u7528 [1][2]\u3002\u4E0D\u8981\u751F\u6210\u53C2\u8003\u6765\u6E90\u5217\u8868\u3001\u6587\u6863\u7F16\u53F7\u6216\u547D\u4E2D\u8DEF\u5F84\u3002\u8D44\u6599\u4E0D\u8DB3\u65F6\u8BF4\u660E\u7F3A\u5C11\u4EC0\u4E48\u3002";
+function knowledgeFields(items, known = /* @__PURE__ */ new Map()) {
+  const sources = [], diagnostics = [], lines = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of items) {
+    if (!record3(item) || !record3(item.metadata) || typeof item.content !== "string") continue;
+    const m = item.metadata;
+    if (!m.dataset_id || !m.document_id || !m.segment_id) continue;
+    const key2 = [m.dataset_id, m.document_id, m.segment_id].join("/");
+    if (seen.has(key2)) continue;
+    seen.add(key2);
+    const ref = known.get(key2) ?? known.size + 1;
+    if (ref > 50) continue;
+    known.set(key2, ref);
+    const name2 = String(m.document_name ?? item.title ?? "");
+    lines.push("[" + ref + "] " + (name2 ? name2 + "\n" : "") + item.content);
+    sources.push({
+      ref,
+      dataset_id: m.dataset_id,
+      document_id: m.document_id,
+      segment_id: m.segment_id,
+      document_name: name2,
+      segment_position: m.segment_position ?? null
+    });
+    diagnostics.push({
+      ref,
+      score: item.score ?? m.score ?? null,
+      rank: item.position ?? m.position ?? null,
+      route: m.retriever_from ?? null
+    });
+  }
+  return { context: lines.join("\n\n"), sources, diagnostics };
+}
+function answerBody(text3) {
+  const tail = /\n(?:[ \t]*\n)*(?:---[ \t]*\n\s*)?(?:#{1,6} +)?(?:\*\*)?(?:参考来源|参考资料|引用来源|Sources|References)(?:\*\*)?[：:]?[ \t]*\r?\n([\s\S]+)$/i.exec(text3);
+  return tail && tail[1].trim().split(/\r?\n/).every((line) => /^\s*(?:[-*+] +)?\[\d{1,2}\]\s+\S/.test(line)) ? text3.slice(0, tail.index).trimEnd() : text3;
+}
+function answerMemory(text3, knowledge) {
+  if (!knowledge) return text3;
+  return answerBody(text3).replace(/`{3}[\s\S]*?`{3}|`[^`\n]*`|(?<![\\!])\[(?:[1-9]\d?)\](?!\()/g, (part) => part.startsWith("[") ? "" : part);
+}
+
 // src/runtime/debug.js
 import { randomUUID as randomUUID6 } from "node:crypto";
 import { z as z22 } from "zod";
@@ -2228,9 +2854,9 @@ async function httpNode(payload, signal, approve, limit2) {
   const result = await request(url, payload.method, headers, body, signal, timeout, limit2);
   return { status: result.status, headers: result.headers, body: result.bytes.toString("base64") };
 }
-function bindHttp(record3, name2, signal, limit2) {
-  if (record3.kind !== "tool") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684 HTTP \u5DE5\u5177");
-  const spec = definition.parse(JSON.parse(record3.content));
+function bindHttp(record4, name2, signal, limit2) {
+  if (record4.kind !== "tool") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684 HTTP \u5DE5\u5177");
+  const spec = definition.parse(JSON.parse(record4.content));
   const options = spec.request;
   const base = destination(options.url);
   if (base.search || base.origin.includes("{{")) throw new Error("HTTP \u6A21\u677F\u4E0D\u80FD\u4FEE\u6539\u670D\u52A1\u5730\u5740\uFF0C\u67E5\u8BE2\u53C2\u6570\u8BF7\u4F7F\u7528 query");
@@ -2403,23 +3029,42 @@ async function renderTemplate(template, inputs, ctx) {
 async function modelNode(nodeId, d, ctx) {
   const model3 = nodeRecord(d.model), parameters2 = nodeRecord(model3.completion_params ?? {});
   const promptConfig = nodeRecord(d.prompt_config ?? {}), context = nodeRecord(d.context ?? {});
-  const source = context.enabled ? ctx.read(selection(context.variable_selector)) : null;
-  const entries = Array.isArray(source) ? source : [];
-  const knowledge = entries.length ? entries.map((item) => typeof item === "object" && item && !Array.isArray(item) ? display(item.content) : display(item)).join("\n") : display(source);
-  if (entries.length) {
-    const resources = entries.flatMap((item) => item && typeof item === "object" && !Array.isArray(item) ? [{ ...nodeRecord(item.metadata ?? {}), content: item.content ?? "", title: item.title ?? "" }] : []);
-    if (resources.length) await ctx.event("RetrieverResources", { node_id: nodeId, resources });
-  }
+  const resources = /* @__PURE__ */ new Map();
+  const sourceRefs = /* @__PURE__ */ new Map();
+  const promptRead = (selector2) => {
+    const value = ctx.read(selector2);
+    const [id3, key2] = selector2;
+    if (!id3 || !ctx.citationNumbers || selector2.length !== 2) return value;
+    const hits = key2 === "context" && typeof value === "string" ? ctx.read([id3, "result"]) : value;
+    if (!Array.isArray(hits) || !hits.length) return value;
+    const fields3 = knowledgeFields(hits, ctx.citationNumbers);
+    if (!fields3.sources.length) return value;
+    for (const row of fields3.sources) sourceRefs.set(String(row.segment_id), row);
+    for (const item of hits) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const meta2 = nodeRecord(item.metadata ?? {});
+      if (meta2.segment_id) resources.set(String(meta2.segment_id), { ...meta2, content: item.content ?? "", title: item.title ?? "" });
+    }
+    return fields3.context;
+  };
+  const source = context.enabled ? promptRead(selection(context.variable_selector)) : null;
+  const knowledge = Array.isArray(source) ? source.map((item) => typeof item === "object" && item && !Array.isArray(item) ? display(item.content) : display(item)).join("\n") : display(source);
   const prompts = nodeRecords(Array.isArray(d.prompt_template) ? d.prompt_template : [d.prompt_template]);
   const messages = [];
   for (const prompt of prompts) {
-    const text3 = prompt.edition_type === "jinja2" ? await renderTemplate(String(prompt.jinja2_text || prompt.text || ""), mapped(promptConfig.jinja2_variables, ctx.read), ctx) : substitute(prompt.text, ctx.read).replaceAll("{{#context#}}", () => knowledge);
+    const text3 = prompt.edition_type === "jinja2" ? await renderTemplate(String(prompt.jinja2_text || prompt.text || ""), mapped(promptConfig.jinja2_variables, ctx.read), ctx) : substitute(prompt.text, promptRead).replaceAll("{{#context#}}", () => knowledge);
     messages.push({ role: prompt.role ?? "user", content: text3 });
+  }
+  if (resources.size) await ctx.event("RetrieverResources", { node_id: nodeId, resources: [...resources.values()] });
+  if (sourceRefs.size && !d.structured_output_enabled) {
+    const system = messages.find((message) => message.role === "system");
+    if (system) system.content = display(system.content) + "\n" + citationRule;
+    else messages.unshift({ role: "system", content: citationRule });
   }
   if (ctx.conversation && d.memory) {
     const memory = nodeRecord(d.memory), window = nodeRecord(memory.window ?? {});
     const turns = ctx.conversation.history.slice(-Number(window.size ?? 10));
-    const history = turns.flatMap((turn) => [{ role: "user", content: turn.query }, { role: "assistant", content: turn.answer }]);
+    const history = turns.flatMap((turn) => [{ role: "user", content: turn.query }, { role: "assistant", content: answerMemory(turn.answer, !!ctx.knowledgeChat) }]);
     if (ctx.conversation.summary) history.unshift({ role: "user", content: "Summary of the earlier conversation:\n" + ctx.conversation.summary }, { role: "assistant", content: "Understood." });
     const first = messages.findIndex((m) => m.role !== "system");
     messages.splice(first < 0 ? messages.length : first, 0, ...history);
@@ -2490,7 +3135,7 @@ async function modelNode(nodeId, d, ctx) {
   return {
     inputs: { model_provider: model3.provider ?? "", model_name: model3.name ?? "" },
     outputs: {
-      text: separated ? fields2.text.value : response,
+      text: sourceRefs.size ? answerBody(separated ? fields2.text.value : response) : separated ? fields2.text.value : response,
       reasoning_content: fields2.reasoning_content.value,
       usage: result.usage ?? {},
       ...result.structured_output ? { structured_output: result.structured_output } : {}
@@ -2499,7 +3144,8 @@ async function modelNode(nodeId, d, ctx) {
       model_provider: model3.provider ?? "",
       model_name: model3.name ?? "",
       model_mode: model3.mode ?? "chat",
-      prompts: messages
+      prompts: messages,
+      ...sourceRefs.size ? { citationSources: [...sourceRefs.values()] } : {}
     }
   };
 }
@@ -2760,7 +3406,8 @@ async function executeNativeNode(node2, ctx) {
         metadata_filtering_conditions: { logical_operator: filter.logical_operator ?? "and", conditions: nodeRecords(filter.conditions).map((i) => ({ ...i, value: dynamic(i.value ?? null, read) })) },
         metadata_model: nodeRecord(d.metadata_model_config ?? {}).name ?? null
       }));
-      return { inputs: { query: query2 }, outputs: { result: result.result ?? [] } };
+      const hits = Array.isArray(result.result) ? result.result : [];
+      return { inputs: { query: query2 }, outputs: { result: hits, ...knowledgeFields(hits) } };
     }
     default:
       throw new Error(`Unsupported workflow node: ${d.type}`);
@@ -2819,6 +3466,8 @@ var Slots = class {
 };
 async function runNativeGraph(graph, options) {
   options.signal.throwIfAborted();
+  const citationNumbers = options.citationNumbers ?? /* @__PURE__ */ new Map();
+  const knowledgeChat = graph.nodes.some((n) => n.data.type === "knowledge-retrieval" || n.data.type === "dsh-agent" && !!n.data.resources?.knowledge?.length);
   const root = new Variables();
   root.set("env", Object.fromEntries((options.environment ?? []).map((v) => [v.name, v.value])));
   root.set("sys", { files: options.files ?? [], ...options.system });
@@ -2896,6 +3545,8 @@ async function runNativeGraph(graph, options) {
       for (let attempt = 0; ; attempt++) {
         let exposed = false;
         const ctx = {
+          knowledgeChat,
+          ...graph.citationsEnabled === false ? {} : { citationNumbers },
           inputs: options.inputs,
           executionId,
           attempt,
@@ -3171,9 +3822,13 @@ function previewEvidence(graph, events, answer, enabled) {
     return node2?.type === "answer" ? workflowTextReferences(node2.answer).map(([id3]) => id3) : [];
   }));
   const hits = /* @__PURE__ */ new Map();
-  const context = /* @__PURE__ */ new Set();
-  let footer = "", numbered;
-  function remember(hit, used) {
+  const sources = /* @__PURE__ */ new Map();
+  function include(rows2) {
+    for (const row of rows2 ?? []) {
+      if (Number.isInteger(row.ref) && row.ref > 0 && row.ref <= 50) sources.set(row.ref, key(row));
+    }
+  }
+  function remember(hit) {
     const meta2 = hit?.metadata;
     if (!meta2?.dataset_id || !meta2.document_id || !meta2.segment_id || typeof hit.content !== "string") return;
     const id3 = key(meta2);
@@ -3187,46 +3842,25 @@ function previewEvidence(graph, events, answer, enabled) {
       content: hit.content,
       topics: Array.isArray(topics) ? [...new Set(topics.filter((topic) => typeof topic === "string" && topic))].slice(0, 4) : []
     });
-    if (used) context.add(id3);
   }
   for (const { data } of finished) {
     const node2 = nodes.get(data.node_id);
-    const out = data.node_run_result?.outputs;
-    if (node2?.type === "knowledge-retrieval" && Array.isArray(out?.result)) {
-      for (const hit of out.result) remember(hit, false);
+    const result = data.node_run_result;
+    if (node2?.type === "knowledge-retrieval" && Array.isArray(result?.outputs?.result)) {
+      result.outputs.result.forEach(remember);
     }
     if (!refs.has(data.node_id)) continue;
-    if (node2?.type === "dsh-agent" && Array.isArray(out?.steps)) {
-      for (const step of out.steps) {
-        if (step.name === "knowledge_search" && Array.isArray(step.result)) {
-          for (const hit of step.result) remember(hit, true);
-        }
+    if (node2?.type === "llm") include(result?.process_data?.citationSources);
+    if (node2?.type === "dsh-agent") {
+      for (const step of result?.outputs?.steps ?? []) {
+        if (step.name !== "knowledge_search" || !Array.isArray(step.result)) continue;
+        step.result.forEach(remember);
+        include(step.sources);
       }
     }
-    const suffix = typeof out?.references === "string" && out.references.trim();
-    if (suffix && answer.trimEnd().endsWith(suffix) && Array.isArray(out.sources)) {
-      numbered = out.sources;
-      footer = suffix;
-    }
   }
-  if (numbered?.length) {
-    if (numbered.length > 50) return;
-    const items = /* @__PURE__ */ new Map();
-    for (const row of numbered) {
-      const ref = row?.ref, hit = hits.get(key(row));
-      if (!hit || !Number.isInteger(ref) || ref < 1 || ref > 50 || items.has(ref) || !footer.includes("[" + ref + "]")) return;
-      items.set(ref, { ...hit, ref, route: typeof row.route_labels === "string" ? row.route_labels.slice(0, 150) : "" });
-    }
-    return { items: [...items.values()].sort((a, b) => a.ref - b.ref), footer };
-  }
-  for (const { name: name2, data } of events) {
-    if (name2 !== "RetrieverResources" || !refs.has(data.node_id)) continue;
-    for (const resource2 of data.resources) {
-      const id3 = key(resource2);
-      if (hits.get(id3)?.content === resource2.content && hits.has(id3)) context.add(id3);
-    }
-  }
-  if (context.size) return { items: [...context].slice(0, 50).map((id3, index) => ({ ...hits.get(id3), ref: index + 1 })), footer: "" };
+  const items = [...sources].sort(([a], [b]) => a - b).flatMap(([ref, id3]) => hits.has(id3) ? [{ ...hits.get(id3), ref }] : []);
+  if (items.length) return { items };
 }
 
 // src/runtime/mcp.js
@@ -3234,9 +3868,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { z as z19 } from "zod";
-async function resolveMcp(record3, grant, request2, signal) {
-  if (record3.kind !== "mcp") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684 MCP");
-  const entries = Object.entries(JSON.parse(record3.content).mcpServers);
+async function resolveMcp(record4, grant, request2, signal) {
+  if (record4.kind !== "mcp") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684 MCP");
+  const entries = Object.entries(JSON.parse(record4.content).mcpServers);
   if (entries.length !== 1) throw new Error("\u6BCF\u4E2A MCP \u8D44\u6E90\u9700\u8981\u6307\u5B9A\u4E00\u4E2A\u670D\u52A1");
   const [serverName, server] = entries[0];
   if (Object.keys(server.headers ?? {}).length) throw new Error("\u5DE5\u4F5C\u6D41\u4E0D\u652F\u6301\u5E26\u4E2A\u4EBA\u51ED\u636E\u7684 MCP");
@@ -3265,17 +3899,17 @@ function headerValues(rows2) {
   }
   return Object.fromEntries(headers);
 }
-async function discover(record3, grant, request2, signal) {
-  return withMcp(["test"], () => record3, grant, request2, signal, (tools) => [...tools.values()].map((x) => ({ ...x.definition, name: x.label.split(" \xB7 ").at(-1) })));
+async function discover(record4, grant, request2, signal) {
+  return withMcp(["test"], () => record4, grant, request2, signal, (tools) => [...tools.values()].map((x) => ({ ...x.definition, name: x.label.split(" \xB7 ").at(-1) })));
 }
 async function withMcp(keys, load, grant, request2, signal, invoke) {
   const clients = [], tools = /* @__PURE__ */ new Map();
   try {
     for (const key2 of new Set(keys)) {
-      const record3 = load(key2);
-      const config = await resolveMcp(record3, grant, request2, signal);
-      if (!config.platformIdentity && !record3.resource?.own && !record3.tested && !record3.localApproved) throw Error("\u8BF7\u5148\u5728\u672C\u5730\u8D44\u6E90\u8BE6\u60C5\u4E2D\u6D4B\u8BD5\u5E76\u786E\u8BA4\u6B64 MCP \u670D\u52A1");
-      const privateHeaders = record3.readHeaders ? await record3.readHeaders() : {};
+      const record4 = load(key2);
+      const config = await resolveMcp(record4, grant, request2, signal);
+      if (!config.platformIdentity && !record4.resource?.own && !record4.tested && !record4.localApproved) throw Error("\u8BF7\u5148\u5728\u672C\u5730\u8D44\u6E90\u8BE6\u60C5\u4E2D\u6D4B\u8BD5\u5E76\u786E\u8BA4\u6B64 MCP \u670D\u52A1");
+      const privateHeaders = record4.readHeaders ? await record4.readHeaders() : {};
       const Transport = config.transport === "sse" ? SSEClientTransport : StreamableHTTPClientTransport;
       const client = new Client({ name: "zhishu", version: "1.0.0" });
       clients.push(client);
@@ -3541,7 +4175,7 @@ function previewWorkspace(request2, runId) {
 
 // src/runtime/debug.js
 var outputBytes = 2 * 1024 * 1024;
-async function model(grant, payload, signal, chunk, images) {
+async function model2(grant, payload, signal, chunk, images) {
   if (payload.model.provider !== "platform") throw new Error("\u8BF7\u9009\u62E9\u667A\u67A2\u5E73\u53F0\u6A21\u578B");
   const prepared = await grant.adapter.prepareCall("zhishu", payload.model.name, signal);
   const messages = payload.messages.map(({ role, content }) => {
@@ -3578,7 +4212,7 @@ async function model(grant, payload, signal, chunk, images) {
   }
   return { text: text3, usage, ...payload.json_schema ? { structured_output: JSON.parse(text3) } : {} };
 }
-async function previewAgent(node2, inputs, grant, request2, resource2, abort, chunk, workspace, nested, history, trace) {
+async function previewAgent(node2, inputs, grant, request2, resource2, abort, chunk, workspace, nested, history, trace, refs) {
   const { tool, mcp, workflow } = node2.resources;
   if (node2.model.provider !== "platform") throw new Error("\u8BF7\u9009\u62E9\u667A\u67A2\u5E73\u53F0\u6A21\u578B");
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node2.timeout_seconds * 1e3)]);
@@ -3588,9 +4222,9 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
       available.set(name2, bindHttp(resource2(key2), name2, signal, outputBytes));
     }
     for (const [i, key2] of workflow.entries()) {
-      const record3 = resource2(key2);
-      if (record3.kind !== "workflow") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684\u5B50\u5DE5\u4F5C\u6D41");
-      const doc = normalizeWorkflowDocument(readWorkflowDsl(record3.content).raw);
+      const record4 = resource2(key2);
+      if (record4.kind !== "workflow") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684\u5B50\u5DE5\u4F5C\u6D41");
+      const doc = normalizeWorkflowDocument(readWorkflowDsl(record4.content).raw);
       const fields2 = doc.workflow.graph.nodes.find((n) => n.data.type === "start")?.data.variables ?? [];
       const properties = Object.fromEntries(fields2.map((field) => [field.variable, {
         type: field.type === "number" ? "number" : field.type === "checkbox" ? "boolean" : "string",
@@ -3604,20 +4238,20 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
       }
       const name2 = "workflow_" + (i + 1);
       available.set(name2, {
-        label: record3.name,
+        label: record4.name,
         definition: {
           name: name2,
-          description: record3.name + ": " + (doc.app.description ?? ""),
+          description: record4.name + ": " + (doc.app.description ?? ""),
           parameters: { type: "object", properties, required, additionalProperties: false }
         },
         call: async (args) => ({ structuredContent: await nested(key2, doc, args, signal) })
       });
     }
     workspace.bind(node2.resources.skill.map((key2) => node2.skill_assets[key2]), available, signal);
-    return agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available, history, trace);
+    return agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available, history, trace, refs);
   });
 }
-async function agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available, history, trace) {
+async function agentLoop(node2, inputs, grant, request2, resource2, signal, chunk, available, history, trace, refs) {
   const { skill, knowledge = [] } = node2.resources;
   const render2 = (text3) => text3.replace(/\{\{#([^#]+)#\}\}/g, (_, reference2) => {
     const mapping = node2.variables?.find((item) => item.value_selector.join(".") === reference2);
@@ -3636,11 +4270,11 @@ async function agentLoop(node2, inputs, grant, request2, resource2, signal, chun
     if (item.kind !== "skill") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684\u6280\u80FD");
     return "Skill directory: /workspace/skills/" + node2.skill_assets[key2].id + "\n" + item.content;
   });
-  const system = [render2(node2.instructions ?? ""), ...instructions].filter(Boolean).join("\n\n");
+  const system = [render2(node2.instructions ?? ""), ...instructions, knowledge.length ? citationRule : ""].filter(Boolean).join("\n\n");
   const messages = [{ role: "user", content: [{ type: "text", text: render2(node2.task) + "\n" + JSON.stringify(inputs) }] }];
   if (node2.context.turns) messages.unshift(...history.slice(-node2.context.turns).flatMap((turn) => [
     { role: "user", content: [{ type: "text", text: turn.query }] },
-    { role: "assistant", content: [{ type: "text", text: turn.answer }] }
+    { role: "assistant", content: [{ type: "text", text: answerMemory(turn.answer, knowledge.length > 0) }] }
   ]));
   const params = node2.model.completion_params ?? {};
   const prepared = await grant.adapter.prepareCall("zhishu", node2.model.name, signal);
@@ -3680,7 +4314,7 @@ async function agentLoop(node2, inputs, grant, request2, resource2, signal, chun
       round.text = text3;
     }
     if (!calls.length) {
-      return { text: text3, steps };
+      return { text: refs.size ? answerBody(text3) : text3, steps };
     }
     messages.push({ role: "assistant", content: [
       ...reasoning ? [{ type: "reasoning", text: reasoning }] : [],
@@ -3712,14 +4346,15 @@ async function agentLoop(node2, inputs, grant, request2, resource2, signal, chun
       }
       invoked.elapsed = Date.now() - invoked.started;
       invoked.result = result;
-      steps.push({ name: call.name, arguments: call.arguments, result });
-      messages.push({ role: "tool", toolCallId: call.id, content: [{ type: "text", text: JSON.stringify(result) }] });
+      const knowledgeResult = call.name === "knowledge_search" && Array.isArray(result) ? knowledgeFields(result, refs) : null;
+      steps.push({ name: call.name, arguments: call.arguments, result, ...knowledgeResult ? { sources: knowledgeResult.sources } : {} });
+      messages.push({ role: "tool", toolCallId: call.id, content: [{ type: "text", text: knowledgeResult ? knowledgeResult.context || JSON.stringify(result.map((item) => item?.content)) : JSON.stringify(result) }] });
       if (Buffer.byteLength(JSON.stringify(messages)) > outputBytes) throw new Error("Agent \u4E0A\u4E0B\u6587\u8FC7\u957F");
     }
   }
   throw new Error("Agent \u8FBE\u5230\u6700\u5927\u6B65\u6570");
 }
-async function debugGraph(local, args, grant, request2, runs, resource2, attachSkills, record3, options) {
+async function debugGraph(local, args, grant, request2, runs, resource2, attachSkills, record4, options) {
   const started = Date.now();
   const inputs = z22.record(z22.string(), z22.json()).parse(args.inputs);
   const history = z22.array(z22.object({ query: z22.string(), answer: z22.string() })).max(100).parse(args.history ?? []);
@@ -3745,6 +4380,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(3e5)]);
   const events = [];
+  const citationNumbers = /* @__PURE__ */ new Map();
   const requests = /* @__PURE__ */ new Map();
   const values = /* @__PURE__ */ new Map();
   const result = { state: "running" };
@@ -3799,6 +4435,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
         if (!values.has(execution)) values.set(execution, /* @__PURE__ */ Object.create(null));
         values.get(execution)[key2] = value ?? null;
       },
+      citationNumbers,
       inputs: inputs2,
       signal: signal2,
       node: root ? args.node : void 0,
@@ -3834,10 +4471,10 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
             return { result: await searchKnowledge(payload, request2, outputBytes, abort) };
           }
           if (service === "code") return (await request2("/code/execute", "POST", payload, abort)).outputs;
-          if (service === "llm") return await model(grant, payload, abort, chunk, images);
+          if (service === "llm") return await model2(grant, payload, abort, chunk, images);
           if (service === "agent") {
             const data = agentNodeSchema.parse(graph2.nodes.find((row) => row.id === nodeId).data);
-            return await previewAgent(data, payload.inputs, grant, request2, resource2, abort, chunk, workspace, nested, root && !args.node ? history : [], trace);
+            return await previewAgent(data, payload.inputs, grant, request2, resource2, abort, chunk, workspace, nested, root && !args.node ? history : [], trace, citationNumbers);
           }
           throw new Error("\u8BF7\u4F7F\u7528\u5E73\u53F0\u8FD0\u884C\u6B64\u8282\u70B9\uFF1A" + service);
         } catch (e) {
@@ -3904,507 +4541,13 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
         node: args.node,
         warning: result.warning
       };
-      record3(local.id, id3, started, JSON.stringify(log, (key2, value) => /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key2) ? "\u2026" : value));
+      record4(local.id, id3, started, JSON.stringify(log, (key2, value) => /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key2) ? "\u2026" : value));
     } catch {
       result.warning = "\u672C\u6B21\u8FD0\u884C\u65E5\u5FD7\u672A\u4FDD\u5B58";
     }
     notify();
   });
   return id3;
-}
-
-// src/editor/specs.ts
-var REFERENCE2 = /\{\{#([A-Za-z0-9_-]{1,50}(?:\.[A-Za-z0-9_]{1,30}){1,10})#\}\}/g;
-var NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-var record2 = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
-var list = (value) => Array.isArray(value) ? value : [];
-var string2 = (value) => typeof value === "string" ? value : "";
-var selectorOf = (value) => {
-  const items = list(value);
-  return items.length >= 2 && items.every((item) => typeof item === "string") ? items : void 0;
-};
-var selectors = (values) => values.flatMap((value) => {
-  const selector2 = selectorOf(value);
-  return selector2 ? [selector2] : [];
-});
-var mappings2 = (value) => selectors(list(value).map((item) => record2(item).value_selector));
-var conditions2 = (value) => selectors(list(value).map((item) => record2(item).variable_selector));
-function textReferences(...texts) {
-  return texts.flatMap((text3) => typeof text3 === "string" ? [...text3.matchAll(REFERENCE2)].map((match) => match[1].split(".")) : []);
-}
-var START_TYPES = {
-  "text-input": "string",
-  "paragraph": "string",
-  "select": "string",
-  "number": "number",
-  "checkbox": "boolean",
-  "array": "array[any]",
-  "file": "file",
-  "file-list": "array[file]",
-  "json_object": "object"
-};
-var VALUE_TYPES2 = /* @__PURE__ */ new Set(["string", "number", "boolean", "object", "array[string]", "array[number]", "array[object]", "array[boolean]"]);
-var varType = (value, fallback = "any") => typeof value === "string" && (VALUE_TYPES2.has(value) || value === "any" || value === "array[any]" || value === "array[file]" || value === "file" || value === "secret") ? value : fallback;
-var named = (names) => () => names.map(([name2, type]) => ({ name: name2, type }));
-var nothing = () => [];
-var declared = (data) => list(data.variables).map((item) => record2(item));
-var duplicates = (names) => new Set(names).size !== names.length;
-var nameIssues = (names) => [
-  ...names.some((name2) => !NAME.test(name2)) ? ["name-invalid"] : [],
-  ...duplicates(names) ? ["name-duplicate"] : []
-];
-var schemaFields = (schema2) => Object.entries(record2(record2(schema2).properties)).map(([name2, field]) => {
-  const type = string2(record2(field).type);
-  const items = string2(record2(record2(field).items).type);
-  const children = type === "object" ? schemaFields(field) : [];
-  return {
-    name: name2,
-    type: type === "array" ? varType(`array[${items}]`, "array[any]") : varType(type === "integer" ? "number" : type),
-    ...children.length ? { children } : {}
-  };
-});
-var model2 = (data) => string2(record2(data.model).provider) && string2(record2(data.model).name);
-var memoryWindow = (data) => {
-  const window = record2(record2(data.memory).window);
-  return window.enabled !== true || Number.isInteger(window.size) && window.size >= 1 && window.size <= 500;
-};
-var vision = (data) => record2(data.vision).enabled === true ? selectorOf(record2(record2(data.vision).configs).variable_selector) ?? null : void 0;
-var nodeSpecs = {
-  "start": {
-    type: "start",
-    classification: "start",
-    sort: 0,
-    singleton: true,
-    recoverable: false,
-    defaults: () => ({ variables: [] }),
-    outputs: (data) => declared(data).map((item) => ({ name: string2(item.variable), type: START_TYPES[string2(item.type)] ?? "string" })),
-    references: nothing,
-    validate: (data) => nameIssues(declared(data).map((item) => string2(item.variable)))
-  },
-  "answer": {
-    type: "answer",
-    classification: "start",
-    sort: 1,
-    mode: "chat",
-    recoverable: false,
-    defaults: () => ({ answer: "", variables: [] }),
-    outputs: nothing,
-    references: (data) => [...textReferences(data.answer), ...mappings2(data.outputs)],
-    validate: (data) => [
-      ...string2(data.answer).trim() ? [] : ["answer-required"],
-      ...nameIssues(["answer", ...list(data.outputs).map((o) => string2(record2(o).variable))]),
-      ...mappings2(data.outputs).length === list(data.outputs).length ? [] : ["variables-required"]
-    ]
-  },
-  "end": {
-    type: "end",
-    classification: "start",
-    sort: 2,
-    mode: "workflow",
-    terminal: true,
-    recoverable: false,
-    defaults: () => ({ outputs: [] }),
-    outputs: nothing,
-    references: (data) => mappings2(data.outputs),
-    validate: (data) => [
-      ...list(data.outputs).length ? [] : ["outputs-required"],
-      ...nameIssues(list(data.outputs).map((item) => string2(record2(item).variable)))
-    ]
-  },
-  "llm": {
-    type: "llm",
-    classification: "transform",
-    sort: 1,
-    recoverable: true,
-    defaults: () => ({
-      model: { provider: "", name: "", mode: "chat", completion_params: { temperature: 0.7, max_tokens: 2e4 } },
-      prompt_template: [{ role: "system", text: "" }],
-      context: { enabled: false, variable_selector: [] },
-      vision: { enabled: false }
-    }),
-    outputs: (data) => [
-      { name: "text", type: "string" },
-      { name: "reasoning_content", type: "string" },
-      { name: "usage", type: "object" },
-      ...data.structured_output_enabled === true ? [{ name: "structured_output", type: "object", children: schemaFields(record2(data.structured_output).schema) }] : []
-    ],
-    references: (data) => {
-      const context = record2(data.context);
-      return [
-        ...textReferences(...[data.prompt_template].flat().map((prompt) => record2(prompt).text)),
-        ...mappings2(record2(data.prompt_config).jinja2_variables),
-        ...context.enabled === true && selectorOf(context.variable_selector) ? [selectorOf(context.variable_selector)] : [],
-        ...vision(data) ? [vision(data)] : [],
-        ...textReferences(record2(data.memory).query_prompt_template)
-      ];
-    },
-    validate: (data) => [
-      ...model2(data) ? [] : ["model-required"],
-      ...[data.prompt_template].flat().some((prompt) => string2(record2(prompt).text).trim()) ? [] : ["prompt-required"],
-      ...vision(data) === null ? ["vision-required"] : [],
-      ...memoryWindow(data) ? [] : ["memory-window-invalid"]
-    ]
-  },
-  "if-else": {
-    type: "if-else",
-    classification: "logic",
-    sort: 1,
-    recoverable: false,
-    defaults: () => ({ cases: [{ case_id: "true", logical_operator: "and", conditions: [] }] }),
-    outputs: nothing,
-    references: (data) => list(data.cases).flatMap((item) => conditions2(record2(item).conditions)),
-    validate: (data) => list(data.cases).every((item) => list(record2(item).conditions).length && list(record2(item).conditions).every((condition2) => selectorOf(record2(condition2).variable_selector) && string2(record2(condition2).comparison_operator))) ? [] : ["condition-required"]
-  },
-  "iteration": {
-    type: "iteration",
-    classification: "logic",
-    sort: 2,
-    container: { entry: "iteration-start" },
-    recoverable: false,
-    defaults: () => ({
-      start_node_id: "",
-      iterator_selector: [],
-      output_selector: [],
-      is_parallel: false,
-      parallel_nums: 10,
-      error_handle_mode: "terminated",
-      flatten_output: true
-    }),
-    outputs: (data) => [{ name: "output", type: varType(data.output_type, "array[any]") }],
-    references: (data) => selectorOf(data.iterator_selector) ? [selectorOf(data.iterator_selector)] : [],
-    validate: (data) => [
-      ...selectorOf(data.iterator_selector) ? [] : ["iterator-required"],
-      ...selectorOf(data.output_selector) ? [] : ["iteration-output-required"]
-    ]
-  },
-  "loop": {
-    type: "loop",
-    classification: "logic",
-    sort: 3,
-    container: { entry: "loop-start" },
-    recoverable: false,
-    defaults: () => ({
-      start_node_id: "",
-      loop_count: 10,
-      logical_operator: "and",
-      break_conditions: [],
-      loop_variables: [],
-      error_handle_mode: "terminated"
-    }),
-    outputs: (data) => list(data.loop_variables).map((item) => ({ name: string2(record2(item).label), type: varType(record2(item).var_type) })),
-    references: (data) => [
-      ...selectors(list(data.loop_variables).flatMap((item) => record2(item).value_type === "variable" ? [record2(item).value] : [])),
-      ...conditions2(data.break_conditions)
-    ],
-    validate: (data) => [
-      ...Number.isInteger(data.loop_count) && data.loop_count >= 1 ? [] : ["loop-count-invalid"],
-      ...nameIssues(list(data.loop_variables).map((item) => string2(record2(item).label)))
-    ]
-  },
-  "loop-end": {
-    type: "loop-end",
-    classification: "logic",
-    sort: 4,
-    loopOnly: true,
-    terminal: true,
-    recoverable: false,
-    defaults: () => ({}),
-    outputs: nothing,
-    references: nothing,
-    validate: nothing
-  },
-  "code": {
-    type: "code",
-    classification: "transform",
-    sort: 1.5,
-    recoverable: true,
-    defaults: () => ({
-      code_language: "python3",
-      code: 'def main(arg1: str) -> dict:\n    return {"result": arg1}\n',
-      variables: [{ variable: "arg1", value_selector: [] }],
-      outputs: { result: { type: "string", children: null } },
-      dsh: { execution: "local" }
-    }),
-    outputs: (data) => Object.entries(record2(data.outputs)).map(([name2, output]) => ({ name: name2, type: varType(record2(output).type) })),
-    references: (data) => mappings2(data.variables),
-    validate: (data) => [
-      ...string2(data.code).trim() ? [] : ["code-required"],
-      ...Object.keys(record2(data.outputs)).length ? [] : ["outputs-required"],
-      ...nameIssues([...declared(data).map((item) => string2(item.variable)), ...Object.keys(record2(data.outputs))])
-    ]
-  },
-  "workflow-call": {
-    type: "workflow-call",
-    classification: "agent",
-    sort: 2,
-    recoverable: false,
-    defaults: () => ({ workflow_id: "", inputs: [], outputs: [] }),
-    outputs: (data) => list(data.outputs).map((o) => ({ name: string2(record2(o).name), type: varType(record2(o).type) })),
-    references: (data) => mappings2(data.inputs),
-    validate: (data) => !string2(data.workflow_id) ? ["template-required"] : list(data.inputs).some((v) => record2(v).required && !selectorOf(record2(v).value_selector)) ? ["variables-required"] : []
-  },
-  "template-transform": {
-    type: "template-transform",
-    classification: "transform",
-    sort: 2,
-    recoverable: false,
-    defaults: () => ({ template: "{{ arg1 }}", variables: [{ variable: "arg1", value_selector: [] }] }),
-    outputs: named([["output", "string"]]),
-    references: (data) => mappings2(data.variables),
-    validate: (data) => [
-      ...string2(data.template).trim() ? [] : ["template-required"],
-      ...nameIssues(declared(data).map((item) => string2(item.variable)))
-    ]
-  },
-  "variable-aggregator": {
-    type: "variable-aggregator",
-    classification: "transform",
-    sort: 3,
-    recoverable: false,
-    defaults: () => ({ output_type: "any", variables: [] }),
-    outputs: (data) => {
-      const advanced = record2(data.advanced_settings);
-      return advanced.group_enabled === true ? list(advanced.groups).map((group) => ({
-        name: string2(record2(group).group_name),
-        type: "object",
-        children: [{ name: "output", type: varType(record2(group).output_type) }]
-      })) : [{ name: "output", type: varType(data.output_type) }];
-    },
-    references: (data) => {
-      const advanced = record2(data.advanced_settings);
-      return advanced.group_enabled === true ? list(advanced.groups).flatMap((group) => selectors(list(record2(group).variables))) : selectors(list(data.variables));
-    },
-    validate: (data) => {
-      const advanced = record2(data.advanced_settings);
-      if (advanced.group_enabled !== true) return list(data.variables).length ? [] : ["variables-required"];
-      const groups = list(advanced.groups).map((group) => record2(group));
-      return [
-        ...groups.length && groups.every((group) => list(group.variables).length) ? [] : ["variables-required"],
-        ...nameIssues(groups.map((group) => string2(group.group_name)))
-      ];
-    }
-  },
-  // Every knowledge base keeps its own search method; an empty `multiple_retrieval_config` keeps their Top K and rerank too.
-  "knowledge-retrieval": {
-    type: "knowledge-retrieval",
-    classification: "question-understand",
-    sort: 1,
-    recoverable: true,
-    defaults: () => ({
-      query_variable_selector: [],
-      dataset_ids: [],
-      retrieval_mode: "multiple",
-      multiple_retrieval_config: {},
-      metadata_filtering_mode: "disabled",
-      metadata_filtering_conditions: { logical_operator: "and", conditions: [] }
-    }),
-    outputs: () => [{ name: "result", type: "array[object]", children: [
-      { name: "content", type: "string" },
-      { name: "title", type: "string" },
-      { name: "metadata", type: "object" }
-    ] }],
-    references: (data) => [
-      ...selectors([data.query_variable_selector]),
-      ...textReferences(...list(record2(data.metadata_filtering_conditions).conditions).flatMap((item) => [record2(item).value].flat()))
-    ],
-    // Imported Dify documents carry their own dataset ids; only platform knowledge bases run.
-    validate: (data) => [
-      ...selectorOf(data.query_variable_selector) ? [] : ["query-required"],
-      ...list(data.dataset_ids).length && list(data.dataset_ids).every((id3) => typeof id3 === "string" && /^\d{1,18}$/.test(id3)) ? [] : ["dataset-required"]
-    ]
-  },
-  "document-extractor": {
-    type: "document-extractor",
-    classification: "transform",
-    sort: 4,
-    recoverable: true,
-    defaults: () => ({ variable_selector: [], is_array_file: false, parser: "anydoc" }),
-    outputs: (data) => [{ name: "text", type: data.is_array_file === true ? "array[string]" : "string" }],
-    references: (data) => selectorOf(data.variable_selector) ? [selectorOf(data.variable_selector)] : [],
-    validate: (data) => selectorOf(data.variable_selector) ? [] : ["file-required"]
-  },
-  "assigner": {
-    type: "assigner",
-    classification: "transform",
-    sort: 5,
-    recoverable: false,
-    defaults: () => ({ version: "2", items: [] }),
-    outputs: nothing,
-    references: (data) => list(data.items).flatMap((item) => {
-      const entry = record2(item);
-      return selectors([entry.variable_selector, ...entry.input_type === "variable" ? [entry.value] : []]);
-    }),
-    validate: (data) => list(data.items).length && list(data.items).every((item) => selectorOf(record2(item).variable_selector)) ? [] : ["assignments-required"]
-  },
-  "http-request": {
-    type: "http-request",
-    classification: "utilities",
-    sort: 1,
-    recoverable: true,
-    defaults: () => ({
-      method: "get",
-      url: "",
-      authorization: { type: "no-auth", config: null },
-      headers: "",
-      params: "",
-      body: { type: "none", data: [] },
-      timeout: { max_connect_timeout: 0, max_read_timeout: 0, max_write_timeout: 0 },
-      retry_config: { retry_enabled: true, max_retries: 3, retry_interval: 100 }
-    }),
-    outputs: named([["body", "string"], ["status_code", "number"], ["headers", "object"], ["files", "array[file]"]]),
-    references: (data) => {
-      const body = record2(data.body);
-      const items = typeof body.data === "string" ? [{ value: body.data }] : list(body.data).map((item) => record2(item));
-      return [...textReferences(
-        data.url,
-        data.headers,
-        data.params,
-        record2(record2(data.authorization).config).api_key,
-        ...items.map((item) => item.value)
-      ), ...selectors(items.map((item) => item.file))];
-    },
-    validate: (data) => {
-      const authorization = record2(data.authorization);
-      return [
-        ...string2(data.url).trim() ? [] : ["url-required"],
-        ...authorization.type === "api-key" && !string2(record2(authorization.config).api_key) ? ["api-key-required"] : []
-      ];
-    }
-  },
-  "dsh-agent": {
-    type: "dsh-agent",
-    classification: "agent",
-    sort: 1,
-    recoverable: true,
-    defaults: () => ({
-      model: { provider: "", name: "", completion_params: { temperature: 0.7, max_tokens: 2e4 } },
-      context: { enabled: false, turns: 10 },
-      instructions: "",
-      task: "{{#sys.query#}}",
-      variables: [],
-      max_steps: 20,
-      timeout_seconds: 3600,
-      execution: { environment: "sandbox", sandbox: "platform" },
-      resources: { skill: [], tool: [], mcp: [], prompt: [], workflow: [] }
-    }),
-    outputs: named([["text", "string"]]),
-    references: (data) => [...mappings2(data.variables), ...textReferences(data.task, data.instructions)],
-    validate: (data) => [
-      ...model2(data) ? [] : ["model-required"],
-      ...string2(data.task).trim() ? [] : ["task-required"],
-      ...nameIssues(declared(data).map((item) => string2(item.variable)))
-    ]
-  }
-};
-function nodeSpec(type) {
-  return Object.hasOwn(nodeSpecs, type) ? nodeSpecs[type] : void 0;
-}
-
-// src/editor/graph.ts
-var NODE_WIDTH = 240;
-var X_OFFSET = 60;
-var INSERT_SHIFT = NODE_WIDTH + X_OFFSET;
-function ownerOf2(node2) {
-  const owner2 = node2?.data.iteration_id ?? node2?.data.loop_id;
-  return typeof owner2 === "string" ? owner2 : void 0;
-}
-function downstream(graph, id3) {
-  const found = /* @__PURE__ */ new Set([id3]);
-  for (const current of found) for (const item of graph.edges) if (item.source === current) found.add(item.target);
-  return found;
-}
-
-// src/editor/variables.ts
-var SYSTEM_VARIABLES = [
-  { name: "user_id", type: "string" },
-  { name: "app_id", type: "string" },
-  { name: "workflow_id", type: "string" },
-  { name: "workflow_run_id", type: "string" },
-  { name: "timestamp", type: "number" },
-  { name: "files", type: "array[file]" }
-];
-var CHAT_SYSTEM_VARIABLES = [
-  { name: "query", type: "string" },
-  { name: "files", type: "array[file]" },
-  { name: "conversation_id", type: "string" },
-  { name: "dialogue_count", type: "number" },
-  { name: "user_id", type: "string" },
-  { name: "app_id", type: "string" },
-  { name: "workflow_id", type: "string" },
-  { name: "workflow_run_id", type: "string" }
-];
-function isChat(scope) {
-  return !Array.isArray(scope);
-}
-var elementType = (type) => {
-  const match = type?.match(/^array\[(.+)\]$/);
-  return match ? match[1] : "any";
-};
-function upstreamNodes(graph, id3) {
-  const byId = new Map(graph.nodes.map((node2) => [node2.id, node2]));
-  const found = [];
-  const seen = /* @__PURE__ */ new Set([id3]);
-  let frontier = [id3];
-  while (frontier.length) {
-    const next = [];
-    for (const current of frontier) for (const item of graph.edges) {
-      if (item.target !== current || seen.has(item.source)) continue;
-      seen.add(item.source);
-      next.push(item.source);
-      const node2 = byId.get(item.source);
-      if (node2) found.push(node2);
-    }
-    frontier = next;
-  }
-  const owner2 = byId.get(ownerOf2(byId.get(id3)) ?? "");
-  return owner2 ? [...found, ...upstreamNodes(graph, owner2.id)] : found;
-}
-function availableVariables(graph, id3, scope) {
-  const environment2 = isChat(scope) ? scope.environment : scope;
-  const byId = new Map(graph.nodes.map((node2) => [node2.id, node2]));
-  const groups = [];
-  for (let owner2 = byId.get(ownerOf2(byId.get(id3)) ?? ""); owner2; owner2 = byId.get(ownerOf2(owner2) ?? "")) {
-    const variables = owner2.data.type === "iteration" ? [{ name: "item", type: elementType(iteratorType(graph, owner2)) }, { name: "index", type: "number" }] : nodeSpecs.loop.outputs(owner2.data);
-    groups.push({ source: owner2.id, title: owner2.data.title, kind: "container", variables });
-  }
-  for (const node2 of upstreamNodes(graph, id3)) {
-    const variables = nodeSpec(node2.data.type)?.outputs(node2.data) ?? [];
-    const failure = node2.data.error_strategy === "fail-branch" ? [{ name: "error_message", type: "string" }, { name: "error_type", type: "string" }] : [];
-    if (variables.length || failure.length) groups.push({ source: node2.id, title: node2.data.title, kind: "node", variables: [...variables, ...failure] });
-  }
-  if (isChat(scope) && scope.conversation.length) {
-    groups.push({
-      source: "conversation",
-      title: "CONVERSATION",
-      kind: "conversation",
-      variables: scope.conversation.map((variable) => ({ name: variable.name, type: variable.value_type }))
-    });
-  }
-  if (environment2.length) {
-    groups.push({
-      source: "env",
-      title: "ENVIRONMENT",
-      kind: "environment",
-      variables: environment2.map((variable) => ({ name: variable.name, type: variable.value_type }))
-    });
-  }
-  groups.push({ source: "sys", title: "SYSTEM", kind: "system", variables: isChat(scope) ? CHAT_SYSTEM_VARIABLES : SYSTEM_VARIABLES });
-  return groups;
-}
-function iteratorType(graph, iteration) {
-  const selector2 = Array.isArray(iteration.data.iterator_selector) ? iteration.data.iterator_selector : [];
-  return selector2.length >= 2 ? selectorType(availableVariables(graph, iteration.id, []), selector2) ?? "array[any]" : "array[any]";
-}
-function selectorType(groups, selector2) {
-  const group = groups.find((item) => item.source === selector2[0]);
-  let variables = group?.variables, type;
-  for (const name2 of selector2.slice(1)) {
-    const found = variables?.find((item) => item.name === name2);
-    if (!found) return type === "object" || type === "any" ? "any" : void 0;
-    type = found.type;
-    variables = found.children;
-  }
-  return type;
 }
 
 // src/runtime/children.js
@@ -4919,11 +5062,11 @@ var cleanDocument = (value) => {
   }
   return document;
 };
-function verifiedPayload(record3) {
-  const payload = z25.strictObject({ content: z25.string().max(8e6), zip_base64: z25.string().max(28e5).optional() }).parse(record3.payload);
+function verifiedPayload(record4) {
+  const payload = z25.strictObject({ content: z25.string().max(8e6), zip_base64: z25.string().max(28e5).optional() }).parse(record4.payload);
   const canonical2 = "{" + Object.keys(payload).sort().map((k) => JSON.stringify(k) + ": " + JSON.stringify(payload[k])).join(", ") + "}";
-  if (createHash3("sha256").update(canonical2).digest("hex") !== record3.sha256) fail3("\u8D44\u6E90\u6458\u8981\u6821\u9A8C\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
-  if (record3.kind === "skill" !== Boolean(payload.zip_base64)) fail3("\u8D44\u6E90\u7C7B\u578B\u4E0E\u6587\u4EF6\u683C\u5F0F\u4E0D\u5339\u914D");
+  if (createHash3("sha256").update(canonical2).digest("hex") !== record4.sha256) fail3("\u8D44\u6E90\u6458\u8981\u6821\u9A8C\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
+  if (record4.kind === "skill" !== Boolean(payload.zip_base64)) fail3("\u8D44\u6E90\u7C7B\u578B\u4E0E\u6587\u4EF6\u683C\u5F0F\u4E0D\u5339\u914D");
   return payload;
 }
 function unpackSkill(location, info, content) {
@@ -4981,7 +5124,7 @@ function openStudio(ctx, grant, expire) {
     if (!row) fail3("\u8349\u7A3F\u4E0D\u5B58\u5728");
     return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name };
   }
-  function record3(key2, run, started, body) {
+  function record4(key2, run, started, body) {
     if (grant.controller.signal.aborted || !db.prepare("SELECT 1 FROM drafts WHERE id=?").get(key2)) return;
     db.prepare("INSERT INTO previews VALUES(?,?,?,?)").run(run, key2, started, body);
     db.prepare("DELETE FROM previews WHERE id IN (SELECT id FROM previews WHERE draft=? ORDER BY started DESC LIMIT -1 OFFSET 50)").run(key2);
@@ -5091,7 +5234,7 @@ function openStudio(ctx, grant, expire) {
     return source;
   } });
   async function pull(key2, cloud = false) {
-    const record4 = await request2("/resources/" + decimal2.parse(key2) + "/pull", "POST", {});
+    const record5 = await request2("/resources/" + decimal2.parse(key2) + "/pull", "POST", {});
     const info = z25.object({
       id: decimal2,
       resource_id: decimal2,
@@ -5102,10 +5245,10 @@ function openStudio(ctx, grant, expire) {
       description: z25.string(),
       sha256: z25.string().regex(/^[a-f0-9]{64}$/),
       version: z25.string()
-    }).parse(record4);
-    if (cloud && String(record4.owner_id) === String(grant.user.id)) info.own = true;
+    }).parse(record5);
+    if (cloud && String(record5.owner_id) === String(grant.user.id)) info.own = true;
     if (info.id !== key2) fail3("\u5E73\u53F0\u8FD4\u56DE\u7684\u7248\u672C\u4E0D\u5339\u914D");
-    const { content, zip_base64 } = verifiedPayload(record4);
+    const { content, zip_base64 } = verifiedPayload(record5);
     if (zip_base64) info.zip = zip_base64;
     return { info, content };
   }
@@ -5181,9 +5324,9 @@ function openStudio(ctx, grant, expire) {
       const assets = {};
       for (const key2 of data.resources.skill) {
         if (!bound.has(key2)) {
-          const record4 = load(key2);
-          if (record4.kind !== "skill") fail3("\u8BF7\u91CD\u65B0\u9009\u62E9\u6280\u80FD");
-          const version2 = Number(record4.resource.id);
+          const record5 = load(key2);
+          if (record5.kind !== "skill") fail3("\u8BF7\u91CD\u65B0\u9009\u62E9\u6280\u80FD");
+          const version2 = Number(record5.resource.id);
           if (!Number.isSafeInteger(version2)) fail3("\u65E0\u6548\u7684\u6280\u80FD\u7248\u672C");
           const asset = z25.object({
             id: id2,
@@ -5217,11 +5360,11 @@ function openStudio(ctx, grant, expire) {
       state: "local"
     } };
   }
-  async function configure(record4) {
-    const config = await resolveMcp(record4, grant, request2, grant.controller.signal);
-    if (record4.resource.headerNames?.length || config.transport === "sse") fail3("\u542B\u672C\u673A\u8BA4\u8BC1\u6216 SSE \u7684 MCP \u4EC5\u652F\u6301\u672C\u5730\u8FD0\u884C");
+  async function configure(record5) {
+    const config = await resolveMcp(record5, grant, request2, grant.controller.signal);
+    if (record5.resource.headerNames?.length || config.transport === "sse") fail3("\u542B\u672C\u673A\u8BA4\u8BC1\u6216 SSE \u7684 MCP \u4EC5\u652F\u6301\u672C\u5730\u8FD0\u884C");
     const { transport, ...settings } = config;
-    record4.settings = settings;
+    record5.settings = settings;
   }
   const publicationContext = { resource: resource2, childSnapshot, localStore, configure, attachSkills };
   function marketPlan(key2) {
@@ -5288,6 +5431,79 @@ function openStudio(ctx, grant, expire) {
     if (plan.preview.share) result.template = await plan.publishTemplate();
     return result;
   }
+  function templateDocument(args) {
+    const doc = blankWorkflowDocument("advanced-chat", title.parse(args.name));
+    const template = z25.enum(["basicChat", "agentChat", "knowledgeChat", "blankChat", "webChat", "docChat"]).default("basicChat").parse(args.template);
+    doc.app.description = z25.string().trim().max(400).default("").parse(args.description);
+    const icon = appIcon(args.icon);
+    Object.assign(doc.app, { icon_type: icon.type, icon: icon.value, icon_background: icon.background });
+    const model3 = doc.workflow.graph.nodes.find((node2) => node2.id === "llm").data.model;
+    model3.provider = "platform";
+    model3.name = grant.catalog[0]?.id ?? "";
+    const graph = doc.workflow.graph;
+    const [, llm, answer] = graph.nodes;
+    if (template === "agentChat") {
+      llm.id = "agent";
+      llm.data = {
+        type: "dsh-agent",
+        title: "Agent",
+        model: model3,
+        context: { enabled: false, turns: 10 },
+        instructions: "\u4F60\u662F\u4E00\u4E2A\u4E50\u4E8E\u52A9\u4EBA\u7684\u52A9\u624B\u3002\u56DE\u7B54\u7B80\u6D01\u51C6\u786E\uFF1B\u9700\u8981\u65F6\u518D\u4F7F\u7528\u53EF\u7528\u5DE5\u5177\uFF0C\u4E0D\u8981\u81C6\u9020\u5DE5\u5177\u7ED3\u679C\u3002",
+        task: "{{#sys.query#}}",
+        max_steps: 20,
+        timeout_seconds: 3600,
+        resources: { skill: [], tool: [], mcp: [], prompt: [], workflow: [] },
+        execution: { environment: "sandbox", sandbox: "platform" }
+      };
+      answer.data.answer = "{{#agent.text#}}";
+    } else if (template === "knowledgeChat") {
+      graph.nodes.splice(1, 0, { id: "retrieval", type: "custom", position: { x: 400, y: 280 }, data: {
+        type: "knowledge-retrieval",
+        title: "\u77E5\u8BC6\u68C0\u7D22",
+        query_variable_selector: ["sys", "query"],
+        dataset_ids: [],
+        retrieval_mode: "multiple",
+        multiple_retrieval_config: {},
+        metadata_filtering_mode: "disabled"
+      } });
+      llm.data.context.variable_selector = ["retrieval", "result"];
+      llm.data.prompt_template = [{ role: "system", text: "\u8BF7\u6839\u636E\u4EE5\u4E0B\u77E5\u8BC6\u5E93\u5185\u5BB9\u56DE\u7B54\u7528\u6237\u95EE\u9898\uFF0C\u65E0\u6CD5\u786E\u8BA4\u65F6\u8BF4\u660E\u539F\u56E0\u3002\n{{#context#}}" }];
+      llm.position.x += 320;
+      answer.position.x += 320;
+    } else if (template === "docChat" || template === "webChat") {
+      const file = template === "docChat";
+      graph.nodes[0].data.variables = [{ variable: file ? "document" : "url", label: file ? "\u6587\u6863" : "\u7F51\u5740", type: file ? "file" : "text-input", required: true }];
+      graph.nodes.splice(1, 0, { id: file ? "extract" : "fetch", type: "custom", position: { x: 400, y: 280 }, data: file ? { type: "document-extractor", title: "\u63D0\u53D6\u6587\u672C", variable_selector: ["start", "document"], is_array_file: false, parser: "anydoc" } : {
+        type: "http-request",
+        title: "\u6293\u53D6\u7F51\u9875",
+        method: "get",
+        url: "{{#start.url#}}",
+        authorization: { type: "no-auth", config: null },
+        headers: "",
+        params: "",
+        body: { type: "none", data: [] },
+        timeout: { max_connect_timeout: 0, max_read_timeout: 0, max_write_timeout: 0 }
+      } });
+      llm.data.title = file ? "\u603B\u7ED3" : "\u6574\u7406\u6210\u6458\u8981";
+      llm.data.context = { enabled: false, variable_selector: [] };
+      llm.data.prompt_template = [{ role: "system", text: file ? "\u8BF7\u628A\u4E0B\u9762\u7684\u6587\u6863\u6574\u7406\u6210\u6458\u8981\uFF1A\u5148\u7ED9\u51FA\u4E09\u5230\u4E94\u6761\u8981\u70B9\uFF0C\u518D\u7ED9\u51FA\u4E0D\u8D85\u8FC7\u4E00\u767E\u5B57\u7684\u7ED3\u8BBA\u3002\u4FDD\u7559\u5173\u952E\u6570\u5B57\u4E0E\u4E13\u6709\u540D\u8BCD\uFF0C\u4E0D\u8981\u7F16\u9020\u539F\u6587\u6CA1\u6709\u7684\u5185\u5BB9\u3002\n\n\u6587\u6863\u5185\u5BB9\uFF1A\n{{#extract.text#}}" : "\u8BF7\u628A\u4E0B\u9762\u7684\u7F51\u9875\u5185\u5BB9\u6574\u7406\u6210\u4E00\u4EFD\u4E2D\u6587\u6458\u8981\uFF1A\u5148\u7528\u4E00\u53E5\u8BDD\u8BF4\u660E\u9875\u9762\u4E3B\u9898\uFF0C\u518D\u5217\u51FA\u4E09\u5230\u4E94\u6761\u8981\u70B9\u3002\u9875\u9762\u91CC\u6CA1\u6709\u7684\u4FE1\u606F\u4E0D\u8981\u8865\u5145\u3002\n\n\u7F51\u9875\u5185\u5BB9\uFF1A\n{{#fetch.body#}}" }];
+      llm.position.x += 320;
+      answer.position.x += 320;
+    } else if (template === "blankChat") graph.nodes.splice(1);
+    graph.viewport.zoom = graph.nodes.length > 3 ? 0.7 : 1;
+    graph.edges = graph.nodes.slice(1).map((target, i) => {
+      const source = graph.nodes[i];
+      return {
+        ...graph.edges[0],
+        id: source.id + "-" + target.id,
+        source: source.id,
+        target: target.id,
+        data: { sourceType: source.data.type, targetType: target.data.type }
+      };
+    });
+    return doc;
+  }
   function edit(input) {
     const row = input.id ? draft(input.id) : null;
     const source = input.action === "restore" ? db.prepare("SELECT doc FROM versions WHERE draft=? AND id=?").get(id2.parse(input.id), id2.parse(input.version_id))?.doc : input.source;
@@ -5317,6 +5533,11 @@ function openStudio(ctx, grant, expire) {
     async operate(input, signal = grant.controller.signal, exec) {
       check2();
       switch (input.action) {
+        case "nodes":
+        case "node_schema":
+          return nodeHelp(input, draft);
+        case "workflow_guide":
+          return { guide: readFileSync(new URL("./skills/zhishu-platform/references/workflows.md", import.meta.url), "utf8") };
         case "collections": {
           const page2 = z25.number().int().min(1).max(1e4).default(1).parse(input.page);
           const result = await request2("/knowledge/collections?page_size=50&page=" + page2, "GET", null, signal);
@@ -5346,7 +5567,7 @@ function openStudio(ctx, grant, expire) {
         case "read":
           return exportWorkflowDsl(draft(input.id).document);
         case "template":
-          return exportWorkflowDsl(blankWorkflowDocument("advanced-chat", "Chatbot"));
+          return exportWorkflowDsl(templateDocument({ name: input.name || "Chatbot", template: input.kind }));
         case "models":
           return grant.catalog.map(({ id: id3, name: name2, reasoning, reasoningAliases, maxTokens }) => ({ id: id3, name: name2, provider: "platform", reasoning, reasoningAliases, maxTokens }));
         case "interface": {
@@ -5409,79 +5630,8 @@ function openStudio(ctx, grant, expire) {
               return { ...info, local: row.id, issue: loadIssues.get(row.id) };
             })
           };
-        case "create": {
-          const doc = blankWorkflowDocument("advanced-chat", title.parse(args.name));
-          const template = z25.enum(["basicChat", "agentChat", "knowledgeChat", "blankChat", "webChat", "docChat"]).default("basicChat").parse(args.template);
-          doc.app.description = z25.string().trim().max(400).default("").parse(args.description);
-          const icon = appIcon(args.icon);
-          Object.assign(doc.app, { icon_type: icon.type, icon: icon.value, icon_background: icon.background });
-          const model3 = doc.workflow.graph.nodes.find((node2) => node2.id === "llm").data.model;
-          model3.provider = "platform";
-          model3.name = grant.catalog[0]?.id ?? "";
-          const graph = doc.workflow.graph;
-          const [, llm, answer] = graph.nodes;
-          if (template === "agentChat") {
-            llm.id = "agent";
-            llm.data = {
-              type: "dsh-agent",
-              title: "Agent",
-              model: model3,
-              context: { enabled: false, turns: 10 },
-              instructions: "\u4F60\u662F\u4E00\u4E2A\u4E50\u4E8E\u52A9\u4EBA\u7684\u52A9\u624B\u3002\u56DE\u7B54\u7B80\u6D01\u51C6\u786E\uFF1B\u9700\u8981\u65F6\u518D\u4F7F\u7528\u53EF\u7528\u5DE5\u5177\uFF0C\u4E0D\u8981\u81C6\u9020\u5DE5\u5177\u7ED3\u679C\u3002",
-              task: "{{#sys.query#}}",
-              max_steps: 20,
-              timeout_seconds: 3600,
-              resources: { skill: [], tool: [], mcp: [], prompt: [], workflow: [] },
-              execution: { environment: "sandbox", sandbox: "platform" }
-            };
-            answer.data.answer = "{{#agent.text#}}";
-          } else if (template === "knowledgeChat") {
-            graph.nodes.splice(1, 0, { id: "retrieval", type: "custom", position: { x: 400, y: 280 }, data: {
-              type: "knowledge-retrieval",
-              title: "\u77E5\u8BC6\u68C0\u7D22",
-              query_variable_selector: ["sys", "query"],
-              dataset_ids: [],
-              retrieval_mode: "multiple",
-              multiple_retrieval_config: {},
-              metadata_filtering_mode: "disabled"
-            } });
-            llm.data.context.variable_selector = ["retrieval", "result"];
-            llm.data.prompt_template = [{ role: "system", text: "\u8BF7\u6839\u636E\u4EE5\u4E0B\u77E5\u8BC6\u5E93\u5185\u5BB9\u56DE\u7B54\u7528\u6237\u95EE\u9898\uFF0C\u65E0\u6CD5\u786E\u8BA4\u65F6\u8BF4\u660E\u539F\u56E0\u3002\n{{#context#}}" }];
-            llm.position.x += 320;
-            answer.position.x += 320;
-          } else if (template === "docChat" || template === "webChat") {
-            const file = template === "docChat";
-            graph.nodes[0].data.variables = [{ variable: file ? "document" : "url", label: file ? "\u6587\u6863" : "\u7F51\u5740", type: file ? "file" : "text-input", required: true }];
-            graph.nodes.splice(1, 0, { id: file ? "extract" : "fetch", type: "custom", position: { x: 400, y: 280 }, data: file ? { type: "document-extractor", title: "\u63D0\u53D6\u6587\u672C", variable_selector: ["start", "document"], is_array_file: false, parser: "anydoc" } : {
-              type: "http-request",
-              title: "\u6293\u53D6\u7F51\u9875",
-              method: "get",
-              url: "{{#start.url#}}",
-              authorization: { type: "no-auth", config: null },
-              headers: "",
-              params: "",
-              body: { type: "none", data: [] },
-              timeout: { max_connect_timeout: 0, max_read_timeout: 0, max_write_timeout: 0 }
-            } });
-            llm.data.title = file ? "\u603B\u7ED3" : "\u6574\u7406\u6210\u6458\u8981";
-            llm.data.context = { enabled: false, variable_selector: [] };
-            llm.data.prompt_template = [{ role: "system", text: file ? "\u8BF7\u628A\u4E0B\u9762\u7684\u6587\u6863\u6574\u7406\u6210\u6458\u8981\uFF1A\u5148\u7ED9\u51FA\u4E09\u5230\u4E94\u6761\u8981\u70B9\uFF0C\u518D\u7ED9\u51FA\u4E0D\u8D85\u8FC7\u4E00\u767E\u5B57\u7684\u7ED3\u8BBA\u3002\u4FDD\u7559\u5173\u952E\u6570\u5B57\u4E0E\u4E13\u6709\u540D\u8BCD\uFF0C\u4E0D\u8981\u7F16\u9020\u539F\u6587\u6CA1\u6709\u7684\u5185\u5BB9\u3002\n\n\u6587\u6863\u5185\u5BB9\uFF1A\n{{#extract.text#}}" : "\u8BF7\u628A\u4E0B\u9762\u7684\u7F51\u9875\u5185\u5BB9\u6574\u7406\u6210\u4E00\u4EFD\u4E2D\u6587\u6458\u8981\uFF1A\u5148\u7528\u4E00\u53E5\u8BDD\u8BF4\u660E\u9875\u9762\u4E3B\u9898\uFF0C\u518D\u5217\u51FA\u4E09\u5230\u4E94\u6761\u8981\u70B9\u3002\u9875\u9762\u91CC\u6CA1\u6709\u7684\u4FE1\u606F\u4E0D\u8981\u8865\u5145\u3002\n\n\u7F51\u9875\u5185\u5BB9\uFF1A\n{{#fetch.body#}}" }];
-            llm.position.x += 320;
-            answer.position.x += 320;
-          } else if (template === "blankChat") graph.nodes.splice(1);
-          graph.viewport.zoom = graph.nodes.length > 3 ? 0.7 : 1;
-          graph.edges = graph.nodes.slice(1).map((target, i) => {
-            const source = graph.nodes[i];
-            return {
-              ...graph.edges[0],
-              id: source.id + "-" + target.id,
-              source: source.id,
-              target: target.id,
-              data: { sourceType: source.data.type, targetType: target.data.type }
-            };
-          });
-          return create(doc);
-        }
+        case "create":
+          return create(templateDocument(args));
         case "import":
           return create(cleanDocument(readWorkflowDsl(z25.string().max(8e6).parse(args.source)).raw));
         case "export":
@@ -5664,7 +5814,7 @@ function openStudio(ctx, grant, expire) {
           const local = draft(args.id);
           if (local.hash !== args.hash) fail3("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
           local.document = executable(local);
-          return debugGraph(local, args, grant, request2, runs, resource2, attachSkills, record3, options);
+          return debugGraph(local, args, grant, request2, runs, resource2, attachSkills, record4, options);
         }
         case "stream": {
           const run = runs.get(id2.parse(args.run));
@@ -5715,7 +5865,7 @@ function openStudio(ctx, grant, expire) {
 function mountStudio(ctx, capture, expire) {
   ctx.effect(() => ctx.tools.register({
     name: "zhishu_platform",
-    description: "Operate Zhishu from the Harness conversation. Use the zhishu-platform skill for independent workflow, file, test, run, trace, deployment, resource and knowledge actions. Choose only the operations needed. Publishing, deleting and sharing require interactive confirmation.",
+    description: "Operate Zhishu from the Harness conversation. Use nodes, node_schema and workflow_guide to design and check graphs. Use the zhishu-platform skill for independent workflow, file, test, run, trace, deployment, resource and knowledge actions. Choose only the operations needed. Publishing, deleting and sharing require interactive confirmation.",
     parameters,
     output: { schema: { type: "string" }, render: (_, text3) => [{ type: "text", text: text3 }] },
     async execute(input, exec) {

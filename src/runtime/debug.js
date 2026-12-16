@@ -1,3 +1,4 @@
+import { answerBody, answerMemory, citationRule, knowledgeFields } from './workflow-citation-text.ts'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { workflowGraph, workflowNodeGraph } from './workflow-graph.ts'
@@ -44,7 +45,7 @@ async function model(grant, payload, signal, chunk, images) {
   return { text, usage, ...(payload.json_schema ? { structured_output: JSON.parse(text) } : {}) }
 }
 
-async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history, trace) {
+async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history, trace, refs) {
   const { tool, mcp, workflow } = node.resources
   if (node.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node.timeout_seconds * 1000)])
@@ -76,11 +77,11 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
       })
     }
     workspace.bind(node.resources.skill.map(key => node.skill_assets[key]), available, signal)
-    return agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace)
+    return agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs)
   })
 }
 
-async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace) {
+async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs) {
   const { skill, knowledge = [] } = node.resources
   const render = text => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference) => {
     const mapping = node.variables?.find(item => item.value_selector.join('.') === reference)
@@ -96,11 +97,11 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
     if (item.kind !== 'skill') throw new Error('请选择已安装的技能')
     return 'Skill directory: /workspace/skills/' + node.skill_assets[key].id + '\n' + item.content
   })
-  const system = [render(node.instructions ?? ''), ...instructions].filter(Boolean).join('\n\n')
+  const system = [render(node.instructions ?? ''), ...instructions, knowledge.length ? citationRule : ''].filter(Boolean).join('\n\n')
   const messages = [{ role: 'user', content: [{ type: 'text', text: render(node.task) + '\n' + JSON.stringify(inputs) }] }]
   if (node.context.turns) messages.unshift(...history.slice(-node.context.turns).flatMap(turn=>[
     {role:'user',content:[{type:'text',text:turn.query}]},
-    {role:'assistant',content:[{type:'text',text:turn.answer}]},
+    {role:'assistant',content:[{type:'text',text:answerMemory(turn.answer, knowledge.length > 0)}]},
   ]))
   const params=node.model.completion_params ?? {}
   const prepared = await grant.adapter.prepareCall('zhishu', node.model.name, signal)
@@ -129,7 +130,7 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
       round.text=text
     }
     if (!calls.length) {
-      return { text, steps }
+      return { text:refs.size ? answerBody(text) : text, steps }
     }
     messages.push({ role:'assistant', content: [...(reasoning ? [{type:'reasoning', text:reasoning}] : []),
       { type:'text', text }, ...calls] })
@@ -158,8 +159,9 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
       }
       invoked.elapsed=Date.now()-invoked.started
       invoked.result=result
-      steps.push({ name: call.name, arguments: call.arguments, result })
-      messages.push({ role:'tool', toolCallId: call.id, content: [{ type:'text', text:JSON.stringify(result) }] })
+      const knowledgeResult = call.name === 'knowledge_search' && Array.isArray(result) ? knowledgeFields(result,refs) : null
+      steps.push({ name: call.name, arguments: call.arguments, result, ...knowledgeResult ? {sources:knowledgeResult.sources} : {} })
+      messages.push({ role:'tool', toolCallId: call.id, content: [{ type:'text', text:knowledgeResult ? knowledgeResult.context || JSON.stringify(result.map(item=>item?.content)) : JSON.stringify(result) }] })
       if (Buffer.byteLength(JSON.stringify(messages)) > outputBytes) throw new Error('Agent 上下文过长')
     }
   }
@@ -193,6 +195,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   const controller = new AbortController()
   const signal = AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(300000)])
   const events = []
+  const citationNumbers = new Map()
   const requests=new Map()
   const values=new Map()
   const result = { state: 'running' }
@@ -242,7 +245,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       if(!values.has(execution))values.set(execution,Object.create(null))
       values.get(execution)[key]=value??null
     },
-    inputs, signal, node: root ? args.node : undefined, pool:root ? pool : [], outputBytes, parallelism: 4, iterationItems: 1000,
+    citationNumbers, inputs, signal, node: root ? args.node : undefined, pool:root ? pool : [], outputBytes, parallelism: 4, iterationItems: 1000,
     event:root ? event : (name,data) => {
       if (name.startsWith('NodeRun')) event(name,{...data,node_id:chain.slice(1).join('/') + '/' + data.node_id})
     },
@@ -274,7 +277,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       if (service === 'llm') return await model(grant, payload, abort, chunk, images)
       if (service === 'agent') {
         const data = agentNodeSchema.parse(graph.nodes.find(row => row.id === nodeId).data)
-        return await previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [],trace)
+        return await previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [],trace,citationNumbers)
       }
       throw new Error('请使用平台运行此节点：' + service)
       } catch(e){trace.error=e.message;throw e}

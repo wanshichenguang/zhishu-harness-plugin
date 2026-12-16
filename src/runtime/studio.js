@@ -1,8 +1,9 @@
+import {nodeHelp} from './node-help.js'
 /** Account-scoped workflow drafts, immutable versions and resource installations. */
 import {operate as agentOperation,parameters,toolResult} from './operations.js'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from 'node:fs'
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parseDocument } from 'yaml'
@@ -356,6 +357,52 @@ function openStudio(ctx, grant, expire) {
     if (plan.preview.share) result.template = await plan.publishTemplate()
     return result
   }
+  function templateDocument(args) {
+    const doc = blankWorkflowDocument('advanced-chat', title.parse(args.name))
+    const template=z.enum(['basicChat','agentChat','knowledgeChat','blankChat','webChat','docChat']).default('basicChat').parse(args.template)
+    doc.app.description=z.string().trim().max(400).default('').parse(args.description)
+    const icon = appIcon(args.icon)
+    Object.assign(doc.app,{icon_type:icon.type,icon:icon.value,icon_background:icon.background})
+    const model = doc.workflow.graph.nodes.find(node => node.id === 'llm').data.model
+    model.provider = 'platform'
+    model.name = grant.catalog[0]?.id ?? ''
+    const graph=doc.workflow.graph
+    const [,llm,answer]=graph.nodes
+    if (template==='agentChat') {
+      llm.id='agent'
+      llm.data={type:'dsh-agent',title:'Agent',model,context:{enabled:false,turns:10},instructions:'你是一个乐于助人的助手。回答简洁准确；需要时再使用可用工具，不要臆造工具结果。',task:'{{#sys.query#}}',
+        max_steps:20,timeout_seconds:3600,resources:{skill:[],tool:[],mcp:[],prompt:[],workflow:[]},
+        execution:{environment:'sandbox',sandbox:'platform'}}
+      answer.data.answer='{{#agent.text#}}'
+    } else if (template==='knowledgeChat') {
+      graph.nodes.splice(1,0,{id:'retrieval',type:'custom',position:{x:400,y:280},data:{type:'knowledge-retrieval',
+        title:'知识检索',query_variable_selector:['sys','query'],dataset_ids:[],retrieval_mode:'multiple',
+        multiple_retrieval_config:{},metadata_filtering_mode:'disabled'}})
+      llm.data.context.variable_selector=['retrieval','result']
+      llm.data.prompt_template=[{role:'system',text:'请根据以下知识库内容回答用户问题，无法确认时说明原因。\n{{#context#}}'}]
+      llm.position.x+=320;answer.position.x+=320
+    } else if(template==='docChat'||template==='webChat') {
+      const file=template==='docChat'
+      graph.nodes[0].data.variables=[{variable:file?'document':'url',label:file?'文档':'网址',type:file?'file':'text-input',required:true}]
+      graph.nodes.splice(1,0,{id:file?'extract':'fetch',type:'custom',position:{x:400,y:280},data:file?
+        {type:'document-extractor',title:'提取文本',variable_selector:['start','document'],is_array_file:false,parser:'anydoc'}:
+        {type:'http-request',title:'抓取网页',method:'get',url:'{{#start.url#}}',authorization:{type:'no-auth',config:null},
+          headers:'',params:'',body:{type:'none',data:[]},timeout:{max_connect_timeout:0,max_read_timeout:0,max_write_timeout:0}}})
+      llm.data.title=file?'总结':'整理成摘要'
+      llm.data.context={enabled:false,variable_selector:[]}
+      llm.data.prompt_template=[{role:'system',text:file?
+        '请把下面的文档整理成摘要：先给出三到五条要点，再给出不超过一百字的结论。保留关键数字与专有名词，不要编造原文没有的内容。\n\n文档内容：\n{{#extract.text#}}':
+        '请把下面的网页内容整理成一份中文摘要：先用一句话说明页面主题，再列出三到五条要点。页面里没有的信息不要补充。\n\n网页内容：\n{{#fetch.body#}}'}]
+      llm.position.x+=320;answer.position.x+=320
+    } else if(template==='blankChat') graph.nodes.splice(1)
+    graph.viewport.zoom=graph.nodes.length>3?0.7:1
+    graph.edges=graph.nodes.slice(1).map((target,i)=>{
+      const source=graph.nodes[i]
+      return {...graph.edges[0],id:source.id+'-'+target.id,source:source.id,target:target.id,
+        data:{sourceType:source.data.type,targetType:target.data.type}}
+    })
+    return doc
+  }
   function edit(input){
     const row=input.id?draft(input.id):null
     const source=input.action==='restore'?db.prepare('SELECT doc FROM versions WHERE draft=? AND id=?').get(id.parse(input.id),id.parse(input.version_id))?.doc:input.source
@@ -382,6 +429,9 @@ function openStudio(ctx, grant, expire) {
     async operate(input, signal=grant.controller.signal, exec) {
       check()
       switch (input.action) {
+        case 'nodes':
+        case 'node_schema': return nodeHelp(input,draft)
+        case 'workflow_guide': return {guide:readFileSync(new URL('./skills/zhishu-platform/references/workflows.md',import.meta.url),'utf8')}
         case 'collections': {
           const page = z.number().int().min(1).max(10000).default(1).parse(input.page)
           const result = await request('/knowledge/collections?page_size=50&page=' + page, 'GET', null, signal)
@@ -403,7 +453,7 @@ function openStudio(ctx, grant, expire) {
           dataset_ids:z.array(decimal).min(1).max(10).parse(input.collection_ids) }, request, 200000, signal)
         case 'workflows': return db.prepare('SELECT id,name,hash FROM drafts ORDER BY updated DESC LIMIT 100').all()
         case 'read': return exportWorkflowDsl(draft(input.id).document)
-        case 'template': return exportWorkflowDsl(blankWorkflowDocument('advanced-chat', 'Chatbot'))
+        case 'template': return exportWorkflowDsl(templateDocument({name:input.name||'Chatbot',template:input.kind}))
         case 'models': return grant.catalog.map(({id,name,reasoning,reasoningAliases,maxTokens}) =>
           ({id,name,provider:'platform',reasoning,reasoningAliases,maxTokens}))
         case 'interface': {
@@ -450,52 +500,7 @@ function openStudio(ctx, grant, expire) {
             return { ...info, local: row.id, issue: loadIssues.get(row.id) }
           }),
         }
-        case 'create': {
-          const doc = blankWorkflowDocument('advanced-chat', title.parse(args.name))
-          const template=z.enum(['basicChat','agentChat','knowledgeChat','blankChat','webChat','docChat']).default('basicChat').parse(args.template)
-          doc.app.description=z.string().trim().max(400).default('').parse(args.description)
-          const icon = appIcon(args.icon)
-          Object.assign(doc.app,{icon_type:icon.type,icon:icon.value,icon_background:icon.background})
-          const model = doc.workflow.graph.nodes.find(node => node.id === 'llm').data.model
-          model.provider = 'platform'
-          model.name = grant.catalog[0]?.id ?? ''
-          const graph=doc.workflow.graph
-          const [,llm,answer]=graph.nodes
-          if (template==='agentChat') {
-            llm.id='agent'
-            llm.data={type:'dsh-agent',title:'Agent',model,context:{enabled:false,turns:10},instructions:'你是一个乐于助人的助手。回答简洁准确；需要时再使用可用工具，不要臆造工具结果。',task:'{{#sys.query#}}',
-              max_steps:20,timeout_seconds:3600,resources:{skill:[],tool:[],mcp:[],prompt:[],workflow:[]},
-              execution:{environment:'sandbox',sandbox:'platform'}}
-            answer.data.answer='{{#agent.text#}}'
-          } else if (template==='knowledgeChat') {
-            graph.nodes.splice(1,0,{id:'retrieval',type:'custom',position:{x:400,y:280},data:{type:'knowledge-retrieval',
-              title:'知识检索',query_variable_selector:['sys','query'],dataset_ids:[],retrieval_mode:'multiple',
-              multiple_retrieval_config:{},metadata_filtering_mode:'disabled'}})
-            llm.data.context.variable_selector=['retrieval','result']
-            llm.data.prompt_template=[{role:'system',text:'请根据以下知识库内容回答用户问题，无法确认时说明原因。\n{{#context#}}'}]
-            llm.position.x+=320;answer.position.x+=320
-          } else if(template==='docChat'||template==='webChat') {
-            const file=template==='docChat'
-            graph.nodes[0].data.variables=[{variable:file?'document':'url',label:file?'文档':'网址',type:file?'file':'text-input',required:true}]
-            graph.nodes.splice(1,0,{id:file?'extract':'fetch',type:'custom',position:{x:400,y:280},data:file?
-              {type:'document-extractor',title:'提取文本',variable_selector:['start','document'],is_array_file:false,parser:'anydoc'}:
-              {type:'http-request',title:'抓取网页',method:'get',url:'{{#start.url#}}',authorization:{type:'no-auth',config:null},
-                headers:'',params:'',body:{type:'none',data:[]},timeout:{max_connect_timeout:0,max_read_timeout:0,max_write_timeout:0}}})
-            llm.data.title=file?'总结':'整理成摘要'
-            llm.data.context={enabled:false,variable_selector:[]}
-            llm.data.prompt_template=[{role:'system',text:file?
-              '请把下面的文档整理成摘要：先给出三到五条要点，再给出不超过一百字的结论。保留关键数字与专有名词，不要编造原文没有的内容。\n\n文档内容：\n{{#extract.text#}}':
-              '请把下面的网页内容整理成一份中文摘要：先用一句话说明页面主题，再列出三到五条要点。页面里没有的信息不要补充。\n\n网页内容：\n{{#fetch.body#}}'}]
-            llm.position.x+=320;answer.position.x+=320
-          } else if(template==='blankChat') graph.nodes.splice(1)
-          graph.viewport.zoom=graph.nodes.length>3?0.7:1
-          graph.edges=graph.nodes.slice(1).map((target,i)=>{
-            const source=graph.nodes[i]
-            return {...graph.edges[0],id:source.id+'-'+target.id,source:source.id,target:target.id,
-              data:{sourceType:source.data.type,targetType:target.data.type}}
-          })
-          return create(doc)
-        }
+        case 'create': return create(templateDocument(args))
         case 'import': return create(cleanDocument(readWorkflowDsl(z.string().max(8000000).parse(args.source)).raw))
         case 'export': return exportWorkflowDsl(draft(args.id).document)
         case 'hostHistory': return hosted.history(args,signal)
@@ -696,7 +701,7 @@ function openStudio(ctx, grant, expire) {
 export function mountStudio(ctx, capture, expire) {
   ctx.effect(() => ctx.tools.register({
     name: 'zhishu_platform',
-    description: 'Operate Zhishu from the Harness conversation. Use the zhishu-platform skill for independent workflow, file, test, run, trace, deployment, resource and knowledge actions. Choose only the operations needed. Publishing, deleting and sharing require interactive confirmation.',
+    description: 'Operate Zhishu from the Harness conversation. Use nodes, node_schema and workflow_guide to design and check graphs. Use the zhishu-platform skill for independent workflow, file, test, run, trace, deployment, resource and knowledge actions. Choose only the operations needed. Publishing, deleting and sharing require interactive confirmation.',
     parameters,
     output:{ schema:{type:'string'}, render:(_, text) => [{type:'text',text}] },
     async execute(input, exec) {

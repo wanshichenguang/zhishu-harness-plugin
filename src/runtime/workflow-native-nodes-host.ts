@@ -1,3 +1,4 @@
+import { answerMemory, citationRule, answerBody, knowledgeFields } from './workflow-citation-text.ts'
 /** Prompt rendering, model and HTTP calls for native workflow nodes. */
 import { createRequire } from 'node:module'
 import { Worker } from 'node:worker_threads'
@@ -81,25 +82,44 @@ export async function renderTemplate(template: string, inputs: Fields, ctx: Nati
 export async function modelNode(nodeId: string, d: WorkflowNodeData, ctx: NativeNodeContext): Promise<NativeNodeResult> {
   const model = nodeRecord(d.model), parameters = nodeRecord(model.completion_params ?? {})
   const promptConfig = nodeRecord(d.prompt_config ?? {}), context = nodeRecord(d.context ?? {})
-  const source = context.enabled ? ctx.read(selection(context.variable_selector)) : null
-  const entries = Array.isArray(source) ? source : []
-  const knowledge = entries.length ? entries.map(item => typeof item === 'object' && item && !Array.isArray(item) ? display(item.content) : display(item)).join('\n') : display(source)
-  if (entries.length) {
-    const resources = entries.flatMap(item => item && typeof item === 'object' && !Array.isArray(item) ? [{ ...nodeRecord(item.metadata ?? {}), content: item.content ?? '', title: item.title ?? '' }] : [])
-    if (resources.length) await ctx.event('RetrieverResources', { node_id: nodeId, resources })
+  const resources = new Map<string, Fields>()
+  const sourceRefs = new Map<string, Fields>()
+  const promptRead: NativeNodeContext['read'] = selector => {
+    const value = ctx.read(selector)
+    const [id, key] = selector
+    if (!id || !ctx.citationNumbers || selector.length !== 2) return value
+    const hits = key === 'context' && typeof value === 'string' ? ctx.read([id, 'result']) : value
+    if (!Array.isArray(hits) || !hits.length) return value
+    const fields = knowledgeFields(hits, ctx.citationNumbers)
+    if (!fields.sources.length) return value
+    for (const row of fields.sources) sourceRefs.set(String(row.segment_id), row)
+    for (const item of hits) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const meta = nodeRecord(item.metadata ?? {})
+      if (meta.segment_id) resources.set(String(meta.segment_id), { ...meta, content:item.content ?? '', title:item.title ?? '' })
+    }
+    return fields.context
   }
+  const source = context.enabled ? promptRead(selection(context.variable_selector)) : null
+  const knowledge = Array.isArray(source) ? source.map(item => typeof item === 'object' && item && !Array.isArray(item) ? display(item.content) : display(item)).join('\n') : display(source)
   const prompts = nodeRecords(Array.isArray(d.prompt_template) ? d.prompt_template : [d.prompt_template])
   const messages: Fields[] = []
   for (const prompt of prompts) {
     const text = prompt.edition_type === 'jinja2'
       ? await renderTemplate(String(prompt.jinja2_text || prompt.text || ''), mapped(promptConfig.jinja2_variables, ctx.read), ctx)
-      : substitute(prompt.text, ctx.read).replaceAll('{{#context#}}', () => knowledge)
+      : substitute(prompt.text, promptRead).replaceAll('{{#context#}}', () => knowledge)
     messages.push({ role: prompt.role ?? 'user', content: text })
+  }
+  if (resources.size) await ctx.event('RetrieverResources', { node_id: nodeId, resources: [...resources.values()] })
+  if (sourceRefs.size && !d.structured_output_enabled) {
+    const system = messages.find(message => message.role === 'system')
+    if (system) system.content = display(system.content) + '\n' + citationRule
+    else messages.unshift({ role: 'system', content: citationRule })
   }
   if (ctx.conversation && d.memory) {
     const memory = nodeRecord(d.memory), window = nodeRecord(memory.window ?? {})
     const turns = ctx.conversation.history.slice(-Number(window.size ?? 10))
-    const history = turns.flatMap(turn => [{ role: 'user', content: turn.query }, { role: 'assistant', content: turn.answer }])
+    const history = turns.flatMap(turn => [{ role: 'user', content: turn.query }, { role: 'assistant', content: answerMemory(turn.answer, !!ctx.knowledgeChat) }])
     if (ctx.conversation.summary) history.unshift({ role: 'user', content: 'Summary of the earlier conversation:\n' + ctx.conversation.summary }, { role: 'assistant', content: 'Understood.' })
     const first = messages.findIndex(m => m.role !== 'system')
     messages.splice(first < 0 ? messages.length : first, 0, ...history)
@@ -150,10 +170,10 @@ export async function modelNode(nodeId: string, d: WorkflowNodeData, ctx: Native
   }))
   if (separated) consume('', true)
   return { inputs: { model_provider: model.provider ?? '', model_name: model.name ?? '' },
-    outputs: { text: separated ? fields.text.value : response, reasoning_content: fields.reasoning_content.value,
+    outputs: { text: sourceRefs.size ? answerBody(separated ? fields.text.value : response) : separated ? fields.text.value : response, reasoning_content: fields.reasoning_content.value,
     usage: result.usage ?? {}, ...(result.structured_output ? { structured_output: result.structured_output } : {}) },
     processData: { model_provider: model.provider ?? '', model_name: model.name ?? '', model_mode: model.mode ?? 'chat',
-      prompts: messages } }
+      prompts: messages, ...(sourceRefs.size ? { citationSources: [...sourceRefs.values()] } : {}) } }
 }
 
 function pairs(value: unknown, ctx: NativeNodeContext): [string, string][] {

@@ -1,0 +1,53 @@
+# 工作流搭建与验收
+
+主聊天 Agent 可以按任务组合工具。把用户的一句话转成可观察的结果，明确谁使用、真实输入在哪里、交付格式、不能猜测的事实、出错时给用户什么反馈。优先采用可逆默认值。必要的业务规则、真实服务授权或验收样本缺失时，说明哪部分尚未验证。
+
+## 从当前安装版取配置
+
+以下 JSON 传给 zhishu_platform。nodes 返回节点目录。node_schema 的 defaults 是新节点默认值，issues 表示还需补充的配置。options 可试算动态输出。传草稿 id 时以实际图为准，加 node 查看可用变量和引用类型，用 draft 查看保存值。不要把默认参数当成账号拥有的模型或资源。
+
+```json
+{"action":"node_schema","kind":"code","options":{"outputs":{"amount":{"type":"number"}}}}
+```
+
+```json
+{"action":"node_schema","kind":"llm","options":{"structured_output_enabled":true,"structured_output":{"schema":{"type":"object","properties":{"amount":{"type":"number"}}}}}}
+```
+
+模板和实际创建页共用定义。template 传 kind 得到完整 YAML，保留版本、坐标、节点 id、边端口和用户已有配置。models 给出实际可选模型和思考档位。collections、resources、workflows、interface 分别查询库、能力和子工作流的真实标识及接口。validate 可对完整 source 预检。patch_node 只在 data 第一层合并，修改 model 等嵌套字段需带回要保留的项。使用最新 hash，冲突时读取并比较双方变动。
+
+## 节点选型和数据
+
+| 节点 | 配置及读入 | 输出及注意事项 |
+| --- | --- | --- |
+| start | variables 定义文本、数字、选择、文件、文件列表等，required 控制必填 | 以变量名暴露字段。聊天消息是 sys.query，附件区图片是 sys.files |
+| knowledge-retrieval | query_variable_selector 可选 ["sys","query"]，dataset_ids 使用字符串数组 | result 保留完整记录，context 为编号正文，sources 用于定位，diagnostics 用于排查 |
+| llm | model 取实际目录。用 prompt_template 写角色和指令。context.enabled 开启时让 variable_selector 指向检索节点 result，提示词引用 {{#context#}} | text、usage、reasoning_content 和可选 structured_output。机器判断应校验结构化字段 |
+| dsh-agent | task 描述结果，instructions 限定业务依据，直接插入上游引用。resources 只挂载需要的能力，knowledge 为库 ID 数组 | 使用 text。工具结果及费用查运行记录。多步任务设置 max_steps、timeout_seconds 和停止条件 |
+| if-else | 每个 case_id 和 false 各接一条 sourceHandle 出边，条件配置 variable_selector、comparison_operator、value | result 是是否命中，selected_case_id 在兜底时为空。覆盖每个出口 |
+| variable-aggregator | variables 按优先级排列同类型的分支选择器 | output 或组名.output，适合互斥分支汇合 |
+| template-transform | variables 将名称绑定到 value_selector，template 使用 Jinja | output 是字符串，适合格式固定的报告 |
+| code | variables 和 main 形参同名，outputs 为返回对象各键声明类型 | 优先用于确定性计算、去重和校验。不要把不可信输入拼成可执行代码 |
+| document-extractor | variable_selector 选文件或文件列表，多文件开启 is_array_file | text 对应字符串或字符串数组，空文本和无法解析应有反馈 |
+| http-request | method、url、params、headers、body、timeout 和 retry_config | 先判断 status_code 再解析 body。headers 是对象。写操作超时先核对是否已执行 |
+| workflow-call | interface 给出真实 inputs、outputs，绑定 value_selector | 复用已有工作流。调用方应明确缺失输入、下游失败和循环依赖的处理 |
+| iteration | iterator_selector 取数组，子图从 iteration-start 开始。item、index 属于容器，output_selector 指向子图实际输出 | output 是数组。考虑空列表、部分失败和并发限制 |
+| loop | loop_variables 定义状态，loop-start 开始，break_conditions 与 loop_count 控制结束 | 按变量名输出。检查状态是否在循环中推进 |
+| assigner | items 指定目标、写入方式及值，变量来源使用选择器 | 写状态，后续读取目标本身 |
+| loop-end | 仅在循环子图内用于提前结束 | 不接后继节点 |
+| answer | answer 使用 {{#节点ID.字段#}}。对话中直接引用回答模型 text | 正文由平台关联来源。不要拼参考清单或把历史编号当成本轮证据 |
+| end | 普通非对话图的 outputs 映射 | 智枢对话应用用 answer |
+
+## 可复用的交付方法
+
+知识问答可取 knowledgeChat 模板，绑定真实库和模型，分别测试命中、无依据、问题改写及连续追问。空结果应明确缺少材料。需要引用时直接把检索结果交给回答模型，避免代码改成没有来源绑定的纯文本。多库可在同一个检索节点选择。节点结果有分数不代表回答事实正确，核对原文。
+
+文件审查可用 docChat 起步，files 传工作区文件和开始节点变量，抽取后先校验内容。金额、数量、是否缺项等确定性判断可用代码或条件节点，模型负责解释和结构化抽取。测试正常文件、空文件、同名记录、缺字段、单位不一致和边界值。没有实际运行证据时只标为待测。
+
+运行可传 inputs、files、history。子节点调试可传 node 与 pool。读代理任务的运行状态时复用同一个 run_id，避免重复执行。trace 指定 node 检查首个偏离预期的输入输出。evaluate 对已记录的结果执行断言。对已知不通过的样本，保留原记录，修复后用同样输入复测并检查曾通过的样本。按风险和用户预算决定迭代次数。
+
+```json
+{"action":"evaluate","id":"草稿 UUID","run_id":"运行 UUID","checks":[{"path":["outputs","answer"],"op":"contains","value":"缺少材料"},{"path":["outputs","answer"],"op":"excludes","value":"参考来源"}]}
+```
+
+用户需要成品时交付可打开的工作流、使用方式、已验证样例与版本、已知限制。区分本地运行、托管和公开分享。用户希望上线时先检查 publish_plan 和依赖，再按授权选择范围。在允许的范围内验证实际访问、上传、权限、失败提示和连续会话。

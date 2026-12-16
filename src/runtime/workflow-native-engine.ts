@@ -14,6 +14,8 @@ type Position = { nodeId: string; index: number }
 
 /** Inputs and callback services available to an individual graph node. */
 export interface NativeNodeContext {
+  citationNumbers?: Map<string, number>
+  knowledgeChat?: boolean
   inputs: Fields
   signal: AbortSignal
   executionId: string
@@ -39,6 +41,7 @@ export interface NativeNodeResult {
 
 /** Model, tool and record owners supplied by the platform runner. */
 export interface NativeGraphOptions {
+  citationNumbers?: Map<string, number>
   observeInput?: (execution:string, key:string, value:JsonValue|undefined) => void
   inputs: Fields
   system?: Fields
@@ -109,6 +112,9 @@ class Slots {
  */
 export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphOptions): Promise<Fields> {
   options.signal.throwIfAborted()
+  const citationNumbers = options.citationNumbers ?? new Map<string, number>()
+  const knowledgeChat = graph.nodes.some(n => n.data.type === 'knowledge-retrieval' ||
+    n.data.type === 'dsh-agent' && !!(n.data.resources as { knowledge?: unknown[] } | undefined)?.knowledge?.length)
   const root = new Variables()
   root.set('env', Object.fromEntries((options.environment ?? []).map(v => [v.name, v.value])))
   root.set('sys', { files: options.files ?? [], ...options.system })
@@ -183,6 +189,7 @@ export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphO
       for (let attempt = 0; ; attempt++) {
         let exposed = false
         const ctx: NativeNodeContext = {
+          knowledgeChat, ...(graph.citationsEnabled === false ? {} : { citationNumbers }),
           inputs: options.inputs, executionId, attempt, signal: nodeSignal, outputBytes: options.outputBytes,
           ...options.workspace !== undefined ? { workspace: options.workspace } : {},
           ...options.files ? { files: options.files } : {}, ...options.conversation ? { conversation: options.conversation } : {},

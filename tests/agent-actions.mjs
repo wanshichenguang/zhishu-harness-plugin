@@ -58,6 +58,34 @@ globalThis.fetch=async(url,options)=>{
 }
 try{
   assert.equal(tool.name,'zhishu_platform')
+  const catalog=await call('nodes')
+  for(const {type} of catalog){
+    const spec=await call('node_schema',{kind:type})
+    assert.equal(spec.type,type)
+    assert.ok(spec.usage && spec.defaults)
+  }
+  assert((await call('workflow_guide')).guide.includes('knowledge-retrieval'))
+  const custom=await call('node_schema',{kind:'code',options:{outputs:{amount:{type:'number'}}}})
+  assert.deepEqual(custom.outputs,[{name:'amount',type:'number'}])
+  const kb=parse(await call('template',{kind:'knowledgeChat'}))
+  assert(kb.workflow.graph.nodes.some(n=>n.data.type==='knowledge-retrieval'))
+  const branch=parse(await call('template',{kind:'blankChat',name:'Route'}))
+  const route=branch.workflow.graph
+  const add=(id,data)=>route.nodes.push({id,position:{x:300,y:100},type:'custom',data:{title:id,...data}})
+  add('check',{type:'if-else',cases:[{case_id:'yes',logical_operator:'and',conditions:[
+    {variable_selector:['sys','query'],comparison_operator:'contains',value:'invoice'}]}]})
+  add('match',{type:'answer',answer:'invoice'})
+  add('fallback',{type:'answer',answer:'other'})
+  route.edges=[['start','source','check'],['check','yes','match'],['check','false','fallback']].map(([source,sourceHandle,target])=>
+    ({id:source+target,type:'custom',source,sourceHandle,target,targetHandle:'target'}))
+  const routeDraft=await call('create',{source:stringify(branch)})
+  const routeSchema=await call('node_schema',{id:routeDraft.id,node:'check'})
+  assert.equal(routeSchema.inputs[0].type,'string')
+  assert(routeSchema.outputs.some(v=>v.name==='selected_case_id'))
+  for(const query of ['invoice','other']){
+    const response=await call('run',{id:routeDraft.id,inputs:{'sys.query':query}})
+    assert.equal(response.outputs.answer,query)
+  }
   const doc=parse(await call('template'))
   const graph=doc.workflow.graph
   graph.nodes.splice(1,1)

@@ -12,9 +12,13 @@ export function previewEvidence(graph, events, answer, enabled) {
     return node?.type === 'answer' ? workflowTextReferences(node.answer).map(([id]) => id) : []
   }))
   const hits = new Map()
-  const context = new Set()
-  let footer = '', numbered
-  function remember(hit, used) {
+  const sources = new Map()
+  function include(rows) {
+    for (const row of rows ?? []) {
+      if (Number.isInteger(row.ref) && row.ref > 0 && row.ref <= 50) sources.set(row.ref, key(row))
+    }
+  }
+  function remember(hit) {
     const meta = hit?.metadata
     if (!meta?.dataset_id || !meta.document_id || !meta.segment_id || typeof hit.content !== 'string') return
     const id = key(meta)
@@ -25,44 +29,23 @@ export function previewEvidence(graph, events, answer, enabled) {
       position:Number(meta.segment_position) || undefined, content:hit.content,
       topics:Array.isArray(topics) ? [...new Set(topics.filter(topic => typeof topic === 'string' && topic))].slice(0,4) : [],
     })
-    if (used) context.add(id)
   }
   for (const { data } of finished) {
     const node = nodes.get(data.node_id)
-    const out = data.node_run_result?.outputs
-    if (node?.type === 'knowledge-retrieval' && Array.isArray(out?.result)) {
-      for (const hit of out.result) remember(hit, false)
+    const result = data.node_run_result
+    if (node?.type === 'knowledge-retrieval' && Array.isArray(result?.outputs?.result)) {
+      result.outputs.result.forEach(remember)
     }
     if (!refs.has(data.node_id)) continue
-    if (node?.type === 'dsh-agent' && Array.isArray(out?.steps)) {
-      for (const step of out.steps) {
-        if (step.name === 'knowledge_search' && Array.isArray(step.result)) {
-          for (const hit of step.result) remember(hit, true)
-        }
+    if (node?.type === 'llm') include(result?.process_data?.citationSources)
+    if (node?.type === 'dsh-agent') {
+      for (const step of result?.outputs?.steps ?? []) {
+        if (step.name !== 'knowledge_search' || !Array.isArray(step.result)) continue
+        step.result.forEach(remember)
+        include(step.sources)
       }
     }
-    const suffix = typeof out?.references === 'string' && out.references.trim()
-    if (suffix && answer.trimEnd().endsWith(suffix) && Array.isArray(out.sources)) {
-      numbered = out.sources
-      footer = suffix
-    }
   }
-  if (numbered?.length) {
-    if (numbered.length > 50) return
-    const items = new Map()
-    for (const row of numbered) {
-      const ref = row?.ref, hit = hits.get(key(row))
-      if (!hit || !Number.isInteger(ref) || ref < 1 || ref > 50 || items.has(ref) || !footer.includes('['+ref+']')) return
-      items.set(ref, { ...hit, ref, route:typeof row.route_labels === 'string' ? row.route_labels.slice(0,150) : '' })
-    }
-    return { items:[...items.values()].sort((a,b)=>a.ref-b.ref), footer }
-  }
-  for (const { name, data } of events) {
-    if (name !== 'RetrieverResources' || !refs.has(data.node_id)) continue
-    for (const resource of data.resources) {
-      const id = key(resource)
-      if (hits.get(id)?.content === resource.content && hits.has(id)) context.add(id)
-    }
-  }
-  if (context.size) return { items:[...context].slice(0,50).map((id,index)=>({ ...hits.get(id), ref:index+1 })), footer:'' }
+  const items = [...sources].sort(([a],[b])=>a-b).flatMap(([ref,id])=>hits.has(id)?[{ ...hits.get(id), ref }]:[])
+  if (items.length) return { items }
 }

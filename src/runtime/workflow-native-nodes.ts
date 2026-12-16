@@ -1,3 +1,4 @@
+import { knowledgeFields } from './workflow-citation-text.ts'
 /** Dify node execution over an isolated workflow variable pool. */
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -155,7 +156,8 @@ export async function executeNativeNode(node: WorkflowGraph['nodes'][number], ct
         config: nodeRecord(d.multiple_retrieval_config ?? {}), metadata_filtering_mode: String(d.metadata_filtering_mode ?? 'disabled'),
         metadata_filtering_conditions: { logical_operator: filter.logical_operator ?? 'and', conditions: nodeRecords(filter.conditions).map(i => ({ ...i, value: dynamic(i.value ?? null, read) })) },
         metadata_model: nodeRecord(d.metadata_model_config ?? {}).name ?? null }))
-      return { inputs: { query }, outputs: { result: result.result ?? [] } }
+      const hits = Array.isArray(result.result) ? result.result : []
+      return { inputs: { query }, outputs: { result: hits, ...knowledgeFields(hits) } }
     }
     default: throw new Error(`Unsupported workflow node: ${d.type}`)
   }

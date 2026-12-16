@@ -7,7 +7,7 @@ import {exportWorkflowDsl} from './workflow-dsl.ts'
 
 const runActions=['run','result','logs','trace','costs','cancel','evaluate']
 const actions=[
-  'collections','wiki','search','models','workflows','hosted','interface','template','resources','read','create',
+  'nodes','node_schema','workflow_guide','collections','wiki','search','models','workflows','hosted','interface','template','resources','read','create',
   'draft','update','patch_node','validate','copy','versions','restore','delete','publish_plan','publish','host_history','host_read','host_restore','host_change',
   ...runActions,'knowledge_config','collection','collection_create','collection_update','collection_references','collection_share',
   'collection_unshare','collection_delete','wiki_configure','wiki_overview','documents','document','document_preview',

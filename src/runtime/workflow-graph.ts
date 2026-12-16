@@ -15,11 +15,11 @@ const VALUE_TYPES = ['string', 'number', 'boolean', 'object', 'array[string]', '
 const conversationVariable = z.object({ name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(255), value_type: z.enum(VALUE_TYPES),
   value: z.json().optional() }).loose()
 const schema = z.object({ kind: z.literal('app'), version: z.literal('0.7.0'), app: z.object({ mode: z.enum(['workflow', 'advanced-chat']) }),
-  workflow: z.object({ conversation_variables: z.array(conversationVariable).max(100).optional(),
+  workflow: z.object({ features: z.object({ retriever_resource: z.object({ enabled:z.boolean().optional() }).nullish() }).nullish(), conversation_variables: z.array(conversationVariable).max(100).optional(),
     graph: z.object({ nodes: z.array(node).min(2).max(100),
       edges: z.array(z.object({ source: z.string(), target: z.string(), sourceHandle: z.string().nullish() }).loose()).max(100) }) }) })
 /** Validated graph, frozen into the run's durable source snapshot. */
-export type WorkflowGraph = z.infer<typeof schema>['workflow']['graph']
+export type WorkflowGraph = z.infer<typeof schema>['workflow']['graph'] & { citationsEnabled?: boolean }
 type GraphNode = WorkflowGraph['nodes'][number]
 function bindAgentText(item: GraphNode): void {
   const data = item.data
@@ -149,7 +149,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
     for (const child of saved.nodes) if (ownerOf(child) === id
       && Object.values(CONTAINERS).includes(child.data.type)) active.add(child.id)
   }
-  const graph = { nodes: saved.nodes.filter(item => active.has(item.id)),
+  const graph = { ...(parsed.workflow.features?.retriever_resource?.enabled === false ? { citationsEnabled:false } : {}), nodes: saved.nodes.filter(item => active.has(item.id)),
     edges: saved.edges.filter(edge => active.has(edge.source) && active.has(edge.target)) }
   const conversation = new Set((parsed.workflow.conversation_variables ?? []).map(item => item.name))
   const errors: string[] = []
