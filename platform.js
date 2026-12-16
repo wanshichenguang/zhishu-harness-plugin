@@ -94,6 +94,8 @@ export function platformRoute(capture, expire) {
         }
         if (location.endsWith('/chat-ticket') || location.endsWith('/gallery-ticket')) {
           const url = new URL('/chatbot/' + location.split('/')[2],grant.base)
+          // Bypass pre-revalidation HTML already cached in existing Electron profiles.
+          url.searchParams.set('view','evidence')
           if (!/^[A-Za-z0-9_-]{43}$/.test(result.data?.ticket)) return new Response(null,{status:502})
           url.hash = (location.endsWith('/gallery-ticket')?'gallery_ticket=':'zhishu-chat=') + result.data.ticket
           return Response.json({url:url.href},{headers})

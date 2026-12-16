@@ -56,9 +56,23 @@ export function Menu({ anchor, open, onClose, children }) {
 export const MenuItemButton = ({ danger, disabled, onSelect, children }) =>
   <button type="button" role="menuitem" disabled={disabled} data-danger={danger} onClick={onSelect}>{children}</button>
 
-export function MarkdownText({ text, pathImages }) {
+export function MarkdownText({ text, pathImages, evidence, selectSource }) {
   const html = useMemo(() => {
     const md = new MarkdownIt({ html: false })
+    let inLink = false
+    if (evidence) {
+      const refs = new Set(evidence.items.map(item => item.ref))
+      md.renderer.rules.link_close = (tokens, i, options, env, renderer) => {
+        inLink = false
+        return renderer.renderToken(tokens, i, options)
+      }
+      md.renderer.rules.text = (tokens, i) => {
+        const value = md.utils.escapeHtml(tokens[i].content)
+        if (inLink) return value
+        return value.replace(/\[([1-9]\d?)\]/g,(label,n)=>refs.has(Number(n))
+          ? '<button type="button" class="zs-cite" data-ref="'+n+'">'+label+'</button>' : label)
+      }
+    }
     md.renderer.rules.image = (tokens, i) => {
       const raw = tokens[i].attrGet('src') || ''
       const src = pathImages ? pathImages.resolve(raw) : raw
@@ -68,6 +82,7 @@ export function MarkdownText({ text, pathImages }) {
         ? '<img alt="' + alt + '" src="' + src + '">' : alt
     }
     md.renderer.rules.link_open = (tokens, i, options, env, renderer) => {
+      if (evidence) inLink = true
       const href = tokens[i].attrGet('href')
       if (!/^https?:\/\//i.test(href)) tokens[i].attrSet('href', '#')
       tokens[i].attrSet('rel', 'noopener noreferrer')
@@ -75,6 +90,8 @@ export function MarkdownText({ text, pathImages }) {
       return renderer.renderToken(tokens, i, options)
     }
     return md.render(text)
-  }, [text, pathImages])
-  return <div className="zs-markdown" dangerouslySetInnerHTML={{ __html: html }}/>
+  }, [text, pathImages, evidence])
+  return <div className="zs-markdown" onClick={event=>{
+    if(event.target.dataset.ref) selectSource?.(Number(event.target.dataset.ref))
+  }} dangerouslySetInnerHTML={{ __html: html }}/>
 }

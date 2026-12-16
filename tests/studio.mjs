@@ -113,11 +113,13 @@ try {
   graph.nodes.push(lookup('raw', ['sys','query']), lookup('rewritten', ['llm','text']),
     {id:'merge',type:'custom',position:{x:600,y:200},data:{type:'code',title:'Merge',code_language:'python3',
       code:'def main(raw, rewritten):\n    return {"result": raw[0]["content"] + rewritten[0]["content"]}',
-      outputs:{result:{type:'string'}}, variables:['raw','rewritten'].map(variable => ({variable,value_selector:[variable,'result']}))}})
-  graph.nodes.find(n=>n.id==='answer').data.answer = '{{#merge.result#}}'
+      outputs:{result:{type:'string'},references:{type:'string'},sources:{type:'array[object]'}}, variables:['raw','rewritten'].map(variable => ({variable,value_selector:[variable,'result']}))}})
+  graph.nodes.find(n=>n.id==='answer').data.answer = '{{#merge.result#}}\n{{#merge.references#}}'
   graph.edges = [['start','llm'],['start','raw'],['llm','rewritten'],['raw','merge'],['rewritten','merge'],['merge','answer']]
     .map(([source,target])=>({source,target,id:source+'-'+target,sourceHandle:'source',targetHandle:'target',type:'custom'}))
   const version = await call('save',{id:parallel.id,hash:parallel.hash,document:parallel.document})
+  const evidenceKey=segment=>({dataset_id:'12',document_id:'7',segment_id:segment,document_name:'manual.pdf'})
+  let missingHit=false
   const seen = new Set()
   const both = Promise.withResolvers()
   globalThis.fetch = async (url, {body}) => {
@@ -126,19 +128,30 @@ try {
       seen.add(data.query)
       if (seen.size === 2) both.resolve()
       await Promise.race([both.promise,delay(500,undefined,{ref:false}).then(()=>assert.fail('Retrieval serialized'))])
-      return Response.json({code:0,data:{items:[{content:data.query}]}})
+      return Response.json({code:0,data:{items:[{content:data.query,metadata:{
+        ...evidenceKey(data.query==='original'?'449':'455'),wiki:{topics:['Guide']}}}]}})
     }
     assert(url.endsWith('/code/execute'))
     assert.equal(data.language,'python3')
     assert.equal(data.inputs.raw[0].content,'original')
     assert.equal(data.inputs.rewritten[0].content,'rewrite')
-    return Response.json({code:0,data:{outputs:{result:'originalrewrite'},logs:''}})
+    return Response.json({code:0,data:{outputs:{result:'originalrewrite',references:'[3] manual.pdf\n[4] manual.pdf',
+      sources:[{ref:4,...evidenceKey(missingHit?'777':'455')},{ref:3,...evidenceKey('449')}]},logs:''}})
   }
   adapter.prepareCall = async () => ({async *stream(){yield {type:'text-delta',text:'rewrite'}}})
   const parallelRun = await call('debug',{id:parallel.id,...version,inputs:{'sys.query':'original'}})
   report=await readRun(parallelRun)
   assert.equal(report.state,'succeeded',report.error)
-  assert.equal(report.outputs.answer,'originalrewrite')
+  assert.equal(report.outputs.answer,'originalrewrite\n[3] manual.pdf\n[4] manual.pdf')
+  assert.deepEqual(report.evidence.items.map(item=>[item.ref,item.segment,item.content,item.topics]),
+    [[3,'449','original',['Guide']],[4,'455','rewrite',['Guide']]])
+  missingHit=true
+  const debugAgain=async saved=>readRun(await call('debug',{id:parallel.id,...saved,inputs:{'sys.query':'original'}}))
+  assert.equal((await debugAgain(version)).evidence,undefined)
+  missingHit=false
+  parallel.document.workflow.features.retriever_resource={enabled:false}
+  const disabled=await call('save',{id:parallel.id,hash:version.hash,document:parallel.document})
+  assert.equal((await debugAgain(disabled)).evidence,undefined)
   console.log('Parallel retrieval and code join verified')
   const content = JSON.stringify({mcpServers:{qa:{url:'platform://qa',authentication:'platform'}}})
   let requests=0, published

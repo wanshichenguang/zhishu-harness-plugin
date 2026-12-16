@@ -37,7 +37,7 @@ export function chatFeatures(document: EditorDocument): ChatFeatures {
     questions: strings(features.suggested_questions),
     upload: { enabled: upload.enabled === true, kinds: Array.isArray(upload.allowed_file_types) ? strings(upload.allowed_file_types) : ['image'],
       limit: typeof upload.number_limits === 'number' ? upload.number_limits : 3 },
-    citations: record(features.retriever_resource).enabled === true }
+    citations: record(features.retriever_resource).enabled !== false }
 }
 
 /** Props of the features panel. */

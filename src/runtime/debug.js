@@ -6,6 +6,7 @@ import { bindHttp, httpNode } from './http.js'
 import { platformWorkflowSource } from './workflow-publication.ts'
 import { runNativeGraph } from './workflow-native-engine.ts'
 import { searchKnowledge } from './workflow-knowledge.ts'
+import { previewEvidence } from './evidence.js'
 import { agentNodeSchema } from './workflow-agent.ts'
 import { withMcp } from './mcp.js'
 import { previewWorkspace } from './workspace.js'
@@ -287,6 +288,8 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   }).then(outputs => {
     signal.throwIfAborted()
     Object.assign(result, { state: 'succeeded', outputs })
+    if (!args.node) result.evidence = previewEvidence(graph, events, outputs.answer,
+      local.document.workflow.features?.retriever_resource?.enabled !== false)
   }).catch(error => {
     Object.assign(result, { state: controller.signal.aborted ? 'cancelled' : 'failed',
       error: signal.aborted ? (controller.signal.aborted ? '' : '运行超时') : String(error.message).slice(0, 500) })

@@ -205,7 +205,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
   </details>
   const fields = doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []
   const stream = progress.stream??''
-  const current = { traces, state:progress.state, text:outputText(progress.outputs) || stream,
+  const current = { traces, state:progress.state, text:outputText(progress.outputs) || stream, evidence:progress.evidence,
     error:progress.error, warning:progress.warning, waiting:progress.approvals?.length }
   const approvals = (run && progress.approvals?.map(item => <section className="zs-interaction" key={item.id}>
             <strong>{t('reviewCommand')}</strong><pre>{item.command}</pre>

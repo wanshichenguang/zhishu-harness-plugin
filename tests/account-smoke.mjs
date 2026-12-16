@@ -121,6 +121,7 @@ const server = createServer(async (req, res) => {
   if (path.startsWith('/workflow-apps/'+app.id+'/conversations?')) return reply({items:[{id:app.id,title:'QA history',updated_at:new Date().toISOString()}]})
   if (path === '/workflow-apps/'+app.id+'/conversations/'+app.id) return reply({items:[{
     id:app.id,conversation_id:app.id,state:'succeeded',can_continue:true,inputs:{'sys.query':'QA request'},outputs:{answer:'Workflow complete'},
+    evidence:{footer:'',items:[{ref:1,name:'Example.pdf',segment:'41',document:'23',dataset:'12',topics:['Topic'],content:'Hosted excerpt',position:1}]},
     steps:[{title:'QA step',state:'succeeded'}],activity:{0:[{role:'tool',content:'QA tool response'}]}
   }]})
   if (path === '/workflow-apps/' + app.id) return reply(app)
@@ -189,6 +190,11 @@ const server = createServer(async (req, res) => {
       : { topics: [{ title: 'QA topic', documents: 1, citations: 1 }] },
   })
   if (path === '/knowledge/search') {
+    if (JSON.parse(data).query === 'QA sources') return reply({items:[1,2].map(i=>({
+      content:'Excerpt '+i, title:'Example.pdf',
+      metadata:{document_name:'Example.pdf',dataset_id:'12',document_id:'23',segment_id:String(40+i),
+        segment_position:i,wiki:{topics:['Shared topic','Topic '+i]}}
+    }))})
     assert.deepEqual(JSON.parse(data).collection_ids, ['12'])
     return reply({ items: [{ id: '2', score: 0.97, content: 'QA retrieval match', name: 'QA.md', child_chunks: [], asset_ids: [] }] })
   }
@@ -232,6 +238,10 @@ const server = createServer(async (req, res) => {
   assert(body.stream && body.model === 'qa' && req.headers['idempotency-key'])
   chats++
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  if(JSON.stringify(body.messages).includes('Excerpt 1')) {
+    res.write('data: '+JSON.stringify({choices:[{delta:{content:'Evidence [2] and `[1]`'}}]})+'\n\n')
+    return res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  }
   if(previewTurns===1 && JSON.stringify(body.messages).includes('Test preview')) {
     streamTable=content=>res.write('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n')
     streamTable('**Preview streaming**\n\n')
@@ -517,6 +527,8 @@ try {
   await exact('Example chatbot').click()
   const hosted = page.locator('.zs-hosted')
   const web=hosted.frameLocator('iframe')
+  await hosted.locator('iframe').waitFor()
+  assert.equal(new URL(await hosted.locator('iframe').getAttribute('src')).searchParams.get('view'),'evidence')
   if(chatBuild) {
     await web.locator('.shared-dock textarea').fill('QA request')
     await web.locator('.shared-dock textarea').press('Enter')
@@ -527,6 +539,9 @@ try {
     await web.getByText('QA history',{exact:true}).click()
     await web.locator('.shared-node-steps summary').first().click()
     await web.getByText('QA step',{exact:true}).waitFor()
+    await web.locator('.evidence-doc').getByText('[1]').click()
+    await web.getByText('Hosted excerpt',{exact:true}).waitFor()
+    await page.keyboard.press('Escape')
     await page.evaluate(()=>{
       const click=HTMLAnchorElement.prototype.click
       HTMLAnchorElement.prototype.click=function() {
@@ -797,6 +812,26 @@ try {
   await page.keyboard.press('Escape')
   await page.getByText('QA.md', { exact: false }).first().click()
   await page.locator('.zs-markdown td').getByText('Widget').first().waitFor()
+  await tab('工作流')
+  await exact('新建工作流').click()
+  await exact('知识库问答').click()
+  await page.getByLabel('工作流名称').fill('QA sources')
+  await exact('确认').click()
+  await studio.locator('.react-flow__node[data-id="retrieval"]').click()
+  await studio.locator('select').filter({has:page.locator('option[value="12"]')}).first().selectOption('12')
+  await studio.getByText('预览',{exact:true}).click()
+  await preview.locator('.zs-write textarea').fill('QA sources')
+  await preview.locator('.zs-write textarea').press('Enter')
+  await preview.locator('button.zs-cite').filter({hasText:'[2]'}).click()
+  const sourcePanel=preview.locator('.zs-cite-panel')
+  await sourcePanel.getByText('Excerpt 2',{exact:true}).waitFor()
+  assert.equal(await preview.locator('.zs-cite').count(),1)
+  assert.equal(await preview.locator('.zs-cite-doc').count(),1)
+  await sourcePanel.locator('.zs-topic-tree').getByText('Shared topic').click()
+  await sourcePanel.locator('.zs-cite-links').last().getByText('[1]').click()
+  await sourcePanel.getByText('Excerpt 1',{exact:true}).waitFor()
+  await page.keyboard.press('Escape')
+  await studio.locator('.zs-bar').getByRole('button',{name:'返回',exact:true}).click()
   console.log('workflow, gallery, market and knowledge verified')
   await exact('新会话').click()
   await exact('请选择模型').or(exact('Zhishu Sample')).first().waitFor()
