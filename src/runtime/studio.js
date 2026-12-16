@@ -1,4 +1,5 @@
 /** Account-scoped workflow drafts, immutable versions and resource installations. */
+import {operate as agentOperation,parameters,toolResult} from './operations.js'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from 'node:fs'
@@ -150,12 +151,13 @@ function openStudio(ctx, grant, expire) {
     try { bindSkill(row.id, JSON.parse(row.info), row.content) }
     catch (error) { loadIssues.set(row.id, error.message) }
   }
-  async function request(path, method, body, signal = grant.controller.signal) {
+  async function request(path, method, body, signal = grant.controller.signal, stream=false) {
     const result = await fetch(grant.base + path, { method, redirect: 'error',
       signal: AbortSignal.any([signal, grant.controller.signal, AbortSignal.timeout(90000)]),
       headers: { Authorization: 'Bearer ' + grant.token, 'Content-Type': 'application/json' },
       body: body == null ? undefined : JSON.stringify(body) })
     if (result.status === 401) { await expire(grant); throw new PlatformError(401, '请重新登录') }
+    if(stream&&result.ok)return result.body
     const data = await result.json()
     check()
     if (!result.ok || data.code !== 0) throw new PlatformError(result.ok ? 422 : result.status,
@@ -350,12 +352,34 @@ function openStudio(ctx, grant, expire) {
     const current=existing?published.id:published.current_version_id??published.version?.id
     saveVersion(url)
     if(appId&&current)hosted.bind(local.id,appId,current,local.hash)
-    const result = { version, url, state: published.review_state, current, access:existing?.access??access }
+    const result = { version, url, state: published.review_state, app_id:appId, current, access:existing?.access??access }
     if (plan.preview.share) result.template = await plan.publishTemplate()
     return result
   }
+  function edit(input){
+    const row=input.id?draft(input.id):null
+    const source=input.action==='restore'?db.prepare('SELECT doc FROM versions WHERE draft=? AND id=?').get(id.parse(input.id),id.parse(input.version_id))?.doc:input.source
+    if(input.action==='restore'&&!source)fail('未找到本地版本')
+    const document=source!==undefined?cleanDocument(readWorkflowDsl(z.string().min(1).max(200000).parse(source)).raw):row?.document
+    if(!document)fail('请提供工作流 YAML 或草稿 ID')
+    const compiled=expandCalls(structuredClone(document),key=>draft(key).document,row?[row.id]:[])
+    workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)),{},false,'save')
+    const hash=workflowDocumentHash(document)
+    if(input.action==='validate')return {valid:true,hash,nodes:compiled.workflow.graph.nodes.length}
+    if(!row||!source||row.hash!==input.hash)fail('请提供完整 source 并核对草稿 hash')
+    if(hash===row.hash)return {id:row.id,hash,changed:false}
+    const backup=randomUUID(),name=title.parse(document.app.name)
+    db.exec('BEGIN IMMEDIATE')
+    try{
+      const saved=db.prepare('INSERT INTO versions SELECT ?,id,hash,doc,?,NULL FROM drafts WHERE id=? AND hash=?').run(backup,Date.now(),row.id,row.hash)
+      if(!saved.changes)fail('草稿已被其他窗口修改，请重新读取')
+      db.prepare('UPDATE drafts SET doc=?,name=?,updated=?,hash=? WHERE id=?').run(JSON.stringify(document),name,Date.now(),hash,row.id)
+      db.exec('COMMIT')
+    }catch(error){db.exec('ROLLBACK');throw error}
+    return {id:row.id,name,hash,changed:true,backup_version_id:backup}
+  }
   return {
-    async operate(input, signal) {
+    async operate(input, signal=grant.controller.signal, exec) {
       check()
       switch (input.action) {
         case 'collections': {
@@ -373,11 +397,11 @@ function openStudio(ctx, grant, expire) {
         }
         case 'hosted': {
           const result = await request('/workflow-apps','GET',null,signal)
-          return result.items.map(({id,name,description,web_url}) => ({id,name,description,web_url}))
+          return result.items.map(({id,name,description,web_url,workflow_id,current_version_id,access,enabled,revision,version})=>({id,name,description,web_url,workflow_id,current_version_id,access,enabled,revision,number:version?.number}))
         }
         case 'search': return searchKnowledge({ query:input.query, source:'agent', scope:input.scope,
           dataset_ids:z.array(decimal).min(1).max(10).parse(input.collection_ids) }, request, 200000, signal)
-        case 'workflows': return db.prepare('SELECT id,name FROM drafts ORDER BY updated DESC LIMIT 100').all()
+        case 'workflows': return db.prepare('SELECT id,name,hash FROM drafts ORDER BY updated DESC LIMIT 100').all()
         case 'read': return exportWorkflowDsl(draft(input.id).document)
         case 'template': return exportWorkflowDsl(blankWorkflowDocument('advanced-chat', 'Chatbot'))
         case 'models': return grant.catalog.map(({id,name,reasoning,reasoningAliases,maxTokens}) =>
@@ -396,10 +420,11 @@ function openStudio(ctx, grant, expire) {
           const doc = cleanDocument(readWorkflowDsl(z.string().min(1).max(200000).parse(input.source)).raw)
           const compiled=expandCalls(doc,key=>draft(key).document,[])
           workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, 'save')
-          const {id,name} = create(doc)
-          return {id,name,state:'draft'}
+          const {id,name,hash} = create(doc)
+          return {id,name,hash,state:'draft'}
         }
-        default: fail('无效的智枢操作')
+        default: return agentOperation(input,{ctx,signal:AbortSignal.any([signal,grant.controller.signal]),runs,request,edit,plan:preparePublication,
+          invoke:(action,args,options)=>this.invoke({...args,action},signal,options)},exec)
       }
     },
     close() {
@@ -407,7 +432,7 @@ function openStudio(ctx, grant, expire) {
       for (const skill of skills.values()) skill.dispose()
       db.close()
     },
-    async invoke(args, signal) {
+    async invoke(args, signal, options) {
       check()
       switch (args.action) {
         case 'plugins': return db.prepare('SELECT id,name,doc FROM drafts WHERE id<>? ORDER BY updated DESC')
@@ -614,6 +639,7 @@ function openStudio(ctx, grant, expire) {
         }
         case 'logs': return db.prepare(`SELECT id, started AS created_at,
           json_extract(body,'$.conversation_id') AS conversation_id, json_extract(body,'$.state') AS state,
+          json_extract(body,'$.version_id') AS version_id,
           json_extract(body,'$.finished_at') AS finished_at, json_extract(body,'$.node') AS node,
           substr(json_extract(body,'$.error'),1,1200) AS error,
           substr(coalesce(json_extract(body,'$.inputs."sys.query"'), json_extract(body,'$.inputs.query'),
@@ -629,7 +655,7 @@ function openStudio(ctx, grant, expire) {
           const local = draft(args.id)
           if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
           local.document=executable(local)
-          return debugGraph(local, args, grant, request, runs, resource, attachSkills, record)
+          return debugGraph(local, args, grant, request, runs, resource, attachSkills, record, options)
         }
         case 'stream': {
           const run = runs.get(id.parse(args.run))
@@ -670,20 +696,15 @@ function openStudio(ctx, grant, expire) {
 export function mountStudio(ctx, capture, expire) {
   ctx.effect(() => ctx.tools.register({
     name: 'zhishu_platform',
-    description: 'Use the signed-in Zhishu account. Browse collections and wiki citations, search documents, list local drafts, resources or hosted apps, read a draft or its callable interface, get model settings and templates, or create a NEW draft. Never publishes.',
-    parameters: { type:'object', additionalProperties:false, required:['action'], properties:{
-      action:{type:'string',enum:['collections','wiki','search','workflows','hosted','read','interface','resources','template','models','create']},
-      scope:{type:'string',enum:['auto','wiki','original']}, collection_id:{type:'string'}, topic:{type:'string'},
-      page:{type:'integer'}, collection_ids:{type:'array',items:{type:'string'}}, query:{type:'string'},
-      id:{type:'string',description:'Draft ID for read or interface'}, source:{type:'string',description:'Complete YAML for create'},
-    } },
+    description: 'Operate Zhishu from the Harness conversation. Use the zhishu-platform skill for independent workflow, file, test, run, trace, deployment, resource and knowledge actions. Choose only the operations needed. Publishing, deleting and sharing require interactive confirmation.',
+    parameters,
     output:{ schema:{type:'string'}, render:(_, text) => [{type:'text',text}] },
     async execute(input, exec) {
       const grant = await capture()
       if (!grant?.studio) fail('请先在智枢的「平台账号」登录')
-      const data = await grant.studio.operate(z.object({action:z.string()}).loose().parse(input), exec.signal)
+      const data = await grant.studio.operate(z.object({action:z.string()}).loose().parse(input), exec.signal, exec)
       grant.controller.signal.throwIfAborted()
-      const text = typeof data === 'string' ? data : JSON.stringify(data)
+      const text = toolResult(data,input)
       if (text.length > 200000) fail('内容过长，请在智枢面板中查看')
       return text
     },

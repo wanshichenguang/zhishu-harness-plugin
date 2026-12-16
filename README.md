@@ -45,7 +45,7 @@
 - **技能来源**。「Harness 可用」读取当前会话的官方技能列表，无会话时读取全局可手动调用的技能。「全部」还列出用户 `.agents/skills` 和 `.dsh/skills` 目录中识别的技能，支持 `DSH_AGENTS_HOME` 和 `DSH_HOME`。目录中未注册的条目只提供预览。智枢技能包和版本保存在 `<DSH_HOME>/zhishu/<账号目录>/studio.sqlite`，登录后以 `zs-` 前缀注册。技能标题显示 `SKILL.md` 中的 `name`，实际调用命令见技能管理页。文件树先列目录，再列普通文件，各自按名称自然排序。`SKILL.md` 排在最后，打开详情时默认显示正文。目录默认折叠，点开后可阅读 Markdown、查看源文件和复制全文。分享其他目录的技能前请导入有权发布的 ZIP。
 - **MCP**：在连接配置中添加请求头，测试通过后可查看工具说明、参数表和原始 Schema。请求头值按账号、资源版本和服务配置保存在本机凭据存储，发布时只上传服务定义。使用本机认证或 SSE 的服务仅支持本机预览。
 - **模型设置**：LLM 和 Agent 的思考强度按平台返回的模型配置展示，旧配置通过该模型声明的别名转换。
-- **会话操作**：每轮首次请求前，插件通过独立的 `zhishu-context` 快照说明平台用途、本地登录状态和可用操作。快照只更新智枢自己的上下文，不修改系统提示词。模型按需加载 `zhishu-platform` 操作手册，调用 `zhishu_platform` 查询模型、知识库和草稿，检索文档或根据完整 YAML 创建新草稿。例如：「用智枢查一下我的知识库，列出名称和文档数量。」工具结果会进入当前会话并发送给所选模型。请在画布上检查、预览并发布。
+- **Harness 主聊天**可通过 `zhishu_platform` 查询和管理资源、知识库和文档，编辑或恢复草稿，携带工作区文件运行，按运行 ID 查询日志、费用和评测结果，更新托管应用。主 Agent 根据用户目标选择操作，工作流画布中的 Agent 节点没有新增管理权限。修改会校验草稿哈希并保留旧版本。工具发布时默认不分享模板，发布、公开分享、删除和发送工作区文件会请求用户确认。工具结果会进入当前会话。详细参数见[操作手册](skills/zhishu-platform/SKILL.md)。
 
 ## 数据与账号
 
@@ -55,7 +55,7 @@
 
 ## 开发与发布
 
-开发测试使用 Node.js 24、pnpm 和 Playwright。先执行 `pnpm install --frozen-lockfile` 和 `pnpm exec playwright install chromium`。修改 `src/` 后运行 `pnpm run build` 和 `node tests/studio.mjs`，提交 Git 安装使用的 `client.js` 和 `studio.js`。
+开发测试使用 Node.js 24、pnpm 和 Playwright。先执行 `pnpm install --frozen-lockfile` 和 `pnpm exec playwright install chromium`。修改 `src/` 后运行 `pnpm run build` 、`node tests/studio.mjs` 和 `node tests/agent-actions.mjs`，提交 Git 安装使用的 `client.js` 和 `studio.js`。
 
 将 `DSH_HOME` 设为系统临时目录下新建的独立目录，使用目标版本的 Harness CLI 将插件安装到 `web` 配置，然后在仓库根目录执行 `pnpm test <Harness CLI 的 lib/bin.js 绝对路径>`。桌面测试使用单独的临时 `DSH_HOME` 和其下的 `user-data` 作为 Electron 的 `--user-data-dir`。从官方插件页安装本地仓库并启用，退出测试实例后执行 `pnpm test "<DeepSeek Harness.exe 绝对路径>"`。测试使用中文界面和本机模拟平台，不需要真实账号。
 

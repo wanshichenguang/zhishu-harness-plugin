@@ -166,7 +166,7 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
 }
 
 /** Preview subscribers receive node and reply deltas until the run finishes. */
-export async function debugGraph(local, args, grant, request, runs, resource, attachSkills, record) {
+export async function debugGraph(local, args, grant, request, runs, resource, attachSkills, record, options) {
   const started = Date.now()
   const inputs = z.record(z.string(), z.json()).parse(args.inputs)
   const history = z.array(z.object({query:z.string(),answer:z.string()})).max(100).parse(args.history ?? [])
@@ -199,9 +199,10 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   const approvals = new Map()
   const listeners = new Set()
   const notify = () => { for (const send of listeners) send() }
-  runs.set(id, { controller, result, events, approvals, listeners })
+  runs.set(id, { draft:local.id, hash:local.hash, controller, result, events, approvals, listeners })
   function approve(label, args, lifetime) {
     lifetime.throwIfAborted()
+    if(options?.approve)return options.approve(label+' '+JSON.stringify(args))
     const key = randomUUID()
     return new Promise((resolve, reject) => {
       const cancel = () => { approvals.delete(key); reject(lifetime.reason) }
@@ -258,6 +259,11 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       attempts.push(trace)
       try {
       const abort = childSignal ?? signal
+      if(service==='document'&&options?.documents)return {texts:payload.files.map(f=>{
+        const value=options.documents.get(f.path)
+        if(value===undefined)throw Error('缺少已上传的文本文件')
+        return value
+      })}
       if (service === 'http') return await httpNode(payload,abort,approve,outputBytes)
       if (service === 'knowledge') {
         trace.inputs=payload

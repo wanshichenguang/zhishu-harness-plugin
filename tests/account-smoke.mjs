@@ -248,7 +248,27 @@ const server = createServer(async (req, res) => {
     res.write('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [call] } }] }) + '\n\n')
     return res.end('data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
   }
-  if (listed) assert.match(listed.content, /QA draft edited/)
+  if (listed) {
+    assert.match(listed.content,/QA draft edited/)
+    const checked=body.messages.find(msg=>msg.tool_call_id==='call_validate')
+    if(!checked){
+      const row=JSON.parse(listed.content).find(r=>r.name==='QA Child')
+      const call={index:0,id:'call_validate',type:'function',function:{name:'zhishu_platform',
+        arguments:JSON.stringify({action:'validate',id:row.id})}}
+      res.write('data: '+JSON.stringify({choices:[{delta:{tool_calls:[call]}}]})+'\n\n')
+      return res.end('data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+    }
+    assert.match(checked.content,/"valid":true/)
+    const denied=body.messages.find(msg=>msg.tool_call_id==='call_delete')
+    if(!denied){
+      const row=JSON.parse(listed.content).find(r=>r.name==='QA Child')
+      const call={index:0,id:'call_delete',type:'function',function:{name:'zhishu_platform',
+        arguments:JSON.stringify({action:'delete',id:row.id,hash:row.hash})}}
+      res.write('data: '+JSON.stringify({choices:[{delta:{tool_calls:[call]}}]})+'\n\n')
+      return res.end('data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+    }
+    assert.match(denied.content,/未获用户确认|rejected|denied/)
+  }
   if (!tool && body.tools?.some(item => item.function.name === 'skill')) {
     const prompt = body.messages.filter(item => item.role === 'system').map(item=>item.content).join('\n')
     assert(!prompt.includes('智枢平台已接入。') && !prompt.includes('智枢是一个知识库'), 'Zhishu must not modify the system prompt')
@@ -779,6 +799,8 @@ try {
   const editor = page.locator('[contenteditable=true]').first()
   await editor.fill('hello')
   await editor.press('Enter')
+  await page.getByText(/删除本地草稿及历史/).first().waitFor()
+  await page.getByRole('button',{name:/拒绝|不允许|Deny|Reject/}).first().click()
   await exact('Skill result received').waitFor()
   assert(chats >= 2 && loaded, 'Expected the packaged skill result in the follow-up request')
   console.log('skill and chat verified')
