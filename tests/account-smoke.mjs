@@ -144,6 +144,7 @@ const server = createServer(async (req, res) => {
   if (path.startsWith('/resources?')) {
     const params=new URLSearchParams(path.split('?')[1])
     const kind=params.get('kind')
+    if(params.get('mine')==='true')return reply({items:[{...skill,owner_id:user.id,revision:1,created_at:'2026-12-16',state:'ready'}],total:1})
     const items=[skill,...Array.from({length:20},(_,i)=>({...skill,
       id:String(i+3),resource_id:String(i+13),slug:'qa-market-'+(i+1)}))]
       .map(row=>kind==='skill'?row:{...row,kind,name:kind+' '+row.slug})
@@ -523,6 +524,11 @@ try {
   const previousPage=pager.getByRole('button',{name:'上一页',exact:true})
   const currentPage=pager.locator('[aria-current=page]')
   assert.equal(await page.locator('.zs-switch').getByText('本地').getAttribute('aria-pressed'),'true')
+  await page.locator('.zs-switch').getByText('我的云端').click()
+  await page.locator('.zs-cloud-row').getByText('云端私有').waitFor()
+  await page.locator('.zs-cloud-row').getByText('恢复到本地').waitFor()
+  if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'cloud.png')})
+  await page.locator('.zs-switch').getByText('本地').click()
   await page.locator('.zs-categories').getByText('工作流',{exact:true}).click()
   await page.locator('.zs-draft').getByText('QA draft edited').waitFor()
   assert(await nextPage.isDisabled())
@@ -676,6 +682,7 @@ try {
   await page.getByText('QA guide').waitFor()
   await exact('安装').click()
   await page.getByText('已安装 · 1.0').waitFor()
+  page.once('dialog',d=>d.accept())
   await exact('移除').click()
   await exact('安装').waitFor()
   await tab('知识库')

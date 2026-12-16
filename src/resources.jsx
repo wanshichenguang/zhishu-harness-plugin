@@ -78,10 +78,11 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
         {kind==='mcp'&&<small>{row.transport==='sse'?'SSE':'Streamable HTTP'} · {row.toolCount==null?t('testConnection'):t('operations')+' '+row.toolCount}</small>}
       </button>
       {row.issue && <span role="alert">{row.issue}</span>}
-      <footer><small>{t(!row.own?'fromMarket':({pending:'pendingReview',published:'sharedResource',rejected:'rejectedResource',withdrawn:'withdrawnResource'})[row.state]??'localOnly')}</small>
+      <footer><small>{t(!row.own?'fromMarket':({ready:'cloudSaved',pending:'pendingReview',published:'sharedResource',rejected:'rejectedResource',withdrawn:'withdrawnResource'})[row.state]??'localOnly')}</small>
+        {row.own&&!row.id&&kind!=='workflow'&&<button disabled={busy} onClick={()=>{if(window.confirm(t('publishPrivate')+' · '+row.name+'\n'+t('cloudNote')))void refresh('cloudUpload',row)}}><CloudUpload size={14}/>{t('cloudSave')}</button>}
         {row.own&&row.state!=='published'&&<button className="zs-share-resource" disabled={busy} onClick={()=>submit(row)}><CloudUpload size={14}/>{t('shareMarket')}</button>}
         <button disabled={busy} onClick={()=>show(row)}>{t('manageResource')}</button>
-        <button title={t('uninstall')} aria-label={t('uninstall')} disabled={busy} onClick={()=>{if(window.confirm(t('uninstall')+' · '+resourceTitle(row)+'?'))void refresh('uninstall',row)}}><Trash2 size={15}/></button>
+        <button title={t('uninstall')} aria-label={t('uninstall')} disabled={busy} onClick={()=>{if(window.confirm(t('localGone')+'\n'+resourceTitle(row)))void refresh('uninstall',row)}}><Trash2 size={15}/></button>
       </footer>
     </article>)}
     {visible.filter(skill=>!skill.local).map(skill=><article className="zs-resource zs-native" key={skill.name}>
@@ -280,13 +281,13 @@ function ResourceDetail({row,t,close,next,share}){
   const [headers,setHeaders]=useState([]),[tools,setTools]=useState(null)
   useEffect(()=>{
     const fields={id:row.local}
-    Promise.all(['resourceHistory','resource','resourceSource','resourceTools'].map(k=>studio(k,fields))).then(([history,content,source,cached])=>{
+    Promise.all(['resourceHistory','resource','resourceSource','resourceTools','localReferences'].map(k=>studio(k,fields))).then(([history,content,source,cached,refs])=>{
       const config=row.kind==='mcp'?serverConfig(content):null
-      set({history,content,source,config,cached})
+      set({history,content,source,config,cached,refs})
     }).catch(e=>report(e.message))
   },[row.local])
   async function act(action,version){
-    if(action!=='reviewStatus'&&!window.confirm(t(version?'confirmSwitch':'withdrawResource')))return
+    if(action!=='reviewStatus'&&!window.confirm(t(version?'confirmSwitch':'withdrawHint')))return
     wait(true);report('')
     try{await studio(action,{id:row.local,version});close()}catch(e){report(e.message)}finally{wait(false)}
   }
@@ -299,6 +300,7 @@ function ResourceDetail({row,t,close,next,share}){
       {row.description&&<p>{row.description}</p>}
       {error&&<p role="alert">{error}</p>}
       {data&&<>
+        <p className="zs-life-info">{data.refs.length?t('activeRefs')+' · '+data.refs.join('、'):t('noneUsing')}</p>
         {!tools&&data.cached&&<ToolList tools={data.cached} t={t} cached/>}
         {data.config?<Connection {...{row,t,headers,setHeaders,tools,setTools}} content={data.content} config={data.config}/>:
           <ResourcePreview data={data} kind={row.kind} local={row.local} t={t}/>}

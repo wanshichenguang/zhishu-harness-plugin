@@ -335,8 +335,9 @@ function Editor({ initial, catalog, et, t, leave, published }) {
         <option value="signed-in">{t('publicApp')}</option>
       </select>
         {access!=='local'&&<div className="zs-share-choice">
+          <strong>{t('templateScope')}</strong>
           <label><input type="checkbox" disabled={busy} checked={share} onChange={e=>setShare(e.target.checked)}/>{t('shareTemplate')}</label>
-          <small>{t('shareDescription')}</small>
+          <small>{t(share?'shareDescription':'privateHint')}</small>
         </div>}
         {error && <div role="alert">{error}</div>}<button disabled={busy} className="zs-primary" onClick={()=>publish()}>{t('confirm')}</button></div>
     </Modal>
@@ -383,7 +384,7 @@ export function MarketInstall({ selected, t }) {
     wait(true); report('')
     try {
       if (action === 'install') await studio('install', { id: selected.id })
-      if (action === 'uninstall') await studio('uninstall', { id: installed.local })
+      if (action === 'uninstall' && window.confirm(t('localGone'))) await studio('uninstall', { id: installed.local })
       set((await studio('list')).installed.find(row => !row.workflowOnly&&!row.own&&row.resource_id === selected.resource_id))
     } catch (e) { report(e.message) } finally { wait(false) }
   }
@@ -406,25 +407,26 @@ function Icon({ label, icon: Glyph, ...props }) {
 
 function TemplateResult({template,t}){
   return template.state==='failed'?<span role="alert">{template.error||t('templateFailed')}</span>:
-    <span role="status">{t(template.state==='published'?'templatePublished':'templatePending')} · v{template.version}</span>
+    <span role="status">{t(template.cloud?'cloudSaved':template.state==='published'?'templatePublished':'templatePending')} · v{template.version}</span>
 }
 
 export function ShareDraft({id,hash,t,done}){
   const [plan,preview]=useState(null),[busy,wait]=useState(false),[error,report]=useState(''),[result,notify]=useState(null)
-  async function share(approved){
+  async function share(approved,access="market"){
     wait(true);report('');notify(null)
     try{
       if(!approved){
-        const request={id,hash:hash||(await studio('open',{id})).hash,access:'market'}
-        preview({...await studio('publicationDependencies',request),request,standalone:true})
+        const request={id,hash:hash||(await studio('open',{id})).hash,access}
+        preview({...await studio('publicationDependencies',request),request,standalone:access==="market"})
       }else{
         const {template}=await studio('publish',{...plan.request,confirmation:plan.confirmation})
-        notify(template)
+        notify({...template,cloud:plan.cloud})
         done?.()
       }
     }catch(e){report(e.message)}finally{if(approved)preview(null);wait(false)}
   }
   return <>
+    <button className="zs-card-share" disabled={busy} onClick={()=>share(false,'cloud')}><CloudUpload size={14}/>{t('cloudSave')}</button>
     <button className="zs-card-share" disabled={busy} onClick={()=>share(false)}><CloudUpload size={14}/>{t('shareMarket')}</button>
     <DependencyDialog t={t} busy={busy} plan={plan} close={()=>preview(null)} confirm={()=>share(true)}/>
     {result&&<TemplateResult template={result} t={t}/>}
@@ -432,7 +434,18 @@ export function ShareDraft({id,hash,t,done}){
   </>
 }
 
-export function LocalWorkflows({ t, editorT, setEditing, published, query='', shared, paginate=false }) {
+function VersionLabels({row,t,hosted,catalog}){
+  const app=hosted?.find(item=>item.workflow_id===row.id)
+  const copy=catalog.find(item=>item.own&&item.draftId===row.id&&item.slug==='studio-'+row.id)
+  if(!app&&!copy)return null
+  return <div className="zs-life-meta">
+    {app&&<span>{t('hostVersion')} v{app.version?.number}{app.enabled===false?' · '+t('paused'):''}</span>}
+    {app?.document_hash&&app.document_hash!==row.hash&&<span>{t('draftChanged')}</span>}
+    {copy&&<span>{t(({published:'marketTab',pending:'pendingReview',local:'localOnly'})[copy.state]??'cloud')} v{copy.version}</span>}
+  </div>
+}
+
+export function LocalWorkflows({ t, editorT, setEditing, published, hosted=[], query='', shared, paginate=false }) {
   const [list, loaded] = useState(null)
   const [draft, open] = useState(null)
   const [error, report] = useState('')
@@ -474,7 +487,8 @@ export function LocalWorkflows({ t, editorT, setEditing, published, query='', sh
     <div className="zs-grid">{(paginate?visible:drafts).map(row => <div className="zs-draft" key={row.id}>
       <button className="zs-item" onClick={() => show('open', { id: row.id })}><AppIcon value={row.icon}/>
         <span><strong>{row.name}</strong></span><small>{new Date(row.updated).toLocaleString()}</small></button>
-      <ShareDraft id={row.id} hash={row.hash} t={t} done={shared}/>
+      <VersionLabels row={row} t={t} hosted={hosted} catalog={list.installed}/>
+      <ShareDraft id={row.id} hash={row.hash} t={t} done={()=>{shared?.();void show('list')}}/>
       <RunLogs row={row} t={t}/>
       <Icon label={t('remove')} icon={Trash2} disabled={busy} onClick={() => {
         if (window.confirm(t('remove') + ' · ' + row.name + '?')) show('remove', { id: row.id, hash: row.hash })

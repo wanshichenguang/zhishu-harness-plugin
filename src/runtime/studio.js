@@ -177,19 +177,32 @@ function openStudio(ctx, grant, expire) {
     workflowGraph(platformWorkflowSource(source),{},false,'save')
     return source
   }})
-  async function pull(key) {
+  async function pull(key, cloud=false) {
     const record = await request('/resources/' + decimal.parse(key) + '/pull', 'POST', {})
     const info = z.object({ id: decimal, resource_id: decimal, slug: z.string(), name: title, kind: z.enum(['workflow','tool','mcp','prompt','skill']),
-      state: z.literal('published'), description: z.string(), sha256: z.string().regex(/^[a-f0-9]{64}$/), version: z.string() }).parse(record)
+      state: cloud ? z.enum(['ready','published','pending','withdrawn','rejected']) : z.literal('published'),
+      description: z.string(), sha256: z.string().regex(/^[a-f0-9]{64}$/), version: z.string() }).parse(record)
+    if(cloud && String(record.owner_id)===String(grant.user.id)) info.own=true
     if (info.id !== key) fail('平台返回的版本不匹配')
     const { content, zip_base64 } = verifiedPayload(record)
     if (zip_base64) info.zip = zip_base64
     return {info,content}
   }
-  async function install(key) {
-    const {info,content}=await pull(key)
-    const dependencies=info.kind==='workflow'?await installDependencies(content,db,pull):null
-    const local = db.prepare('SELECT id FROM installed WHERE family=?').get(info.resource_id)?.id ?? randomUUID()
+  async function install(key, cloud=false) {
+    const {info,content}=await pull(key,cloud)
+    if(cloud && !info.own)fail('只能恢复自己的云端版本')
+    const dependencies=info.kind==='workflow'?await installDependencies(content,db,v=>pull(v,cloud)):null
+    const family=cloud?(dependencies?'restored:'+key:'local:'+info.slug):info.resource_id
+    const prior=db.prepare('SELECT id,info FROM installed WHERE family=?').get(family)
+    const local = prior?.id ?? randomUUID()
+    if(cloud && prior){
+      const active=JSON.parse(prior.info)
+      if(active.kind!==info.kind || (active.version===info.version && active.sha256!==info.sha256))
+        fail('本地已有同名版本且内容不同，请先另存版本')
+      if(active.id===key && !dependencies)return local
+      if(localStore.history(local).some(v=>v.version===info.version)&&!dependencies)
+        return localStore.restore(local,info.version)
+    }
     if(localStore.busy.has(local))fail('资源正在更新')
     const doc=dependencies && cleanDocument(readWorkflowDsl(dependencies.source).raw)
     db.exec('BEGIN IMMEDIATE')
@@ -201,7 +214,7 @@ function openStudio(ctx, grant, expire) {
       }
       localStore.archive(local)
       bindSkill(local, info, content)
-      db.prepare('INSERT OR REPLACE INTO installed VALUES(?,?,?,?)').run(local, info.resource_id, JSON.stringify(info), dependencies?.source??content)
+      db.prepare('INSERT OR REPLACE INTO installed VALUES(?,?,?,?)').run(local, family, JSON.stringify(info), dependencies?.source??content)
       db.exec('COMMIT')
       loadIssues.delete(local)
     } catch(error) {
@@ -209,6 +222,37 @@ function openStudio(ctx, grant, expire) {
       throw error
     }
     return local
+  }
+  function localReferences(key,knowledge=false){
+    const names=new Set()
+    function scan(doc,name){
+      for(const {data} of publicationNodes(doc.workflow.graph)){
+        const refs=knowledge?[...(data.dataset_ids??[]),...(data.resources?.knowledge??[])]:
+          [data.workflow_id,...Object.values(data.resources??{}).flat(),...(data.prompt_sources??[])]
+        if(refs.includes(key))names.add(name)
+      }
+    }
+    for(const row of db.prepare('SELECT name,doc FROM drafts').all())scan(JSON.parse(row.doc),row.name)
+    for(const row of db.prepare("SELECT DISTINCT d.name,v.doc FROM versions v JOIN drafts d ON d.id=v.draft").all())
+      scan(JSON.parse(row.doc),row.name+'（历史版本）')
+    for(const row of db.prepare("SELECT info,content FROM installed WHERE json_extract(info,'$.kind')='workflow'").all()){
+      const info=JSON.parse(row.info)
+      scan(readWorkflowDsl(row.content).raw,info.name+'（模板）')
+    }
+    return [...names]
+  }
+  function checkUnused(key){
+    const names=localReferences(key)
+    if(names.length)fail('请先解除引用：'+names.join('、'))
+  }
+  function syncVersion(vid,state){
+    for(const table of ['installed','resource_versions']){
+      const update=state==='deleted'?
+        "json_set(json_remove(info,'$.id','$.resource_id','$.sha256','$.revision'),'$.state','local')":
+        "json_set(info,'$.state',?)"
+      db.prepare(`UPDATE ${table} SET info=${update} WHERE json_extract(info,'$.id')=? AND json_extract(info,'$.own')=1`)
+        .run(...state==='deleted'?[vid]:[state,vid])
+    }
   }
   async function attachSkills(workflowId, source, load = resource) {
     const doc = parseDocument(source)
@@ -263,10 +307,10 @@ function openStudio(ctx, grant, expire) {
     const compiled=executable(local)
     const source = exportWorkflowDsl(compiled)
     workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, 'save')
-    const access = z.enum(['local','owner','signed-in','market']).parse(args.access)
+    const access = z.enum(['local','owner','signed-in','market','cloud']).parse(args.access)
     const share = access==='market' || z.boolean().default(false).parse(args.share)
-    if (share && access==='local') fail('仅平台托管的工作流可以同时分享模板')
-    if (access !== 'local' && access!=='market' && local.document.app.mode !== 'advanced-chat') fail('平台托管仅支持对话工作流')
+    if (share && ['local','cloud'].includes(access)) fail('仅平台托管的工作流可以同时分享模板')
+    if (['owner','signed-in'].includes(access) && local.document.app.mode !== 'advanced-chat') fail('平台托管仅支持对话工作流')
     const plan = access === 'local' ? null : publicationPlan({
       id:local.id,kind:'workflow',name:local.name,description:local.document.app.description || '',content:source,
     },access,publicationContext,share)
@@ -276,7 +320,7 @@ function openStudio(ctx, grant, expire) {
     const {local,access,plan}=preparePublication(args)
     const snapshot = await plan?.execute(args.confirmation)
     check()
-    if (access==='market') return {template:snapshot}
+    if (access==='market'||access==='cloud') return {template:snapshot}
     const version = randomUUID()
     db.prepare('INSERT INTO versions VALUES(?,?,?,?,?,NULL)').run(version, local.id, local.hash, JSON.stringify(local.document), Date.now())
     if (!snapshot) return { version }
@@ -423,6 +467,7 @@ function openStudio(ctx, grant, expire) {
         case 'remove': {
           const local = draft(args.id)
           if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
+          checkUnused(local.id)
           db.prepare('DELETE FROM drafts WHERE id=?').run(local.id)
           db.prepare('DELETE FROM versions WHERE draft=?').run(local.id)
           db.prepare('DELETE FROM previews WHERE draft=?').run(local.id)
@@ -473,10 +518,62 @@ function openStudio(ctx, grant, expire) {
           return resource(key).kind==='workflow' ? marketPlan(key).execute(args.confirmation) : localStore.submit(key)
         }
         case 'reviewStatus': return localStore.submit(id.parse(args.id),true)
+        case 'localReferences': {
+          if(!args.knowledge)return localReferences(id.parse(args.id))
+          const key=decimal.parse(args.id)
+          const remote=await request('/knowledge/collections/'+key+'/references','GET',null,signal)
+          return [...localReferences(key,true),...remote.items]
+        }
+        case 'cloudUpload': {
+          const key=id.parse(args.id)
+          if(resource(key).kind==='workflow')fail('请从工作流草稿上传')
+          return localStore.submit(key,false,undefined,true)
+        }
+        case 'cloudList': {
+          const kind=z.enum(['skill','mcp','tool','prompt','workflow']).parse(args.kind)
+          const query=new URLSearchParams({mine:'true',owner_id:String(grant.user.id),kind,
+            page:String(z.number().int().positive().parse(args.page)),q:z.string().max(120).parse(args.query)})
+          const result=await request('/resources?'+query,'GET',null,signal)
+          const items=result.items.filter(row=>String(row.owner_id)===String(grant.user.id))
+          const states=JSON.stringify(Object.fromEntries(items.map(row=>[row.id,row.state])))
+          for(const table of ['installed','resource_versions']){
+            db.prepare(`UPDATE ${table} SET info=json_set(info,'$.state',s.value)
+              FROM json_each(?) AS s WHERE s.key=json_extract(info,'$.id')
+              AND json_extract(info,'$.own')=1 AND json_extract(info,'$.state') IS NOT s.value`).run(states)
+          }
+          return {...result,items}
+        }
+        case 'cloudRestore': return install(decimal.parse(args.id),true)
+        case 'cloudReferences': return request('/resources/'+decimal.parse(args.id)+'/references','GET',null,signal)
+        case 'cloudSharePlan': return request('/resources/'+decimal.parse(args.id)+'/share-plan','GET',null,signal)
+        case 'cloudChange': {
+          const vid=decimal.parse(args.id)
+          const revision=z.number().int().positive().parse(args.revision)
+          const op=z.enum(['unshare','submit','delete']).parse(args.operation)
+          const path='/resources/'+vid
+          if(op==='delete'){
+            await request(path+'?revision='+revision,'DELETE')
+            syncVersion(vid,'deleted')
+          }else{
+            const reply=await request(path+'/'+op,'POST',{revision})
+            syncVersion(vid,op==='unshare'?'withdrawn':reply.state)
+            if(op==='submit')return reply.state
+          }
+          return true
+        }
+        case 'hostChange': {
+          const path='/workflow-apps/'+id.parse(args.id)
+          const revision=z.number().int().positive().parse(args.revision)
+          const operation=z.enum(['enable','pause','remove','owner','signed-in']).parse(args.operation)
+          if(operation==='remove')return request(path,'DELETE',{revision})
+          if(['owner','signed-in'].includes(operation))return request(path+'/access','PUT',{revision,access:operation})
+          return request(path+'/availability','POST',{revision,enabled:operation==='enable'})
+        }
         case 'install': return install(args.id)
         case 'resource': return resource(args.id).content
         case 'uninstall': {
           const key = id.parse(args.id)
+          checkUnused(key)
           if(localStore.busy.has(key)) fail('资源正在提交')
           const snapshots=db.prepare("SELECT info,content FROM installed WHERE id=? UNION ALL SELECT info,content FROM resource_versions WHERE local=?").all(key,key)
           for(const snap of snapshots)if(JSON.parse(snap.info).headerNames?.length)await ctx.credentials.deleteRecord(credentialKey(key,snap.content,JSON.parse(snap.info).version))

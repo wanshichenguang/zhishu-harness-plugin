@@ -1,7 +1,8 @@
 import { chatZh, chatEn } from './chat.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { Search, RefreshCw, ArrowLeft, ExternalLink, ChevronRight, ChevronLeft, BookOpen, Plug, Wrench, TextQuote, Workflow } from 'lucide-react'
-import { LocalWorkflows, MarketInstall, AppIcon, ShareDraft } from './studio.jsx'
+import { LocalWorkflows, MarketInstall, AppIcon } from './studio.jsx'
+import {CloudResources,HostedActions,lifecycleZh,lifecycleEn} from './lifecycle.jsx'
 import {call} from './requests.js'
 import {ResourcePreview,LocalResources, resourceTitle, resourceZh, resourceEn} from './resources.jsx'
 import {logZh,logEn,RunLogs} from './logs.jsx'
@@ -15,7 +16,7 @@ export const businessZh = { ...chatZh,...logZh,...pagerZh,
   logs:'运行日志', logIn:'输入', logOut:'输出', manage:'管理已安装',
   usage: '使用记录', tokens: '输入 / 输出', cost: '实际费用', time: '时间', modelName: '模型', state: '状态',
   leaveRun: '任务仍在平台运行，离开会关闭当前进度页。确定离开？',
-  ...resourceZh, gallery: '应用广场', market: '资源管理', mine: '已托管工作流', search: '搜索',
+  ...resourceZh,...lifecycleZh, gallery: '应用广场', market: '资源管理', mine: '已托管工作流', search: '搜索',
   empty: '暂无符合条件的项目', run: '运行', cancel: '停止', back: '返回', open: '打开 Chatbot',
   loadingData: '正在读取…', offline: '请先在「平台账号」登录智枢。', previous: '上一页', next: '下一页',
   skill: '技能', mcp: 'MCP', tool: '工具', promptType: '提示词', download: '使用人数',
@@ -31,7 +32,7 @@ export const businessEn = { ...chatEn,...logEn,...pagerEn,
   logs:'Run logs', logIn:'Input', logOut:'Output', manage:'Manage installed',
   usage: 'Usage', tokens: 'Input / output', cost: 'Cost', time: 'Time', modelName: 'Model', state: 'Status',
   leaveRun: 'The run will continue on the platform. Leave this progress view?',
-  ...resourceEn, gallery: 'Apps', market: 'Resources', mine: 'Hosted workflows', search: 'Search',
+  ...resourceEn,...lifecycleEn, gallery: 'Apps', market: 'Resources', mine: 'Hosted workflows', search: 'Search',
   empty: 'No matching items', run: 'Run', cancel: 'Stop', back: 'Back', open: 'Open Chatbot',
   loadingData: 'Loading…', offline: 'Sign in to Zhishu under Platform account.', previous: 'Previous', next: 'Next',
   skill: 'Skills', mcp: 'MCP', tool: 'Tools', promptType: 'Prompts', download: 'Users',
@@ -147,7 +148,8 @@ const categories = { skill:BookOpen, mcp:Plug, tool:Wrench, prompt:TextQuote, wo
 export function Business({ harnessSkills, tab, t, running, setRunning, editorT }) {
   const [editing, setEditing] = useState(false)
   const market = tab === 'market'
-  const [local,setLocal]=useState(true)
+  const [source,setSource]=useState('localTab')
+  const local=source==='localTab',cloud=source==='cloud'
   const [kind, choose] = useState('skill')
   const Category = categories[kind]
   const [query, search] = useState('')
@@ -158,8 +160,8 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
   const base = market ? '/resources' : '/workflow-apps'
   const path = selected ? base + '/' + selected.id : market ? base + '?' + new URLSearchParams({ kind, q: filter, page })
     : tab === 'gallery' ? base + '/catalog' : base
-  const { data, error } = useData(market&&local?null:path, revision)
-  const lastPage=market&&!local&&!selected&&data?pageCount(data.total,marketPageSize):null
+  const { data, error } = useData(market&&(local||cloud)?null:path, revision)
+  const lastPage=market&&!local&&!cloud&&!selected&&data?pageCount(data.total,marketPageSize):null
   useEffect(()=>{
     if(lastPage!==null&&page>lastPage)go(lastPage)
   },[lastPage,page])
@@ -171,12 +173,12 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
   const workspace=market&&local&&kind==='workflow'
   return <>
     {tab === 'workflow' && !selected && <LocalWorkflows t={t} editorT={editorT} setEditing={setEditing}
-      published={() => refresh(value => value + 1)}/>}
+      hosted={data?.items} published={() => refresh(value => value + 1)}/>}
     {!editing && <div className="zs-page">
     {(!selected || market || !data) && <div className="zs-row">
       {selected ? <button onClick={() => { if (!running || window.confirm(t('leaveRun'))) select(null) }}><ArrowLeft size={15}/>{t('back')}</button> : <>
         <h2>{t(tab === 'workflow' ? 'mine' : tab)}</h2>
-        {market && <div className="zs-switch">{[true,false].map(value=><button key={String(value)} aria-pressed={local===value} onClick={()=>{setLocal(value);search('');filterBy('');go(1)}}>{t(value?'localTab':'marketTab')}</button>)}</div>}
+        {market && <div className="zs-switch">{['localTab','cloud','marketTab'].map(value=><button key={value} aria-pressed={source===value} onClick={()=>{setSource(value);search('');filterBy('');go(1)}}>{t(value)}</button>)}</div>}
         <form className="zs-row" onSubmit={event => {event.preventDefault(); filterBy(query.trim()); go(1)}}>
           <input type="search" placeholder={t('search')} value={query} maxLength={120} onChange={e => search(e.target.value)}/>
           <button title={t('search')} aria-label={t('search')}><Search size={16}/></button>
@@ -190,7 +192,7 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
         <Glyph size={16}/>{t(key === 'prompt' ? 'promptType' : key)}
       </button>)}
     </nav>}
-    {workspace?null:
+    {market&&cloud?<CloudResources key={kind+'|'+filter} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/>:workspace?null:
       market && local ? <LocalResources harnessSkills={harnessSkills} key={kind} kind={kind} query={filter} revision={revision} t={t} Glyph={Category}/> : error ? <div role="alert">{error.status === 401 ? t('offline') : error.message}</div>
       : !data || (lastPage!==null&&page>lastPage) ? <p role="status">{t('loadingData')}</p>
       : selected ? market ? <section className="zs-market-detail"><div className="zs-market-head"><Category size={24}/><div><h2>{resourceTitle(selected)} · {selected.version}</h2><p>{selected.description}</p><small>{selected.owner_name} · {t("download")} {selected.download_users}</small></div></div>
@@ -198,12 +200,12 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
         <ResourcePreview data={data} kind={kind} marketId={selected.id} t={t}/></section> : <Run app={data} t={t} setRunning={setRunning} back={()=>{if (!running || window.confirm(t("leaveRun"))) select(null)}}/>
       : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : <div className="zs-grid">{rows.map(row =>
         <div key={row.id} className={tab==='workflow'?'zs-log-card':'zs-plain-card'}>
-        <button className={market?"zs-item zs-market-item":"zs-item"} onClick={() => select(row)}>
+        <button className={market?"zs-item zs-market-item":"zs-item"} disabled={tab==='workflow'&&row.enabled===false} onClick={() => select(row)}>
           {market ? <Category size={18}/> : <AppIcon value={row.icon ?? icons.get(row.id)}/>}
           <span><strong>{market?resourceTitle(row):row.name}</strong><small>{row.description}</small></span>
           <small>{[row.owner_name, typeof row.version === 'object' ? row.version?.number && t('version')+' '+row.version.number : row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
           <ChevronRight size={15}/></button>
-        {tab==='workflow' && <>{row.workflow_id&&<ShareDraft id={row.workflow_id} t={t}/>}<RunLogs hosted row={row} t={t}/></>}</div>)}</div>}
+        {tab==='workflow' && <><HostedActions row={row} t={t} reload={()=>refresh(n=>n+1)}/><RunLogs hosted row={row} t={t}/></>}</div>)}</div>}
         {market&&<ResourcePager t={t} label={t(kind==='prompt'?'promptType':kind)}
           page={page} go={go} total={data.total} size={marketPageSize}/>}</>}
   </div>}

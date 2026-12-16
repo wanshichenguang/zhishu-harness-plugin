@@ -1,4 +1,5 @@
 /** Knowledge application (V36 P3): knowledge bases, creation, documents, chunks, retrieval testing and settings. */
+import {studio} from '../requests.js'
 import {LibraryBig, Settings2, Network, ScanSearch} from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -48,6 +49,16 @@ export function KnowledgePage(props: KnowledgeInjected) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('')
   const [target,manage]=useState<{item:Dataset;deleting:boolean}|null>(null)
+  const [references,showReferences]=useState<string[]|null>(null)
+  useEffect(()=>{
+    showReferences(null)
+    if(!target)return
+    const controller=new AbortController()
+    studio('localReferences',{id:target.item.id,knowledge:true},controller.signal).then((items:string[])=>{
+      if(!controller.signal.aborted)showReferences(items)
+    },(e:Error)=>{if(!controller.signal.aborted)warn(e.message)})
+    return ()=>controller.abort()
+  },[target])
   const [confirmation,confirm]=useState('')
   const [saving,save]=useState(false)
   const [problem,warn]=useState('')
@@ -148,12 +159,14 @@ export function KnowledgePage(props: KnowledgeInjected) {
           <div className={css.toolbar}><span>{target.item.document_count} {t('documents')} · {target.item.word_count} {t('words')}</span>
           <small>{target.item.embedding_model}</small></div>
           {problem&&<p role="alert">{problem}</p>}
+          {references&&references.length>0&&<p>{t('workflowUsage')} · {references.join('、')}</p>}
           {!target.deleting?<><div className={css.toolbar}>
             <button onClick={()=>{manage(null);openDataset(target.item.id,'settings')}}>{t('tabSettings')}</button>
             <button onClick={()=>{manage(null);openDataset(target.item.id,'wiki')}}>{t('wikiSetup')}</button></div>
             <section className={css.panel}><strong>{t('sharing')}</strong>
               <p>{t(SHARE_TAG[target.item.share_state]??({rejected:'shareRejected',withdrawn:'shareWithdrawn'} as const)[target.item.share_state as 'rejected'|'withdrawn']??'sharePrivate')}</p>
               <button disabled={saving} onClick={async()=>{
+                if(!window.confirm(target.item.name+'\n\n'+t(SHARE_TAG[target.item.share_state]?'shareStop':'shareScope')))return
                 save(true)
                 try{await api.share(target.item.id,target.item.revision,!SHARE_TAG[target.item.share_state]);manage(null);refresh()}
                 catch(e){warn(message(e,t('unavailable')))}finally{save(false)}
@@ -164,7 +177,7 @@ export function KnowledgePage(props: KnowledgeInjected) {
             <p>{t('deleteDatasetHint')}</p>
             <input value={confirmation} placeholder={target.item.name} onChange={e=>confirm(e.target.value)}/>
             <div className={css.actions}><button disabled={saving} onClick={()=>manage(null)}>{t('cancel')}</button>
-              <button className={css.danger} disabled={saving||confirmation!==target.item.name} onClick={async()=>{
+              <button className={css.danger} disabled={saving||!references||references.length>0||confirmation!==target.item.name} onClick={async()=>{
                 save(true)
                 try{await api.deleteDataset(target.item.id,target.item.revision,confirmation);manage(null);refresh()}
                 catch(e){warn(message(e,t('unavailable')))}finally{save(false)}

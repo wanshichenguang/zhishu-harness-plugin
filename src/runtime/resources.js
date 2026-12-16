@@ -125,7 +125,7 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
       }else db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(key,family,JSON.stringify(info),content)
       return key
     },
-    async submit(key,inspectOnly=false,publication){
+    async submit(key,inspectOnly=false,publication,privateOnly=false){
       const row=resource(key), info=row.resource
       if(!info?.own || busy.has(key))fail('资源不可重复提交')
       if(publication && (publication.version!==info.version || publication.source!==row.content ||
@@ -136,7 +136,7 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
       const save=()=>db.prepare('UPDATE installed SET info=? WHERE id=?').run(JSON.stringify(info),key)
       try{
         const {kind,name,slug,description,version}=info
-        const result=info.id?await request('/resources/'+info.id,'GET'):await request('/resources','POST',
+        const result=info.id?await request('/resources/'+info.id,'GET'):await request('/resources?reuse=true','POST',
           {kind,name,slug,description,version,...(kind==='skill'?{zip_base64:info.zip}:{content:publication?.content??row.content})})
         if(publication && info.id && (String(result.id)!==info.id || result.sha256!==info.sha256))
           fail('平台资源已变化，请核对版本后重新发布')
@@ -146,7 +146,7 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
         info.sha256=result.sha256
         info.resource_id=result.resource_id
         save()
-        if(!inspectOnly && ['ready','withdrawn','rejected','pending'].includes(info.state)){
+        if(!privateOnly && !inspectOnly && ['ready','withdrawn','rejected','pending'].includes(info.state)){
           const submitted=await request('/resources/'+info.id+'/submit','POST',{revision:info.revision})
           // Older platforms return an empty success response and always require review.
           info.state=submitted==null?'pending':z.enum(['pending','published']).parse(submitted.state)

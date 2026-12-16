@@ -214,7 +214,7 @@ function platformWorkflowSource(source, hosted = true) {
   }
   return document.toString();
 }
-async function collectWorkflowPublication(id2, source, load, prepare, platform = true) {
+async function collectWorkflowPublication(id2, source, load, prepare, platform = true, privateCopy = platform) {
   const resources = /* @__PURE__ */ new Map();
   const skills = /* @__PURE__ */ new Map();
   const active = /* @__PURE__ */ new Set();
@@ -287,7 +287,7 @@ async function collectWorkflowPublication(id2, source, load, prepare, platform =
             });
             continue;
           }
-          if (!record3.resource || record3.resource.state !== "published" || record3.modified) {
+          if (!record3.resource || !record3.resource.id || !record3.resource.sha256 || record3.resource.state !== "published" && !privateCopy || record3.modified) {
             throw new PlatformError(
               422,
               `Resource ${record3.name} is private or modified; select an approved public version before publishing`,
@@ -384,6 +384,8 @@ function checkPublic(value, configuration = false) {
 }
 function publicationPlan(root, access, { resource: resource2, childSnapshot, localStore, configure, attachSkills }, share = false) {
   const market = access === "market";
+  const cloud = access === "cloud";
+  const sharing = market || share;
   const records = /* @__PURE__ */ new Map();
   const stack = /* @__PURE__ */ new Set();
   const items = [];
@@ -412,7 +414,7 @@ function publicationPlan(root, access, { resource: resource2, childSnapshot, loc
           if (row.kind !== kind) fail("\u8D44\u6E90\u7C7B\u578B\u4E0D\u5339\u914D");
           if (kind === "workflow") {
             scan(row);
-            if (row.studio && (market || share)) {
+            if (row.studio && (sharing || cloud)) {
               const fingerprint = digest([key, row.content, [...links.get(key)].map((id2) => {
                 const dep = records.get(id2);
                 return [id2, dep.resource.slug, dep.resource.version, dep.content];
@@ -431,7 +433,7 @@ function publicationPlan(root, access, { resource: resource2, childSnapshot, loc
             if (kind === "tool" && Object.keys(definition2.request.headers ?? {}).some((name2) => /auth|cookie|token|secret|credential|api[-_]key/i.test(name2)))
               fail(row.name + " \u542B\u6709\u4E2A\u4EBA\u8BA4\u8BC1\u8BF7\u6C42\u5934\uFF0C\u8BF7\u5148\u79FB\u9664");
           }
-          if (!row.studio && info.state !== "published") {
+          if (!row.studio && (sharing ? info.state !== "published" : !info.id)) {
             if (!info.own) fail(row.name + " \u5C1A\u672A\u516C\u5F00\uFF0C\u8BF7\u9009\u62E9\u5DF2\u53D1\u5E03\u7248\u672C");
             items.push(infoFor(key, row));
           }
@@ -442,10 +444,10 @@ function publicationPlan(root, access, { resource: resource2, childSnapshot, loc
     stack.delete(workflow.id);
   }
   scan(root);
-  const template = share && localStore.template(root, digest([root, [...records].map(([key, row]) => [key, row.resource.slug, row.resource.version, row.content, row.resource.zip])]));
+  const template = (share || cloud) && localStore.template(root, digest([root, [...records].map(([key, row]) => [key, row.resource.slug, row.resource.version, row.content, row.resource.zip])]));
   const confirmation = digest([access, root, [...records], template]);
-  const preview2 = { market: market || share, share, name: root.name, items, confirmation };
-  if (share) preview2.template = infoFor(root.id, template);
+  const preview2 = { market: sharing, cloud, share, name: root.name, items, confirmation };
+  if (template) preview2.template = infoFor(root.id, template);
   async function snapshot(row, hosted) {
     return collectWorkflowPublication(
       row.id,
@@ -455,14 +457,15 @@ function publicationPlan(root, access, { resource: resource2, childSnapshot, loc
         return hosted && selected.templateChild ? { ...selected, studio: true } : selected;
       },
       (workflowId, source) => attachSkills(workflowId, source, (key) => records.get(key)),
-      hosted
+      hosted,
+      hosted || cloud
     );
   }
-  async function upload(row) {
+  async function upload(row, privateOnly = false) {
     const info = row.resource;
     const content = row.kind === "workflow" ? sharedWorkflowSource(await snapshot(row, false)) : row.content;
     const key = row.create ? await localStore.create(info, row.content, info.templateFingerprint) : row.local ?? row.id;
-    const state = await localStore.submit(key, false, { source: row.content, content, version: info.version, zip: info.zip });
+    const state = await localStore.submit(key, false, { source: row.content, content, version: info.version, zip: info.zip }, privateOnly);
     const saved = resource2(key);
     if (saved.content !== row.content || saved.resource.version !== info.version) fail("\u8D44\u6E90\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4");
     row.resource = saved.resource;
@@ -481,18 +484,27 @@ function publicationPlan(root, access, { resource: resource2, childSnapshot, loc
   return {
     preview: preview2,
     async execute(approved) {
-      if ((share || items.length || approved !== void 0) && approved !== confirmation) fail("\u8BF7\u6838\u5BF9\u5E76\u786E\u8BA4\u9700\u8981\u516C\u5F00\u7684\u5DE5\u4F5C\u6D41\u548C\u4F9D\u8D56\u8D44\u6E90");
+      if ((share || cloud || items.length || approved !== void 0) && approved !== confirmation) fail("\u5DE5\u4F5C\u6D41\u6216\u4F9D\u8D56\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4");
       for (const row of records.values()) if (row.kind === "mcp") await configure(row);
+      if (!market) {
+        for (const item of items) {
+          const row = records.get(item.id);
+          if (!row.templateChild && !row.resource.id) await upload(row, true);
+        }
+        if (cloud) return { version: template.resource.version, state: await upload(template, true) };
+        return snapshot(root, true);
+      }
       await dependencies2(false);
       if (market && share) {
         await dependencies2(true);
         return { version: template.resource.version, state: await upload(template) };
       }
-      return market ? upload(root) : snapshot(root, true);
+      return upload(root);
     },
     async publishTemplate() {
       const { version: version2 } = template.resource;
       try {
+        await dependencies2(false);
         await dependencies2(true);
         const state = await upload(template);
         return { state, version: version2 };
@@ -3776,7 +3788,7 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
       } else db.prepare("INSERT INTO installed VALUES(?,?,?,?)").run(key, family, JSON.stringify(info), content);
       return key;
     },
-    async submit(key, inspectOnly = false, publication) {
+    async submit(key, inspectOnly = false, publication, privateOnly = false) {
       const row = resource2(key), info = row.resource;
       if (!info?.own || busy.has(key)) fail2("\u8D44\u6E90\u4E0D\u53EF\u91CD\u590D\u63D0\u4EA4");
       if (publication && (publication.version !== info.version || publication.source !== row.content || publication.zip !== info.zip || info.headerNames?.length)) fail2("\u4F9D\u8D56\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4");
@@ -3787,7 +3799,7 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
       try {
         const { kind, name: name2, slug, description, version: version2 } = info;
         const result = info.id ? await request2("/resources/" + info.id, "GET") : await request2(
-          "/resources",
+          "/resources?reuse=true",
           "POST",
           { kind, name: name2, slug, description, version: version2, ...kind === "skill" ? { zip_base64: info.zip } : { content: publication?.content ?? row.content } }
         );
@@ -3799,7 +3811,7 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
         info.sha256 = result.sha256;
         info.resource_id = result.resource_id;
         save();
-        if (!inspectOnly && ["ready", "withdrawn", "rejected", "pending"].includes(info.state)) {
+        if (!privateOnly && !inspectOnly && ["ready", "withdrawn", "rejected", "pending"].includes(info.state)) {
           const submitted = await request2("/resources/" + info.id + "/submit", "POST", { revision: info.revision });
           info.state = submitted == null ? "pending" : z19.enum(["pending", "published"]).parse(submitted.state);
           info.revision = submitted?.revision ?? info.revision + 1;
@@ -4182,7 +4194,7 @@ function openStudio(ctx, grant, expire) {
     workflowGraph(platformWorkflowSource(source), {}, false, "save");
     return source;
   } });
-  async function pull(key) {
+  async function pull(key, cloud = false) {
     const record4 = await request2("/resources/" + decimal.parse(key) + "/pull", "POST", {});
     const info = z21.object({
       id: decimal,
@@ -4190,20 +4202,32 @@ function openStudio(ctx, grant, expire) {
       slug: z21.string(),
       name: title,
       kind: z21.enum(["workflow", "tool", "mcp", "prompt", "skill"]),
-      state: z21.literal("published"),
+      state: cloud ? z21.enum(["ready", "published", "pending", "withdrawn", "rejected"]) : z21.literal("published"),
       description: z21.string(),
       sha256: z21.string().regex(/^[a-f0-9]{64}$/),
       version: z21.string()
     }).parse(record4);
+    if (cloud && String(record4.owner_id) === String(grant.user.id)) info.own = true;
     if (info.id !== key) fail3("\u5E73\u53F0\u8FD4\u56DE\u7684\u7248\u672C\u4E0D\u5339\u914D");
     const { content, zip_base64 } = verifiedPayload(record4);
     if (zip_base64) info.zip = zip_base64;
     return { info, content };
   }
-  async function install(key) {
-    const { info, content } = await pull(key);
-    const dependencies2 = info.kind === "workflow" ? await installDependencies(content, db, pull) : null;
-    const local = db.prepare("SELECT id FROM installed WHERE family=?").get(info.resource_id)?.id ?? randomUUID6();
+  async function install(key, cloud = false) {
+    const { info, content } = await pull(key, cloud);
+    if (cloud && !info.own) fail3("\u53EA\u80FD\u6062\u590D\u81EA\u5DF1\u7684\u4E91\u7AEF\u7248\u672C");
+    const dependencies2 = info.kind === "workflow" ? await installDependencies(content, db, (v) => pull(v, cloud)) : null;
+    const family = cloud ? dependencies2 ? "restored:" + key : "local:" + info.slug : info.resource_id;
+    const prior = db.prepare("SELECT id,info FROM installed WHERE family=?").get(family);
+    const local = prior?.id ?? randomUUID6();
+    if (cloud && prior) {
+      const active = JSON.parse(prior.info);
+      if (active.kind !== info.kind || active.version === info.version && active.sha256 !== info.sha256)
+        fail3("\u672C\u5730\u5DF2\u6709\u540C\u540D\u7248\u672C\u4E14\u5185\u5BB9\u4E0D\u540C\uFF0C\u8BF7\u5148\u53E6\u5B58\u7248\u672C");
+      if (active.id === key && !dependencies2) return local;
+      if (localStore.history(local).some((v) => v.version === info.version) && !dependencies2)
+        return localStore.restore(local, info.version);
+    }
     if (localStore.busy.has(local)) fail3("\u8D44\u6E90\u6B63\u5728\u66F4\u65B0");
     const doc = dependencies2 && cleanDocument(readWorkflowDsl(dependencies2.source).raw);
     db.exec("BEGIN IMMEDIATE");
@@ -4215,7 +4239,7 @@ function openStudio(ctx, grant, expire) {
       }
       localStore.archive(local);
       bindSkill(local, info, content);
-      db.prepare("INSERT OR REPLACE INTO installed VALUES(?,?,?,?)").run(local, info.resource_id, JSON.stringify(info), dependencies2?.source ?? content);
+      db.prepare("INSERT OR REPLACE INTO installed VALUES(?,?,?,?)").run(local, family, JSON.stringify(info), dependencies2?.source ?? content);
       db.exec("COMMIT");
       loadIssues.delete(local);
     } catch (error) {
@@ -4223,6 +4247,33 @@ function openStudio(ctx, grant, expire) {
       throw error;
     }
     return local;
+  }
+  function localReferences(key, knowledge = false) {
+    const names = /* @__PURE__ */ new Set();
+    function scan(doc, name2) {
+      for (const { data } of publicationNodes(doc.workflow.graph)) {
+        const refs = knowledge ? [...data.dataset_ids ?? [], ...data.resources?.knowledge ?? []] : [data.workflow_id, ...Object.values(data.resources ?? {}).flat(), ...data.prompt_sources ?? []];
+        if (refs.includes(key)) names.add(name2);
+      }
+    }
+    for (const row of db.prepare("SELECT name,doc FROM drafts").all()) scan(JSON.parse(row.doc), row.name);
+    for (const row of db.prepare("SELECT DISTINCT d.name,v.doc FROM versions v JOIN drafts d ON d.id=v.draft").all())
+      scan(JSON.parse(row.doc), row.name + "\uFF08\u5386\u53F2\u7248\u672C\uFF09");
+    for (const row of db.prepare("SELECT info,content FROM installed WHERE json_extract(info,'$.kind')='workflow'").all()) {
+      const info = JSON.parse(row.info);
+      scan(readWorkflowDsl(row.content).raw, info.name + "\uFF08\u6A21\u677F\uFF09");
+    }
+    return [...names];
+  }
+  function checkUnused(key) {
+    const names = localReferences(key);
+    if (names.length) fail3("\u8BF7\u5148\u89E3\u9664\u5F15\u7528\uFF1A" + names.join("\u3001"));
+  }
+  function syncVersion(vid, state) {
+    for (const table of ["installed", "resource_versions"]) {
+      const update = state === "deleted" ? "json_set(json_remove(info,'$.id','$.resource_id','$.sha256','$.revision'),'$.state','local')" : "json_set(info,'$.state',?)";
+      db.prepare(`UPDATE ${table} SET info=${update} WHERE json_extract(info,'$.id')=? AND json_extract(info,'$.own')=1`).run(...state === "deleted" ? [vid] : [state, vid]);
+    }
   }
   async function attachSkills(workflowId, source, load = resource2) {
     const doc = parseDocument6(source);
@@ -4287,10 +4338,10 @@ function openStudio(ctx, grant, expire) {
     const compiled = executable(local);
     const source = exportWorkflowDsl(compiled);
     workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, "save");
-    const access = z21.enum(["local", "owner", "signed-in", "market"]).parse(args.access);
+    const access = z21.enum(["local", "owner", "signed-in", "market", "cloud"]).parse(args.access);
     const share = access === "market" || z21.boolean().default(false).parse(args.share);
-    if (share && access === "local") fail3("\u4EC5\u5E73\u53F0\u6258\u7BA1\u7684\u5DE5\u4F5C\u6D41\u53EF\u4EE5\u540C\u65F6\u5206\u4EAB\u6A21\u677F");
-    if (access !== "local" && access !== "market" && local.document.app.mode !== "advanced-chat") fail3("\u5E73\u53F0\u6258\u7BA1\u4EC5\u652F\u6301\u5BF9\u8BDD\u5DE5\u4F5C\u6D41");
+    if (share && ["local", "cloud"].includes(access)) fail3("\u4EC5\u5E73\u53F0\u6258\u7BA1\u7684\u5DE5\u4F5C\u6D41\u53EF\u4EE5\u540C\u65F6\u5206\u4EAB\u6A21\u677F");
+    if (["owner", "signed-in"].includes(access) && local.document.app.mode !== "advanced-chat") fail3("\u5E73\u53F0\u6258\u7BA1\u4EC5\u652F\u6301\u5BF9\u8BDD\u5DE5\u4F5C\u6D41");
     const plan = access === "local" ? null : publicationPlan({
       id: local.id,
       kind: "workflow",
@@ -4304,7 +4355,7 @@ function openStudio(ctx, grant, expire) {
     const { local, access, plan } = preparePublication(args);
     const snapshot = await plan?.execute(args.confirmation);
     check();
-    if (access === "market") return { template: snapshot };
+    if (access === "market" || access === "cloud") return { template: snapshot };
     const version2 = randomUUID6();
     db.prepare("INSERT INTO versions VALUES(?,?,?,?,?,NULL)").run(version2, local.id, local.hash, JSON.stringify(local.document), Date.now());
     if (!snapshot) return { version: version2 };
@@ -4495,6 +4546,7 @@ function openStudio(ctx, grant, expire) {
         case "remove": {
           const local = draft(args.id);
           if (local.hash !== args.hash) fail3("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
+          checkUnused(local.id);
           db.prepare("DELETE FROM drafts WHERE id=?").run(local.id);
           db.prepare("DELETE FROM versions WHERE draft=?").run(local.id);
           db.prepare("DELETE FROM previews WHERE draft=?").run(local.id);
@@ -4553,12 +4605,72 @@ function openStudio(ctx, grant, expire) {
         }
         case "reviewStatus":
           return localStore.submit(id.parse(args.id), true);
+        case "localReferences": {
+          if (!args.knowledge) return localReferences(id.parse(args.id));
+          const key = decimal.parse(args.id);
+          const remote = await request2("/knowledge/collections/" + key + "/references", "GET", null, signal);
+          return [...localReferences(key, true), ...remote.items];
+        }
+        case "cloudUpload": {
+          const key = id.parse(args.id);
+          if (resource2(key).kind === "workflow") fail3("\u8BF7\u4ECE\u5DE5\u4F5C\u6D41\u8349\u7A3F\u4E0A\u4F20");
+          return localStore.submit(key, false, void 0, true);
+        }
+        case "cloudList": {
+          const kind = z21.enum(["skill", "mcp", "tool", "prompt", "workflow"]).parse(args.kind);
+          const query = new URLSearchParams({
+            mine: "true",
+            owner_id: String(grant.user.id),
+            kind,
+            page: String(z21.number().int().positive().parse(args.page)),
+            q: z21.string().max(120).parse(args.query)
+          });
+          const result = await request2("/resources?" + query, "GET", null, signal);
+          const items = result.items.filter((row) => String(row.owner_id) === String(grant.user.id));
+          const states = JSON.stringify(Object.fromEntries(items.map((row) => [row.id, row.state])));
+          for (const table of ["installed", "resource_versions"]) {
+            db.prepare(`UPDATE ${table} SET info=json_set(info,'$.state',s.value)
+              FROM json_each(?) AS s WHERE s.key=json_extract(info,'$.id')
+              AND json_extract(info,'$.own')=1 AND json_extract(info,'$.state') IS NOT s.value`).run(states);
+          }
+          return { ...result, items };
+        }
+        case "cloudRestore":
+          return install(decimal.parse(args.id), true);
+        case "cloudReferences":
+          return request2("/resources/" + decimal.parse(args.id) + "/references", "GET", null, signal);
+        case "cloudSharePlan":
+          return request2("/resources/" + decimal.parse(args.id) + "/share-plan", "GET", null, signal);
+        case "cloudChange": {
+          const vid = decimal.parse(args.id);
+          const revision = z21.number().int().positive().parse(args.revision);
+          const op = z21.enum(["unshare", "submit", "delete"]).parse(args.operation);
+          const path = "/resources/" + vid;
+          if (op === "delete") {
+            await request2(path + "?revision=" + revision, "DELETE");
+            syncVersion(vid, "deleted");
+          } else {
+            const reply = await request2(path + "/" + op, "POST", { revision });
+            syncVersion(vid, op === "unshare" ? "withdrawn" : reply.state);
+            if (op === "submit") return reply.state;
+          }
+          return true;
+        }
+        case "hostChange": {
+          const path = "/workflow-apps/" + id.parse(args.id);
+          const revision = z21.number().int().positive().parse(args.revision);
+          const operation = z21.enum(["enable", "pause", "remove", "owner", "signed-in"]).parse(args.operation);
+          if (operation === "remove") return request2(path, "DELETE", { revision });
+          if (["owner", "signed-in"].includes(operation)) return request2(path + "/access", "PUT", { revision, access: operation });
+          return request2(path + "/availability", "POST", { revision, enabled: operation === "enable" });
+        }
         case "install":
           return install(args.id);
         case "resource":
           return resource2(args.id).content;
         case "uninstall": {
           const key = id.parse(args.id);
+          checkUnused(key);
           if (localStore.busy.has(key)) fail3("\u8D44\u6E90\u6B63\u5728\u63D0\u4EA4");
           const snapshots = db.prepare("SELECT info,content FROM installed WHERE id=? UNION ALL SELECT info,content FROM resource_versions WHERE local=?").all(key, key);
           for (const snap of snapshots) if (JSON.parse(snap.info).headerNames?.length) await ctx.credentials.deleteRecord(credentialKey(key, snap.content, JSON.parse(snap.info).version));

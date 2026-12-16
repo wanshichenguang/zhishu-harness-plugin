@@ -371,12 +371,12 @@ try {
   assert(!JSON.stringify(inventory).includes('example.test'))
   globalThis.fetch=async(url,init)=>{
     submissions.push(url)
-    if(url.endsWith('/resources'))return Response.json({code:0,data:{id:'25',revision:1,state:'ready'}})
+    if(url.endsWith('/resources?reuse=true'))return Response.json({code:0,data:{id:'25',revision:1,state:'ready'}})
     assert.deepEqual(JSON.parse(init.body),{revision:1})
     return Response.json({code:0,data:null})
   }
   assert.equal(await call('submitResource',{id:mcpLocal}),'pending')
-  assert.deepEqual(submissions,['http://example.test/resources','http://example.test/resources/25/submit'])
+  assert.deepEqual(submissions,['http://example.test/resources?reuse=true','http://example.test/resources/25/submit'])
   globalThis.fetch=async(url,init)=>{
     assert.equal(init.method,'GET')
     return Response.json({code:0,data:{id:'25',state:'rejected',revision:3}})
@@ -407,7 +407,7 @@ try {
       const id=String(server.size+31)
       const payload=body.kind==='skill'?{content:skillText,zip_base64:body.zip_base64}:{content:body.content}
       const sha256=body.kind==='skill'?digest:createHash('sha256').update('{"content": '+JSON.stringify(body.content)+'}').digest('hex')
-      const record={...body,payload,id,state:'ready',revision:1,resource_id:id,sha256}
+      const record={...body,payload,id,owner_id:'test',state:'ready',revision:1,resource_id:id,sha256}
       server.set(id,record)
       return ok(record)
     }
@@ -434,10 +434,14 @@ try {
   await assert.rejects(call('publish',{...publishArgs,confirmation:firstPlan.confirmation}),/确认/)
   assert.equal(sent.length,0)
   const publishWithConsent=async()=>call('publish',{...publishArgs,confirmation:(await call('publicationDependencies',publishArgs)).confirmation})
-  await assert.rejects(publishWithConsent(),/审核中/)
+  await publishWithConsent()
+  assert.equal(sent.some(req=>req.path.endsWith('/submit')),false)
+  assert.equal(server.get('31').state,'ready')
+  await assert.rejects(call('uninstall',{id:skillId}),/Nested agent/)
+  await assert.rejects(call('remove',{id:nested.id,hash:(await call('open',{id:nested.id})).hash}),/Hosted agent/)
   assert.deepEqual([...server.values()].map(r=>r.kind),['skill','prompt'])
   assert.equal(server.get('32').content,'Updated version')
-  assert.equal(sent.length,4)
+  assert.equal(sent.at(-1).path,'/workflow-apps')
   pending=false
   await publishWithConsent()
   assert.equal(server.size,2)
@@ -446,7 +450,7 @@ try {
   assert.equal(published.skills[0].source_version_id,31)
   const marketId=await makeResource('workflow','agent-snapshot',{draftId:main.id})
   const marketPlan=await call('publicationDependencies',{id:marketId})
-  assert.deepEqual(marketPlan.items.map(row=>row.name),['Nested agent'])
+  assert.deepEqual(marketPlan.items.map(row=>row.kind),['skill','prompt','workflow'])
   assert.equal(await call('submitResource',{id:marketId,confirmation:marketPlan.confirmation}),'published')
   const manifest=parse(server.get('34').content).dsh.dependencies
   assert.equal(manifest.resources.find(r=>r.kind==='workflow').source_version_id,33)
@@ -497,6 +501,24 @@ try {
   assert.equal(sent.slice(beforeDirect).some(row=>row.path.startsWith('/workflow-apps')),false)
   assert.equal(server.size,6)
   console.log('Opt-in templates, version reuse on retry and linked resource installation verified')
+  const backup=await call('create',{template:'agentChat',name:'My private workflow'})
+  const library=await makeResource('prompt','private-prompt',{content:'private user example'})
+  backup.document.workflow.graph.nodes[1].data.resources.prompt=[library]
+  const cloudArgs={id:backup.id,...await call('save',backup),access:'cloud'}
+  const cloudPlan=await call('publicationDependencies',cloudArgs)
+  const earlier=sent.length
+  await call('publish',{...cloudArgs,confirmation:cloudPlan.confirmation})
+  assert.deepEqual(sent.slice(earlier).map(r=>r.path),['/resources','/resources'])
+  assert.equal(server.get('38').state,'ready')
+  const restored=await call('cloudRestore',{id:'38'})
+  const copy=(await call('list')).installed.find(row=>row.local===restored)
+  assert.notEqual(copy.draftId,backup.id)
+  const again=await call('publicationDependencies',{...cloudArgs,access:'market'})
+  assert.equal(again.template.version,cloudPlan.template.version)
+  assert.deepEqual(again.items.map(row=>row.kind),['prompt'])
+  const linkedPrompt=(await call('open',{id:copy.draftId})).document.workflow.graph.nodes[1].data.resources.prompt[0]
+  assert.equal(await call('resource',{id:linkedPrompt}),'private user example')
+  assert.equal((await call('open',{id:backup.id})).hash,cloudArgs.hash)
   const localOnly=await makeResource('mcp','private-transport',{content:JSON.stringify({mcpServers:{test:{url:'https://example.test/mcp',transport:'sse'}}})})
   mainAgent.resources.mcp=[localOnly]
   const calls=sent.length

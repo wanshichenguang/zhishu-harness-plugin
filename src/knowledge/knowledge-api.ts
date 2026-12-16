@@ -242,7 +242,7 @@ export function knowledgeApi(call: KnowledgeCall): KnowledgeApi {
       patch<Dataset>(`/knowledge/collections/${id}`, { revision, ...changes }),
     deleteDataset: (id: string, revision: number, confirmation: string) =>
       remove<null>(`/knowledge/collections/${id}`, { revision, confirmation_name: confirmation }),
-    share: (id: string, revision: number, on: boolean) => post<null>(`/knowledge/collections/${id}/${on ? 'share' : 'unshare'}`, { revision }),
+    share: (id: string, revision: number, on: boolean) => post<null>(`/knowledge/collections/${id}/${on ? 'share' : 'unshare'}`, on ? { revision, publish_if_allowed:true } : {revision}),
     documents: (id: string, options: { q?: string; status?: string; page: number; sort?: string; batch?: string }) =>
       get<Page<KnowledgeFile>>(`/knowledge/documents${query({ collection_id: id, page_size: 20, ...options })}`),
     document: (id: string) => get<KnowledgeFile>(`/knowledge/documents/${id}`),

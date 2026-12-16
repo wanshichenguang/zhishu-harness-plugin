@@ -4,14 +4,14 @@ import './dependencies.css'
 
 export const dependencyZh = {
   shareMarket:'分享到市场',shareTemplate:'同时分享到市场',shareWorkflow:'确认分享工作流',shareDescription:'其他用户可以下载模板，查看节点、提示词和参数。托管访问权限单独生效。',marketOnly:'仅分享模板，不更新托管应用。',templatePublished:'模板已分享到市场',templatePending:'模板审核中',templateFailed:'模板分享失败',templateInstall:'安装将同时下载所需的依赖版本。随模板下载的技能仅在工作流内使用。',templateManage:'管理分享',marketVersions:'已保存的市场版本',
-  dependencyTitle:'确认发布依赖资源',dependencyHosted:'此工作流需要将以下资源单独发布到资源市场。即使工作流仅本人可用，发布的依赖也会公开。',
+  dependencyTitle:'确认上传依赖资源',dependencyHosted:'仅上传到我的云端，其他人不能下载这些依赖。',
   dependencyMarket:'以下内容会公开到市场。其他用户可以下载模板，查看节点、提示词和参数。',
   dependencyNotice:'请核对资源内容和技能包中的文件。若平台要求审核，依赖通过后请再次发布工作流。已发布的依赖会独立保留。',
   dependencySubmit:'提交资源并继续',dependencyCancel:'取消',dependencySubmitting:'正在提交…',
 }
 export const dependencyEn = {
   shareMarket:'Share to market',shareTemplate:'Also share to market',shareWorkflow:'Share workflow template',shareDescription:'Others can download the template and see its nodes, prompts and parameters. Hosted access is separate.',marketOnly:'Share the template without updating the hosted app.',templatePublished:'Template shared',templatePending:'Template pending review',templateFailed:'Template failed',templateInstall:'Installation downloads pinned dependencies. Linked skills stay scoped to workflows.',templateManage:'Manage sharing',marketVersions:'Saved market versions',
-  dependencyTitle:'Confirm public dependencies',dependencyHosted:'These resources will be listed publicly in the market, even if only you can use the workflow.',
+  dependencyTitle:'Confirm dependency upload',dependencyHosted:'Dependencies will be private in your cloud library.',
   dependencyMarket:'The workflow snapshot and each dependency below will be submitted as separate public market listings.',
   dependencyNotice:'Check the contents and all skill ZIP files. If review is required, publish the workflow again after approval. Published resources remain available independently.',
   dependencySubmit:'Submit and continue',dependencyCancel:'Cancel',dependencySubmitting:'Submitting…',
@@ -20,15 +20,15 @@ export const dependencyEn = {
 /** Only display the names and versions from the runtime's confirmed upload set. */
 export function DependencyDialog({ plan, t, busy, close, confirm }) {
   if (!plan) return null
-  return <Modal open title={t(plan.template?'shareWorkflow':'dependencyTitle')} closeLabel={t('close')} onClose={()=>{if(!busy)close()}} className="zs-dependency-dialog">
+  return <Modal open title={t(plan.cloud?'publishPrivate':plan.template?'shareWorkflow':'dependencyTitle')} closeLabel={t('close')} onClose={()=>{if(!busy)close()}} className="zs-dependency-dialog">
     {!plan.template&&<strong>{plan.name}</strong>}{plan.standalone&&<p>{t('marketOnly')}</p>}
     <p>{t(plan.market?'dependencyMarket':'dependencyHosted')}</p>
     <ul>{(plan.template?[plan.template,...plan.items]:plan.items).map(item=><li key={item.id}>
       <span>{t(item.kind==='prompt'?'promptType':item.kind)}</span>
       <div><strong>{item.name}</strong><small>{item.slug} · v{item.version}</small></div>
     </li>)}</ul>
-    {!!plan.items.length&&<p>{t('dependencyNotice')}</p>}
+    {plan.market&&!!plan.items.length&&<p>{t('dependencyNotice')}</p>}
     <div className="zs-row"><button disabled={busy} onClick={close}>{t('dependencyCancel')}</button>
-      <button className="zs-primary" disabled={busy} onClick={confirm}><CloudUpload size={15}/>{t(busy?'dependencySubmitting':plan.template?'shareMarket':'dependencySubmit')}</button></div>
+      <button className="zs-primary" disabled={busy} onClick={confirm}><CloudUpload size={15}/>{t(busy?'dependencySubmitting':!plan.market?(plan.cloud?'cloudSave':'confirm'):plan.template?'shareMarket':'dependencySubmit')}</button></div>
   </Modal>
 }

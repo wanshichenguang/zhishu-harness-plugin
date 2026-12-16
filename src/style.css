@@ -269,3 +269,15 @@
 .zs-param-table td {border-top:1px solid var(--zs-line)}
 .zs-param-table th {background:var(--zs-soft);white-space:nowrap;font-size:12px}
 .zs-param-table code {color:var(--zs-accent)}
+
+.zs-cloud {margin-block:18px}
+.zs-life-info {display:flex;gap:9px;align-items:center;font-size:13px;color:var(--zs-muted);margin:12px 0 18px;line-height:1.65}
+.zs-cloud-row {display:flex;align-items:center;gap:14px;padding:16px 8px;border-top:1px solid var(--zs-line);flex-wrap:wrap}
+.zs-cloud-row>div:first-of-type {display:grid;gap:3px;min-width:140px;flex:1;overflow-wrap:anywhere}
+.zs-cloud-row small {color:var(--zs-muted);font-variant-numeric:tabular-nums}
+.zs-life-meta,.zs-life-actions {display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.zs-life-meta {width:100%;margin:0 0 6px}
+.zs-life-state,.zs-life-meta span {font-size:12px;color:var(--zs-accent);padding:3px 8px;border-radius:6px;background:var(--zs-tint)}
+.zs-main .zs-life-actions button,.zs-main .zs-log-card>button:not(.zs-item) {padding:5px 8px;font-size:12px}
+.zs-main button.zs-life-danger {color:light-dark(#bd3131,#ffa4a4)}
+@container zs (max-width:780px){.zs-life-actions{width:100%}.zs-main .zs-switch button{min-width:60px}}

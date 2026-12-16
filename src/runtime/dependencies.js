@@ -22,6 +22,8 @@ function checkPublic(value, configuration=false) {
 /** A market workflow must name public child versions. Hosted children stay private. */
 export function publicationPlan(root, access, {resource, childSnapshot, localStore, configure, attachSkills}, share=false) {
   const market = access === 'market'
+  const cloud = access === 'cloud'
+  const sharing = market || share
   const records = new Map()
   const stack = new Set()
   const items = []
@@ -50,7 +52,7 @@ export function publicationPlan(root, access, {resource, childSnapshot, localSto
           if (row.kind !== kind) fail('资源类型不匹配')
           if (kind === 'workflow') {
             scan(row)
-            if (row.studio && (market || share)) {
+            if (row.studio && (sharing || cloud)) {
               const fingerprint = digest([key, row.content, [...links.get(key)].map(id=>{
                 const dep = records.get(id)
                 return [id, dep.resource.slug, dep.resource.version, dep.content]
@@ -69,7 +71,7 @@ export function publicationPlan(root, access, {resource, childSnapshot, localSto
             if (kind === 'tool' && Object.keys(definition.request.headers ?? {}).some(name=>/auth|cookie|token|secret|credential|api[-_]key/i.test(name)))
               fail(row.name + ' 含有个人认证请求头，请先移除')
           }
-          if (!row.studio && info.state !== 'published') {
+          if (!row.studio && (sharing ? info.state !== 'published' : !info.id)) {
             if (!info.own) fail(row.name + ' 尚未公开，请选择已发布版本')
             items.push(infoFor(key, row))
           }
@@ -80,24 +82,24 @@ export function publicationPlan(root, access, {resource, childSnapshot, localSto
     stack.delete(workflow.id)
   }
   scan(root)
-  const template = share && localStore.template(root, digest([root, [...records].map(([key, row])=>
+  const template = (share || cloud) && localStore.template(root, digest([root, [...records].map(([key, row])=>
     [key,row.resource.slug,row.resource.version,row.content,row.resource.zip])]))
   const confirmation = digest([access,root,[...records],template])
-  const preview = {market:market||share, share, name:root.name, items, confirmation}
-  if (share) preview.template = infoFor(root.id,template)
+  const preview = {market:sharing, cloud, share, name:root.name, items, confirmation}
+  if (template) preview.template = infoFor(root.id,template)
 
   async function snapshot(row, hosted) {
     return collectWorkflowPublication(row.id, row.content, async key=>{
       const selected=records.get(key)
       return hosted && selected.templateChild ? {...selected,studio:true} : selected
     },
-      (workflowId,source)=>attachSkills(workflowId,source,key=>records.get(key)), hosted)
+      (workflowId,source)=>attachSkills(workflowId,source,key=>records.get(key)), hosted, hosted || cloud)
   }
-  async function upload(row) {
+  async function upload(row, privateOnly=false) {
     const info = row.resource
     const content = row.kind === 'workflow' ? sharedWorkflowSource(await snapshot(row,false)) : row.content
     const key = row.create ? await localStore.create(info, row.content, info.templateFingerprint) : row.local ?? row.id
-    const state = await localStore.submit(key, false, {source:row.content, content, version:info.version, zip:info.zip})
+    const state = await localStore.submit(key, false, {source:row.content, content, version:info.version, zip:info.zip},privateOnly)
     const saved = resource(key)
     if (saved.content!==row.content || saved.resource.version!==info.version) fail('资源已变化，请重新确认')
     row.resource = saved.resource
@@ -116,18 +118,27 @@ export function publicationPlan(root, access, {resource, childSnapshot, localSto
   return {
     preview,
     async execute(approved) {
-      if ((share || items.length || approved !== undefined) && approved !== confirmation) fail('请核对并确认需要公开的工作流和依赖资源')
+      if ((share || cloud || items.length || approved !== undefined) && approved !== confirmation) fail('工作流或依赖已变化，请重新确认')
       for (const row of records.values()) if (row.kind==='mcp') await configure(row)
+      if (!market) {
+        for (const item of items) {
+          const row=records.get(item.id)
+          if(!row.templateChild && !row.resource.id)await upload(row,true)
+        }
+        if(cloud)return {version:template.resource.version,state:await upload(template,true)}
+        return snapshot(root,true)
+      }
       await dependencies(false)
       if (market && share) {
         await dependencies(true)
         return {version:template.resource.version,state:await upload(template)}
       }
-      return market ? upload(root) : snapshot(root,true)
+      return upload(root)
     },
     async publishTemplate() {
       const {version}=template.resource
       try {
+        await dependencies(false)
         await dependencies(true)
         const state=await upload(template)
         return {state,version}

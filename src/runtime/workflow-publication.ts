@@ -56,17 +56,18 @@ export function platformWorkflowSource(source: string, hosted = true): string {
   return document.toString()
 }
 /**
- * Resolve approved public dependencies into one fixed publication.
+ * Capture a workflow with versioned dependencies. Market templates require public versions.
  * @param id - root local workflow identity.
  * @param source - exact saved source reviewed by the user.
  * @param load - captures one local resource under the catalog lock.
  * @param prepare - uploads skill snapshots for a sandbox-only publication copy.
  * @param platform - converts executable nodes to platform execution when publishing an app.
- * @returns source and definitions pinned to public versions.
+ * @param privateCopy - allow the author's own uploaded dependencies for cloud storage.
+ * @returns source and definitions pinned to immutable versions.
  */
 export async function collectWorkflowPublication(id: ToolboxId, source: string,
   load: (id: ToolboxId) => Promise<{ kind: ToolboxResource['kind']; name: string; content: string; settings?: ToolboxMcpSettings | null | undefined; resource?: ToolboxResource['resource']; studio?: boolean; modified?: boolean }>,
-  prepare: (id: ToolboxId, source: string) => Promise<string>, platform = true): Promise<WorkflowPublicationSnapshot> {
+  prepare: (id: ToolboxId, source: string) => Promise<string>, platform = true, privateCopy = platform): Promise<WorkflowPublicationSnapshot> {
   const resources = new Map<ToolboxId, WorkflowPublicationSnapshot['resources'][number]>()
   const skills = new Map<string, WorkflowPublicationSnapshot['skills'][number]>()
   const active = new Set<ToolboxId>()
@@ -116,7 +117,8 @@ export async function collectWorkflowPublication(id: ToolboxId, source: string,
               content: await visit(resourceId, record.content) })
             continue
           }
-          if (!record.resource || record.resource.state !== 'published' || record.modified) {
+          if (!record.resource || !record.resource.id || !record.resource.sha256 ||
+              (record.resource.state !== 'published' && !privateCopy) || record.modified) {
             throw new PlatformError(422,
               `Resource ${record.name} is private or modified; select an approved public version before publishing`, 'WORKFLOW_PUBLIC_RESOURCE_REQUIRED')
           }

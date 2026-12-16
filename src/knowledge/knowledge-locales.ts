@@ -85,7 +85,7 @@ export const en = {
   settingsSaved: 'Settings saved',
   upgradeHint: 'Switching to high quality embeds every document. It cannot be switched back.',
   sharing: 'Sharing', sharePrivate: 'Only me', sharePending: 'Waiting for review', sharePublished: 'Published: others can retrieve and read it',
-  shareRejected: 'Review rejected', shareWithdrawn: 'Withdrawn', shareSubmit: 'Submit for review', shareWithdraw: 'Withdraw sharing',
+  shareRejected: 'Review rejected', shareWithdrawn: 'Withdrawn', shareSubmit: 'Share library', shareScope:'Signed-in users can read and search all documents once shared or approved.',shareStop:'Other users and their workflows will lose access.',workflowUsage:'Workflows using this library', shareWithdraw: 'Withdraw sharing',
   chunkStructure: 'Chunk structure', defaults: 'Defaults for new documents', danger: 'Danger zone',
   // Metadata
   metadataTitle: 'Metadata', metadataHint: 'Fields describe documents and let retrieval filter by them.', builtIn: 'Built-in fields',
@@ -176,7 +176,7 @@ export const zh: Record<KnowledgeKey, string> = {
   settingsSaved: '设置已保存',
   upgradeHint: '切换为高质量会为全部文档生成向量，且不能再切换回经济。',
   sharing: '共享', sharePrivate: '仅自己可见', sharePending: '等待审核', sharePublished: '已发布：其他人可以检索和阅读',
-  shareRejected: '审核未通过', shareWithdrawn: '已撤回', shareSubmit: '提交审核', shareWithdraw: '撤回共享',
+  shareRejected: '审核未通过', shareWithdrawn: '已撤回', shareSubmit: '共享知识库', shareScope:'共享后，其他登录用户可阅读和检索全库文档。若平台开启审核，通过后生效。', shareStop:'撤回后，其他用户及其工作流将无法继续访问本库。', workflowUsage:'引用此库的工作流', shareWithdraw: '撤回共享',
   chunkStructure: '分段结构', defaults: '新文档的默认设置', danger: '危险操作',
   metadataTitle: '元数据', metadataHint: '字段用来描述文档，检索时可以按字段过滤。', builtIn: '内置字段',
   builtInHint: '文档名、上传者、上传时间、最后更新时间和来源。', addField: '添加字段', fieldName: '字段名',
