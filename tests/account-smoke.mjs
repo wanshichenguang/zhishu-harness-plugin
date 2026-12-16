@@ -238,6 +238,14 @@ const server = createServer(async (req, res) => {
     await new Promise(resolve=>{continuePreview=resolve})
   }
   if (body.stop?.includes('interrupt')) return res.end('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n')
+  if (body.tools?.some(item=>item.function.name==='zhishu_platform') &&
+      body.messages.some(m=>m.role==='user'&&m.content?.includes('QA follow-up 902'))){
+    const snapshots=body.messages.flatMap((m,i)=>Array.from(String(m.content).matchAll(/智枢是一个知识库/g),()=>[i,m.role]))
+    console.log('Follow-up Zhishu contexts',JSON.stringify(snapshots),'roles',body.messages.map(m=>m.role).join(','))
+    assert.deepEqual(snapshots.map(([,role])=>role),['user'])
+    res.write('data: '+JSON.stringify({choices:[{delta:{content:'QA follow-up received'}}]})+'\n\n')
+    return res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  }
   const tool = body.messages.find(msg => msg.tool_call_id === 'call_zhishu')
   if (tool) loaded = tool.content.includes('# 智枢平台操作手册') && tool.content.includes('collection_ids')
   const listed = body.messages.find(msg => msg.tool_call_id === 'call_workflows')
@@ -803,6 +811,9 @@ try {
   await page.getByRole('button',{name:/拒绝|不允许|Deny|Reject/}).first().click()
   await exact('Skill result received').waitFor()
   assert(chats >= 2 && loaded, 'Expected the packaged skill result in the follow-up request')
+  await editor.fill('QA follow-up 902')
+  await editor.press('Enter')
+  await exact('QA follow-up received').waitFor()
   console.log('skill and chat verified')
   await account()
   await tab('资源管理')

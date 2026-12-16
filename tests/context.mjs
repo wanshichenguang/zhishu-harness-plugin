@@ -55,11 +55,29 @@ try {
   assert.equal(await step(1,undefined,reject),reject)
   assert.equal(await step(1,AbortSignal.abort()),decision)
   await turn(/智枢账号未登录/)
+  events.push({type:'turn/end'},{type:'turn/start'})
+  assert.equal(await step(),decision)
   await account('login')
   await turn(/智枢账号已登录/)
+  for(let i=0;i<4;i++){
+    events.push({type:'turn/end'},{type:'turn/start'},{type:'user/message',data:other})
+    assert.equal(await step(),decision)
+  }
+  const resume = log => preStep({agent:{session:{seq:log.length,eventAt:i=>log[i]}},
+    step:1,signal:new AbortController().signal},async()=>decision)
+  assert.equal(await resume(events),decision)
+  const newTurn=[{type:'turn/start'}]
+  const fresh=await resume(newTurn)
+  assert.equal(fresh.messages[1].role,'user')
+  const old={...fresh.messages[1],content:[{type:'text',text:'旧版能力说明'}]}
+  const outdated=[{type:'user/message',data:old},...newTurn]
+  assert.equal((await resume(outdated)).messages[1].content[0].text,fresh.messages[1].content[0].text)
+  assert.equal(await step(1,undefined,fresh),fresh)
   await account('logout')
   await turn(/智枢账号未登录/)
-  console.log('Login transitions, snapshot isolation, retry and cancellation verified')
+  events.push({type:'turn/end'},{type:'turn/start'})
+  assert.equal(await step(),decision)
+  console.log('Stable turns, resume, new sessions, capability text, login transitions and cancellation verified')
 } finally {
   for (const cleanup of dispose.reverse()) cleanup()
   globalThis.fetch = original

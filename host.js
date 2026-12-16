@@ -11,25 +11,37 @@ export const inject = ['skills', 'connection', 'credentials', 'llm', 'tools', 'a
 const source = 'zhishu-context'
 const overview = '智枢是一个知识库与 AI 工作流平台。它能把文档整理成可检索的知识库，把检索、模型、代码和工具串成可复用的工作流，并将工作流发布为问答应用。'
 
-function contextMessage(signedIn) {
+function contextText(signedIn) {
   const status = signedIn
     ? '智枢账号已登录。Harness 主会话可用 zhishu_platform 独立操作工作流、运行评测、日志、模型、知识库、知识百科、文件及资源。'
     : '智枢账号未登录。可以先讨论方案；需要操作平台时，请引导用户到「智枢 → 平台账号」登录，不要索要密码。'
-  const text = [overview, status,
+  return [overview, status,
     '涉及智枢操作时，先用 skill 加载 zhishu-platform 操作手册。按用户目标自行选择操作和顺序。发布、删除与公开分享须经用户确认。无关任务无需加载手册。',
   ].join('\n')
+}
+
+function contextMessage(text) {
   return { id:randomUUID(), role:'user', content:[{type:'text',text}],
     source:{kind:source, form:'snapshot', sections:[{name:source,text}]} }
 }
 
-// A resumed first step may already have committed this turn's snapshot.
-function alreadyInjected(session) {
-  for (let seq = session.seq - 1; seq >= 0; seq--) {
+// Only committed messages count. On resume scan back to the latest snapshot once,
+// then inspect only the events appended since the last check for this session.
+const snapshots = new WeakMap()
+function lastSnapshot(session) {
+  const previous = snapshots.get(session)
+  const end = session.seq
+  const start = previous && previous.end <= end ? previous.end : 0
+  let text = start ? previous.text : undefined
+  for (let seq = end - 1; seq >= start; seq--) {
     const event = session.eventAt(seq)
-    if (event?.type === 'turn/start') return false
-    if (event?.type === 'user/message' && event.data.source.kind === source) return true
+    if (event?.type === 'user/message' && event.data.source.kind === source) {
+      text = event.data.content[0]?.text
+      break
+    }
   }
-  return false
+  snapshots.set(session, {end, text})
+  return text
 }
 
 /**
@@ -41,8 +53,9 @@ export function apply(ctx) {
   ctx.on('agent/pre-step', async ({agent, step, signal}, next) => {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision
-    if (decision.messages.some(message => message.source.kind === source) || alreadyInjected(agent.session)) return decision
-    return { ...decision, messages:[...decision.messages, contextMessage(signedIn())] }
+    const text = contextText(signedIn())
+    if (decision.messages.some(message => message.source.kind === source) || lastSnapshot(agent.session) === text) return decision
+    return { ...decision, messages:[...decision.messages, contextMessage(text)] }
   }, { prepend:true })
   const path = fileURLToPath(new URL('./skills/zhishu-platform/SKILL.md', import.meta.url))
   const manual = readFileSync(path, 'utf8')
