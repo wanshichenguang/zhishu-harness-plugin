@@ -155,25 +155,25 @@ try {
   const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAgMBApRr32MAAAAASUVORK5CYII='
   const files=[{name:'截图.png',variable:'sys_files',mediaType:'image/png',data:png},
     {name:'输入.txt',variable:'notes',data:Buffer.from('原文').toString('base64')}]
-  let destination
+  let destination,source
   adapter.prepareCall=async()=>({async *stream({messages,system}){
     if(messages.at(-1).role==='user'){
       const [content,image]=messages.at(-1).content
       assert.equal(image.url,'data:image/png;base64,'+png)
-      const source=JSON.parse(content.text.split('\n')[0].split('] ')[1])[0].path
-      assert.equal(readFileSync(join(folder,source),'utf8'),'原文')
+      source=JSON.parse(content.text.split('\n')[0].split('] ')[1])[0].path
       assert.match(content.text,/Handle files/)
       assert.doesNotMatch(system+content.text,/Process files|\[object Object\]/)
       assert.equal(content.text.split(source).length,2)
       assert.doesNotMatch(messages.at(-1).content[0].text,/Workflow inputs:/)
       destination=join(folder,content.text.match(/outputs\/[\da-f-]+\/[\da-f-]+/)[0],'成果.csv')
-      yield {type:'tool-call-delta',name:'run_command',id:'write',argumentsDelta:'{"command":"generate"}'}
+      yield {type:'tool-call-delta',name:'exec_command',id:'write',argumentsDelta:'{"command":"generate"}'}
     }else yield {type:'text-delta',text:'created'}
   }})
   services.fs={resolve:async path=>path,processPath:path=>path,contains:(a,b)=>a===b,readBytes:async()=>Buffer.alloc(0)}
   services.sandboxPolicy={resolve:({session})=>({mode:'workspace-write',workspaceRoot:session.header.cwd})}
   services.shell={sandboxMode:'workspace-write',resolve:spec=>spec,run:async spec=>{
     assert.equal(spec.command,'generate')
+    assert.equal(readFileSync(join(folder,source),'utf8'),'原文')
     writeFileSync(destination,'修改后')
     return {exitCode:0,stdout:{text:''},stderr:{text:''}}
   }}
@@ -188,7 +188,11 @@ try {
   const config=localDraft.document.workflow.graph.nodes[1].data
   config.execution={environment:'local'}
   const fileAdapter=adapter.prepareCall
-  for(const [skills,terminal,names] of [[[],undefined,[]],[[],true,['run_command']],[[skill],false,['read_file']],[[skill],undefined,['read_file','run_command']]]){
+  const baseTools=['apply_patch','view_image']
+  for(const [skills,terminal,names] of [
+    [[],undefined,baseTools],[[],true,['exec_command',...baseTools]],
+    [[skill],false,[...baseTools,'read_file']],[[skill],undefined,['exec_command',...baseTools,'read_file']],
+  ]){
     config.resources.skill=skills
     if(terminal===undefined)delete config.local_tools
     else config.local_tools={terminal}
@@ -196,13 +200,45 @@ try {
     const approvals=[]
     adapter.prepareCall=async()=>({async *stream({tools,messages}){
       assert.deepEqual(tools.map(t=>t.name),names)
-      if(!names.includes('run_command'))assert.doesNotMatch(JSON.stringify(messages),/Save only final deliverables/)
+      assert.match(JSON.stringify(messages),/Save only final deliverables/)
       yield {type:'text-delta',text:'ready'}
     }})
     const preview=await readRun(localDraft,{'sys.query':'check'},undefined,{...options,approve:async label=>{approvals.push(label);return true}})
     assert.equal(preview.result.state,'succeeded',preview.result.error)
-    assert.equal(approvals.length,names.length?1:0)
+    assert.equal(approvals.length,0)
   }
+  config.resources.skill=[]
+  config.local_tools={terminal:false,edit:true,view_image:true,read_file:true,team:true}
+  localDraft.hash=(await call('save',localDraft)).hash
+  const localApprovals=[]
+  const taskCall=(name,args,id=name)=>({type:'tool-call-delta',name,id,argumentsDelta:JSON.stringify(args)})
+  writeFileSync(join(folder,'preview.png'),Buffer.from(png,'base64'))
+  adapter.prepareCall=async()=>({async *stream({messages,tools}){
+    const names=tools.map(t=>t.name)
+    const parent=names.includes('run_team')
+    assert.deepEqual(names,parent?[...baseTools,'read_file','run_team']:[...baseTools,'read_file'])
+    const first=messages[0].content[0].text.split('\n')[0]
+    if(!parent){
+      if(messages.length===1)yield taskCall('apply_patch',{path:first+'.txt',new_text:first})
+      else{
+        assert.match(messages.at(-1).content[0].text,/created/)
+        yield {type:'text-delta',text:first+' ready'}
+      }
+    }else if(messages.length===1){
+      yield taskCall('run_team',{tasks:['one','two']})
+      yield taskCall('view_image',{path:'preview.png'})
+    }else{
+      assert.match(messages[2].content[0].text,/one ready/)
+      assert.match(messages[2].content[0].text,/two ready/)
+      assert.equal(messages.at(-1).content.at(-1).url,'data:image/png;base64,'+png)
+      yield {type:'text-delta',text:'complete'}
+    }
+  }})
+  const localTeam=await readRun(localDraft,{'sys.query':'parallel'},undefined,{...options,approve:async label=>{localApprovals.push(label);return true}})
+  assert.equal(localTeam.result.state,'succeeded',localTeam.result.error)
+  assert.equal(localApprovals.length,1)
+  assert.deepEqual(localTeam.result.artifacts.map(item=>item.name).sort(),['one.txt','two.txt'])
+  assert.doesNotMatch(JSON.stringify(await call('trace',{id:localDraft.id,run:localTeam.run})),/iVBORw0KGgo/)
   adapter.prepareCall=fileAdapter
   const completed=await readRun({...delivery,files},{'sys.query':'分析'},undefined,options)
   assert.equal(completed.result.state,'succeeded',completed.result.error)

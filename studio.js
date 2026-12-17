@@ -33,9 +33,23 @@ var varType = (value, fallback = "any") => typeof value === "string" && (VALUE_T
 var named = (names) => () => names.map(([name2, type]) => ({ name: name2, type }));
 var fileOutputs = named([["files", "array[file]"], ["images", "array[file]"]]);
 var sandboxTools = { terminal: true, edit: true, view_image: true, read_file: false, team: false };
+var agentToolKeys = Object.keys(sandboxTools);
+function agentTools(data) {
+  const local = record(data.execution).environment === "local";
+  const field = local ? "local_tools" : "sandbox_tools";
+  const configured = record(data[field]);
+  const skills = list(record(data.resources).skill).length > 0;
+  const enabled = local ? { ...sandboxTools, terminal: skills, read_file: skills } : { ...sandboxTools };
+  for (const key2 of agentToolKeys) {
+    const value = configured[key2];
+    if (typeof value === "boolean") enabled[key2] = value;
+  }
+  return { local, field, configured, enabled };
+}
 function skillNeedsReader(data) {
-  const tools = record(data.sandbox_tools);
-  return record(data.execution).environment === "sandbox" && tools.terminal === false && tools.read_file !== true && list(record(data.resources).skill).length > 0;
+  if (!list(record(data.resources).skill).length) return false;
+  const { enabled } = agentTools(data);
+  return !enabled.terminal && !enabled.read_file;
 }
 var nothing = () => [];
 var declared = (data) => list(data.variables).map((item) => record(item));
@@ -390,7 +404,7 @@ var nodeSpecs = {
     validate: (data) => [
       ...model(data) ? [] : ["model-required"],
       ...string(data.task).trim() ? [] : ["task-required"],
-      ...skillNeedsReader(data) ? ["sandbox-skill-reader-required"] : [],
+      ...skillNeedsReader(data) ? ["skill-reader-required"] : [],
       ...nameIssues(declared(data).map((item) => string(item.variable)))
     ]
   }
@@ -512,7 +526,7 @@ var hints = {
   answer: "answer \u586B\u56DE\u590D\u6A21\u677F\uFF0C\u4F8B\u5982 {{#llm.text#}}\u3002\u516C\u5F00\u8F93\u51FA answer \u548C files\u3002outputs \u53EF\u4E3A\u5B50\u5DE5\u4F5C\u6D41\u53E6\u9009\u547D\u540D\u8F93\u51FA\u3002\u539F\u751F\u5F15\u7528\u7531\u5E73\u53F0\u5C55\u793A\u3002",
   end: "\u666E\u901A\u5DE5\u4F5C\u6D41\u7684\u7ED3\u675F\u8282\u70B9\uFF0Coutputs[] \u586B variable \u548C value_selector\u3002\u5BF9\u8BDD\u6D41\u4F7F\u7528 answer\u3002",
   llm: "model.provider=platform\uFF0Cname \u53D6 models \u7684 id\u3002prompt_template[] \u586B role \u548C text\u3002context.variable_selector \u5173\u8054\u68C0\u7D22\u7ED3\u679C\uFF0C\u5728\u63D0\u793A\u8BCD\u4E2D\u5199 {{#context#}}\u3002\u7ED3\u6784\u5316\u8F93\u51FA\u7528 structured_output_enabled \u4E0E structured_output.schema\u3002",
-  "dsh-agent": "\u7528 task\u3001instructions \u63D2\u5165\u4E0A\u6E38\u53D8\u91CF\u3002\u89C6\u89C9\u6A21\u578B\u53EF\u5F15\u7528 {{#sys.files#}} \u6216\u4E0A\u6E38 images \u770B\u56FE\u3002\u5E73\u53F0\u6C99\u76D2 sandbox_tools \u9ED8\u8BA4\u5F00\u542F terminal\u3001edit\u3001view_image\uFF0C\u6309\u9700\u5F00\u542F read_file\u3001team\uFF0C\u65E0\u9700\u6280\u80FD\u3002\u672C\u673A local_tools.terminal \u53EF\u624B\u52A8\u5F00\u5173\u3002\u7701\u7565\u65F6\u672A\u6302\u6280\u80FD\u9ED8\u8BA4\u5173\u95ED\u3001\u6302\u6280\u80FD\u9ED8\u8BA4\u5F00\u542F\u3002\u5F00\u542F\u7EC8\u7AEF\u4ECD\u9700\u9010\u6761\u786E\u8BA4\u547D\u4EE4\u3002\u6210\u679C\u4FDD\u5B58\u5230\u672C\u8282\u70B9\u7684 outputs \u5B50\u76EE\u5F55\u3002\u7528 text\u3001files\u3001images \u4F20\u9012\u6B63\u6587\u3001\u4EA4\u4ED8\u6587\u4EF6\u548C\u56FE\u7247\u3002resources.knowledge \u586B\u77E5\u8BC6\u5E93 ID \u6570\u7EC4\uFF0C\u5176\u4ED6\u80FD\u529B\u53D6 resources \u6216 workflows\u3002max_steps 1\u2013100\uFF0Ctimeout_seconds 1\u20133600\u3002",
+  "dsh-agent": "\u7528 task\u3001instructions \u63D2\u5165\u4E0A\u6E38\u53D8\u91CF\u3002\u89C6\u89C9\u6A21\u578B\u53EF\u5F15\u7528 {{#sys.files#}} \u6216\u4E0A\u6E38 images \u770B\u56FE\u3002\u5E73\u53F0\u6C99\u76D2 sandbox_tools \u9ED8\u8BA4\u5F00\u542F terminal\u3001edit\u3001view_image\uFF0C\u6309\u9700\u5F00\u542F read_file\u3001team\uFF0C\u65E0\u9700\u6280\u80FD\u3002\u672C\u673A local_tools \u652F\u6301\u76F8\u540C\u4E94\u9879\u3002edit\u3001view_image \u9ED8\u8BA4\u5F00\u542F\uFF0Cteam \u9ED8\u8BA4\u5173\u95ED\uFF0Cterminal\u3001read_file \u672A\u8BBE\u7F6E\u65F6\u8DDF\u968F\u6280\u80FD\u3002\u5F00\u542F\u7EC8\u7AEF\u4ECD\u9700\u9010\u6761\u786E\u8BA4\u547D\u4EE4\u3002\u6210\u679C\u4FDD\u5B58\u5230\u672C\u8282\u70B9\u7684 outputs \u5B50\u76EE\u5F55\u3002\u7528 text\u3001files\u3001images \u4F20\u9012\u6B63\u6587\u3001\u4EA4\u4ED8\u6587\u4EF6\u548C\u56FE\u7247\u3002resources.knowledge \u586B\u77E5\u8BC6\u5E93 ID \u6570\u7EC4\uFF0C\u5176\u4ED6\u80FD\u529B\u53D6 resources \u6216 workflows\u3002max_steps 1\u2013100\uFF0Ctimeout_seconds 1\u20133600\u3002",
   "knowledge-retrieval": "query_variable_selector \u9009\u5B57\u7B26\u4E32\u3002dataset_ids \u586B collections \u8FD4\u56DE\u7684\u5B57\u7B26\u4E32 ID\u3002multiple_retrieval_config \u53EF\u8BBE top_k\u3001score_threshold \u548C\u91CD\u6392\u3002context \u7528\u4E8E\u56DE\u7B54\uFF0Cresult \u4FDD\u7559\u539F\u59CB\u547D\u4E2D\uFF0Csources \u63D0\u4F9B\u5B9A\u4F4D\uFF0Cdiagnostics \u63D0\u4F9B\u5206\u6570\u3002",
   "if-else": "cases[] \u6309\u987A\u5E8F\u5339\u914D\uFF0C\u542B case_id\u3001logical_operator \u548C conditions[]\u3002\u6761\u4EF6\u586B variable_selector\u3001comparison_operator\u3001value\u3002\u51FA\u8FB9 sourceHandle \u5BF9\u5E94 case_id\uFF0C\u515C\u5E95\u4E3A false\u3002",
   code: "variables[] \u5C06 variable \u6620\u5C04\u5230 value_selector\u3002main \u8FD4\u56DE\u4E0E outputs \u540C\u540D\u540C\u7C7B\u578B\u7684\u5BF9\u8C61\u3002\u6587\u4EF6\u5165\u53C2\u7528 data_base64 \u8BFB\u53D6\uFF0C\u672C\u673A\u8FD8\u53EF\u7528 path\u3002\u4EA4\u4ED8\u6587\u4EF6\u53EF\u989D\u5916\u8FD4\u56DE __files \u6570\u7EC4\uFF0C\u6BCF\u9879\u542B name\u3001data_base64\uFF0C\u81EA\u52A8\u751F\u6210 files \u548C images\u3002data.dsh.execution \u4E3A local\uFF08\u9ED8\u8BA4\uFF0C\u7528\u6237\u540C\u610F\u540E\u5728\u7535\u8111\u6267\u884C\uFF09\u6216 sandbox\uFF08\u5E73\u53F0\u6C99\u76D2\uFF09\u3002\u6258\u7BA1\u526F\u672C\u56FA\u5B9A\u4F7F\u7528\u5E73\u53F0\u6C99\u76D2\u3002",
@@ -895,14 +909,18 @@ function previewFiles(run, graph, uploads, inputs, pool) {
       const parsed = await request2("/workflows/parse-document", "POST", { name: file.name, data: bytes.toString("base64"), parser }, signal);
       return z2.string().parse(parsed.text);
     },
-    async agent(inputs2, host, remote, signal) {
+    async agent(inputs2, host, remote, signal, authorize) {
       const key2 = run + "/" + randomUUID();
       const outputs = "outputs/" + key2, temp = "temp/" + key2;
       const environment2 = remote ? "sandbox" : "local";
       const root = remote ? null : await realpath(host.cwd);
-      const readOnly = !remote && readOnlyWorkspace(host);
+      const readOnly = !remote && host.ctx.get?.("sandboxPolicy")?.resolve(host.session ? { session: host.session } : {})?.mode === "read-only";
       let preparing;
       async function initialize() {
+        if (!remote) {
+          await authorize();
+          if (readOnlyWorkspace(host) !== readOnly) throw Error("\u672C\u673A\u5DE5\u4F5C\u533A\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u8FD0\u884C");
+        }
         await stage(inputs2, host, remote, signal);
         if (remote) await remote.directories([outputs, temp], signal);
         else if (!readOnly) {
@@ -910,7 +928,6 @@ function previewFiles(run, graph, uploads, inputs, pool) {
           await directory(root, temp, true);
         }
       }
-      if (!remote) await (preparing = initialize());
       return {
         cwd: remote ? "/workspace/" + outputs : root,
         prepare: () => preparing ??= initialize(),
@@ -1957,10 +1974,10 @@ function previewPage(db, args) {
 }
 
 // src/runtime/studio.js
-import { createHash as createHash5, randomUUID as randomUUID10 } from "node:crypto";
+import { createHash as createHash5, randomUUID as randomUUID11 } from "node:crypto";
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, isAbsolute as isAbsolute4, join as join5 } from "node:path";
+import { dirname as dirname4, isAbsolute as isAbsolute4, join as join6 } from "node:path";
 import { parseDocument as parseDocument6 } from "yaml";
 import { z as z32 } from "zod";
 import { unzipSync as unzipSync2 } from "fflate";
@@ -2569,7 +2586,7 @@ var workflowContextSchema = z13.object({
 
 // src/runtime/workflow-sandbox-tools.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
-import { posix } from "node:path";
+import { join as join2, posix } from "node:path";
 import { z as z14 } from "zod";
 var sandboxToolsSchema = z14.object({
   terminal: z14.boolean().default(true),
@@ -2578,6 +2595,22 @@ var sandboxToolsSchema = z14.object({
   read_file: z14.boolean().default(false),
   team: z14.boolean().default(false)
 }).strict().prefault({});
+var localToolsSchema = z14.strictObject({
+  terminal: z14.boolean().optional(),
+  edit: z14.boolean().optional(),
+  view_image: z14.boolean().optional(),
+  read_file: z14.boolean().optional(),
+  team: z14.boolean().optional()
+}).optional();
+function resolveLocalTools(settings, skillCount) {
+  return {
+    terminal: settings?.terminal ?? skillCount > 0,
+    edit: settings?.edit ?? true,
+    view_image: settings?.view_image ?? true,
+    read_file: settings?.read_file ?? skillCount > 0,
+    team: settings?.team ?? false
+  };
+}
 async function sandboxCommandOutput(command, io, signal) {
   const { timed_out, cancelled, truncated } = command;
   const result = { exitCode: command.exit_code };
@@ -2586,7 +2619,7 @@ async function sandboxCommandOutput(command, io, signal) {
   }
   if (truncated) {
     result.truncated = true;
-    result.warning = "The platform truncated output. Only captured prefixes are available, including in saved files.";
+    result.warning = "Output was truncated. A prefix or suffix may be missing, including in saved files.";
   }
   for (const stream of ["stdout", "stderr"]) {
     const bytes = Buffer.from(command[stream], "base64");
@@ -2601,11 +2634,12 @@ async function sandboxCommandOutput(command, io, signal) {
     result.truncated = truncated;
     const capture = { bytes: bytes.length };
     result[stream + "_capture"] = capture;
-    if (!io.cwd.startsWith("/workspace/outputs/") || posix.resolve(io.cwd) !== io.cwd) {
+    if (!io.scratch && (!io.cwd.startsWith("/workspace/outputs/") || posix.resolve(io.cwd) !== io.cwd)) {
       capture.error = "Temporary directory unavailable";
       continue;
     }
-    const path = io.cwd.replace("/outputs/", "/temp/") + "/" + randomUUID5() + "." + stream + ".log";
+    const file = randomUUID5() + "." + stream + ".log";
+    const path = io.scratch ? join2(io.scratch, file) : io.cwd.replace("/outputs/", "/temp/") + "/" + file;
     try {
       await io.patch(path, bytes, null, signal);
     } catch {
@@ -2620,7 +2654,7 @@ async function sandboxCommandOutput(command, io, signal) {
 var sandboxToolDefinitions = [
   {
     name: "exec_command",
-    description: "Run one foreground Bash command in the sandbox. Optionally choose a workspace cwd and a shorter timeout in seconds. Long streams return a preview. Inspect stdout_capture.path or stderr_capture.path with shell commands. If truncated, only prefixes were captured.",
+    description: "Run one foreground command using the current workspace shell. Optionally choose a workspace cwd and a shorter timeout in seconds. Long streams return a preview. Inspect stdout_capture.path or stderr_capture.path with shell commands. If truncated, the capture is incomplete.",
     parameters: { type: "object", properties: {
       command: { type: "string" },
       cwd: { type: "string" },
@@ -2634,12 +2668,12 @@ var sandboxToolDefinitions = [
   },
   {
     name: "view_image",
-    description: "View the actual PNG, JPEG, GIF or WebP image in a sandbox file.",
+    description: "View the actual PNG, JPEG, GIF or WebP image in a workspace file.",
     parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] }
   },
   {
     name: "read_file",
-    description: "Read a sandbox UTF-8 text file such as SKILL.md.",
+    description: "Read a workspace UTF-8 text file such as SKILL.md.",
     parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] }
   }
 ];
@@ -2657,10 +2691,12 @@ function sandboxToolEnabled(options, name2) {
       return false;
   }
 }
-var pathField = z14.string().min(1).max(4096).regex(/^[^\\\0]+$/);
+var pathField = z14.string().min(1).max(4096).refine((path) => !path.includes("\0"));
 async function executeSandboxTool(name2, args, io, signal) {
   signal.throwIfAborted();
   const resolve3 = (path2) => {
+    if (io.resolvePath) return io.resolvePath(path2, name2);
+    if (path2.includes("\\")) throw new Error("Use POSIX paths in the sandbox");
     const absolute = posix.resolve(io.cwd, path2);
     if (absolute !== "/workspace" && !absolute.startsWith("/workspace/")) throw new Error("Outside the sandbox workspace");
     return absolute;
@@ -2676,7 +2712,7 @@ async function executeSandboxTool(name2, args, io, signal) {
   if (name2 === "apply_patch") {
     const value = z14.strictObject({ path: pathField, old_text: z14.string().min(1).optional(), new_text: z14.string() }).parse(args);
     const path2 = resolve3(value.path);
-    if (!path2.startsWith(io.cwd + "/") && !path2.startsWith(io.cwd.replace("/outputs/", "/temp/") + "/"))
+    if (!io.resolvePath && !path2.startsWith(io.cwd + "/") && !path2.startsWith(io.cwd.replace("/outputs/", "/temp/") + "/"))
       throw new Error("Save changes to the current output or temporary directory");
     const original = value.old_text === void 0 ? null : await io.read(path2, signal);
     let next = value.new_text;
@@ -2697,7 +2733,7 @@ async function executeSandboxTool(name2, args, io, signal) {
 // src/runtime/workflow-agent.ts
 var agentNodeSchema = z15.object({
   sandbox_tools: sandboxToolsSchema,
-  local_tools: z15.strictObject({ terminal: z15.boolean().optional() }).optional(),
+  local_tools: localToolsSchema,
   context: workflowContextSchema,
   instructions: z15.string().max(64e3).optional(),
   task: z15.string().trim().min(1).max(64e3),
@@ -2727,7 +2763,8 @@ var agentNodeSchema = z15.object({
   })).optional()
 }).loose().superRefine((node2, ctx) => {
   if (node2.mode) ctx.addIssue({ code: "custom", message: "Workflow Agents do not use chat modes; remove mode" });
-  if (node2.execution.environment === "sandbox" && node2.resources.skill.length && !node2.sandbox_tools.terminal && !node2.sandbox_tools.read_file) {
+  const tools = node2.execution.environment === "sandbox" ? node2.sandbox_tools : resolveLocalTools(node2.local_tools, node2.resources.skill.length);
+  if (node2.resources.skill.length && !tools.terminal && !tools.read_file) {
     ctx.addIssue({ code: "custom", message: "\u4F7F\u7528\u6280\u80FD\u9700\u8981\u5F00\u542F\u7EC8\u7AEF\u6216\u8BFB\u53D6\u6587\u4EF6\u5DE5\u5177" });
   }
   if (node2.execution.environment === "sandbox" && node2.execution.sandbox !== "platform") ctx.addIssue({ code: "custom", message: "Only platform sandbox is available" });
@@ -2853,7 +2890,12 @@ var workflowNodes = {
     recoverable: true,
     outputs: fields(["text", "files", "images"]),
     references: (data) => mappings2(data.variables),
-    placement: (data) => data.execution?.environment === "sandbox" ? "platform" : z16.object({ skill: z16.array(z16.string()) }).loose().parse(data.resources).skill.length || z16.object({ terminal: z16.boolean().optional() }).optional().parse(data.local_tools)?.terminal ? environment(data) : "any"
+    placement: (data) => {
+      if (environment(data) === "platform") return "platform";
+      const tools = z16.record(z16.string(), z16.boolean()).optional().parse(data.local_tools);
+      const skills = z16.object({ skill: z16.array(z16.string()) }).loose().parse(data.resources).skill;
+      return skills.length || tools?.terminal || tools?.edit || tools?.view_image || tools?.read_file ? "local" : "any";
+    }
   }
 };
 function workflowNode(type) {
@@ -3457,7 +3499,8 @@ function answerMemory(text3, knowledge) {
 }
 
 // src/runtime/debug.js
-import { randomUUID as randomUUID8 } from "node:crypto";
+import { dirname as dirname3 } from "node:path";
+import { randomUUID as randomUUID9 } from "node:crypto";
 import { z as z30 } from "zod";
 
 // src/runtime/http.js
@@ -4658,7 +4701,7 @@ async function withMcp(keys, load, grant, request2, signal, invoke) {
 }
 
 // src/runtime/local-code.js
-import { isAbsolute, join as join2 } from "node:path";
+import { isAbsolute, join as join3 } from "node:path";
 import { z as z23 } from "zod";
 var pythonMain = `import contextlib, json, sys
 request = json.load(sys.stdin)
@@ -4680,7 +4723,7 @@ async function pythonPath(subprocess, python, signal) {
   if (python) return subprocess.resolveExecutable(python, void 0, signal);
   const windows = process.platform === "win32";
   const candidates = windows ? ["python.exe", "python3.exe"] : ["python3", "python"];
-  if (process.resourcesPath) candidates.unshift(join2(
+  if (process.resourcesPath) candidates.unshift(join3(
     process.resourcesPath,
     "runtime",
     "primary-runtime",
@@ -4784,7 +4827,7 @@ function agentEnvironment(env) {
   if (skills.length && !env.reader && !env.commands) throw new Error("\u4F7F\u7528\u6280\u80FD\u9700\u8981\u5F00\u542F\u7EC8\u7AEF\u6216\u8BFB\u53D6\u6587\u4EF6\u5DE5\u5177");
   return [
     !cwd && "No filesystem or command tools are available.",
-    cwd && (remote ? "Execution environment: remote platform sandbox (Linux, Bash). " + versions : "Execution environment: local user computer. " + computer),
+    cwd && (remote ? "Execution environment: remote platform sandbox (Linux, Bash). " + versions : "Execution environment: local user computer. " + computer).trimEnd(),
     cwd && "Working directory: " + cwd,
     env.commands && "Check missing runtime or dependency details only when needed. Background processes do not survive a command. Redirect large output to temporary files and inspect excerpts.",
     env.commands && env.approval && "Each command requires workflow approval. Never bypass a denial.",
@@ -4828,7 +4871,9 @@ function agentTask(node2, inputs, delegated = false) {
 }
 
 // src/runtime/local-workspace.js
-import { basename as basename4, dirname as dirname2, isAbsolute as isAbsolute3, join as join4, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
+import { basename as basename4, dirname as dirname2, isAbsolute as isAbsolute3, join as join5, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
+import { randomUUID as randomUUID7 } from "node:crypto";
+import { lstat as lstat3, rename, unlink, writeFile as writeFile2 } from "node:fs/promises";
 import { parse as parse3 } from "yaml";
 import { z as z26 } from "zod";
 
@@ -4836,7 +4881,7 @@ import { z as z26 } from "zod";
 import { constants as constants2 } from "node:fs";
 import { lstat as lstat2, open as open2, readdir, realpath as realpath2 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename as basename3, dirname, isAbsolute as isAbsolute2, join as join3, relative, resolve, sep } from "node:path";
+import { basename as basename3, dirname, isAbsolute as isAbsolute2, join as join4, relative, resolve, sep } from "node:path";
 import { parse as parse2 } from "yaml";
 import { z as z25 } from "zod";
 var main = "SKILL.md";
@@ -4879,7 +4924,7 @@ async function selectedSkillText(entry, requested, signal) {
   let target = base;
   for (const part of parts) {
     signal.throwIfAborted();
-    target = join3(target, part);
+    target = join4(target, part);
     if ((await lstat2(target)).isSymbolicLink()) throw unavailable();
   }
   if (relative(target, await realpath2(target))) throw unavailable();
@@ -4893,7 +4938,7 @@ async function preview(path, requested, signal, inline, registered = false) {
   const files = /* @__PURE__ */ new Map([[main, basename3(path)]]);
   let remaining = 1e3;
   async function walk(prefix, depth) {
-    for (const item of await readdir(join3(root, prefix), { withFileTypes: true })) {
+    for (const item of await readdir(join4(root, prefix), { withFileTypes: true })) {
       signal.throwIfAborted();
       if (--remaining < 0 || depth > 16) throw new PlatformError(422, "\u6280\u80FD\u76EE\u5F55\u8FC7\u5927\uFF0C\u65E0\u6CD5\u9884\u89C8");
       if (!visible(item.name)) continue;
@@ -4908,7 +4953,7 @@ async function preview(path, requested, signal, inline, registered = false) {
   if (!child) throw unavailable();
   const inventory = [main, ...[...files.keys()].slice(1).sort()];
   if (file === main && inline !== void 0) return { files: inventory, file, content: plain(inline) };
-  const selected = join3(root, child);
+  const selected = join4(root, child);
   if (relative(selected, await realpath2(selected)) !== "") throw unavailable();
   return { files: inventory, file, content: await readText(selected, signal, registered && file === main) };
 }
@@ -4924,7 +4969,7 @@ async function supplement(rows2, root, source, signal) {
   for (const item of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     signal.throwIfAborted();
     if (!visible(item.name)) continue;
-    const path = join3(root, item.name, item.isDirectory() ? main : "");
+    const path = join4(root, item.name, item.isDirectory() ? main : "");
     if (!item.isDirectory() && !(item.isFile() && item.name.endsWith(".md"))) continue;
     let data;
     try {
@@ -4978,8 +5023,8 @@ async function catalog2(ctx, sessionId, signal, selected) {
       modelInvocable: invocation?.modelInvocable !== false
     });
   }
-  if (!rows2.has(selected)) await supplement(rows2, resolve(process.env.DSH_HOME?.trim() || join3(homedir(), ".dsh"), "skills"), "user-dsh", signal);
-  if (!rows2.has(selected)) await supplement(rows2, resolve(process.env.DSH_AGENTS_HOME?.trim() || join3(homedir(), ".agents"), "skills"), "user-agents", signal);
+  if (!rows2.has(selected)) await supplement(rows2, resolve(process.env.DSH_HOME?.trim() || join4(homedir(), ".dsh"), "skills"), "user-dsh", signal);
+  if (!rows2.has(selected)) await supplement(rows2, resolve(process.env.DSH_AGENTS_HOME?.trim() || join4(homedir(), ".agents"), "skills"), "user-agents", signal);
   signal.throwIfAborted();
   return { rows: rows2, lookup, registry };
 }
@@ -5003,7 +5048,7 @@ async function skillPreview(ctx, installed, args, signal) {
     const skill = await registry.get(key2, lookup);
     if (!skill || skill.invocation?.userInvocable === false) throw unavailable();
     if (skill.path) return await preview(skill.path, file, signal, void 0, true);
-    if (skill.resourceBase?.kind === "directory") return await preview(join3(skill.resourceBase.path, main), file, signal, skill.content);
+    if (skill.resourceBase?.kind === "directory") return await preview(join4(skill.resourceBase.path, main), file, signal, skill.content);
     if (file !== main) throw unavailable();
     return { files: [main], file, content: plain(skill.content) };
   } catch (error) {
@@ -5013,7 +5058,6 @@ async function skillPreview(ctx, installed, args, signal) {
 }
 
 // src/runtime/local-workspace.js
-var argument = z26.string().min(1).max(16e3).refine((value) => value.trim() && !value.includes("\0"));
 var sensitive = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.ssh|\.aws|\.gnupg|\.git|\.npmrc|\.netrc|id_rsa|id_ed25519|[^\\/]*\.(?:key|pem|pfx|p12|jks|kdbx))(?:$|[\\/])/i;
 var interpreter = process.platform === "win32" ? "PowerShell" : "Bash";
 function skillInfo(record4, directory2) {
@@ -5027,97 +5071,148 @@ function localRuntimeInfo() {
   const platform = { win32: "Windows", darwin: "macOS", linux: "Linux" }[process.platform] ?? process.platform;
   return { platform, shell: interpreter, architecture: process.arch, hostNode: process.versions.node };
 }
-async function localAgentTools({ ctx, cwd, session: session2, approve, signal, outputBytes: outputBytes2, terminal }, records, available) {
-  const commands = terminal ?? records.length > 0;
-  if (!records.length && !commands) return [];
-  signal.throwIfAborted();
-  const skills = records.map((record4) => {
-    const { kind, skillPath } = record4;
+function inside(root, path) {
+  const suffix = relative2(root, path);
+  return !!suffix && !isAbsolute3(suffix) && suffix !== ".." && !suffix.startsWith(".." + sep2);
+}
+function localPath(root, path) {
+  if (path.split(/[\\/]/).includes("..") || sensitive.test(path) || /[\0-\x1f]/.test(path) || /:/.test(path.replace(/^[a-z]:[\\/]/i, "")) || /^(?:\\\\|\/\/)/.test(path))
+    throw Error("\u8BF7\u9009\u62E9\u5DE5\u4F5C\u533A\u5185\u7684\u666E\u901A\u6587\u4EF6\u6216\u76EE\u5F55");
+  return resolve2(root, path);
+}
+async function localAgentTools({ ctx, cwd, session: session2, approve, signal, outputBytes: outputBytes2, directory: directory2, visual, tools }, records, available) {
+  const skills = records.map(({ skillPath, kind }) => {
     if (kind !== "skill" || !skillPath || !isAbsolute3(skillPath) || basename4(skillPath).toLowerCase() !== "skill.md")
       throw Error("\u8BF7\u91CD\u65B0\u5B89\u88C5\u9009\u4E2D\u7684\u672C\u673A\u6280\u80FD");
-    return skillInfo(record4, dirname2(skillPath));
+    return { root: dirname2(skillPath), entry: skillPath };
   });
-  const fs = ctx.get("fs"), policies = ctx.get("sandboxPolicy");
-  if (!cwd || !isAbsolute3(cwd) || !approve) throw Error("\u672C\u673A\u5DE5\u5177\u9700\u8981\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u6388\u6743");
-  const shell = commands ? ctx.get("shell") : void 0;
-  const subprocess = commands ? ctx.get("subprocess") : void 0;
-  if (commands && !shell?.run && !subprocess?.spawn) throw Error("\u672C\u673A\u547D\u4EE4\u9700\u8981 Harness \u7EC8\u7AEF\u670D\u52A1");
-  if (!fs?.resolve || !fs.processPath || session2 && !fs.contains || records.length && !fs.readBytes || !policies?.resolve)
-    throw Error("\u672C\u673A\u5DE5\u5177\u9700\u8981 Harness \u6587\u4EF6\u4E0E\u6C99\u76D2\u670D\u52A1");
-  const root = await fs.resolve(cwd, { signal });
-  const workdir = fs.processPath(root);
-  const policy = () => {
-    const selected = policies.resolve(session2 ? { session: session2 } : {});
-    if (!["workspace-write", "read-only", "danger-full-access"].includes(selected.mode))
+  const root = directory2.cwd;
+  const output = directory2.output && resolve2(root, directory2.output);
+  const scratch = directory2.scratch && resolve2(root, directory2.scratch);
+  function policy() {
+    const selected = ctx.get("sandboxPolicy")?.resolve(session2 ? { session: session2 } : {});
+    if (!["workspace-write", "read-only", "danger-full-access"].includes(selected?.mode))
       throw Error("\u5F53\u524D Harness \u672A\u63D0\u4F9B\u53EF\u7528\u7684\u6C99\u76D2\u7B56\u7565");
-    if (commands && shell?.sandboxMode === void 0 && selected.mode !== "danger-full-access" && !ctx.get("sandbox")?.confine)
-      throw Error("\u5F53\u524D\u7EC8\u7AEF\u4E0D\u652F\u6301 Harness \u6C99\u7BB1\u7B56\u7565\uFF0C\u65E0\u6CD5\u6267\u884C\u672C\u673A\u547D\u4EE4");
-    return session2 ? selected : { ...selected, workspaceRoot: workdir };
-  };
-  if (session2) {
-    const boundary = await fs.resolve(policy().workspaceRoot, { signal });
-    if (!fs.contains(boundary, root)) throw Error("\u672C\u673A\u8FD0\u884C\u76EE\u5F55\u8D85\u51FA\u5F53\u524D\u4F1A\u8BDD\u7684\u5DE5\u4F5C\u533A");
+    return session2 ? selected : { ...selected, workspaceRoot: root };
   }
-  function bind(name2, description, key2, execute) {
-    const parameters2 = { type: "object", properties: { [key2]: { type: "string" } }, required: [key2], additionalProperties: false };
-    const schema2 = z26.strictObject({ [key2]: argument });
-    available.set(name2, { definition: { name: name2, description, parameters: parameters2 }, label: name2, async call(args) {
-      signal.throwIfAborted();
-      const result = await execute(schema2.parse(args)[key2]);
-      signal.throwIfAborted();
-      if (Buffer.byteLength(JSON.stringify(result)) > outputBytes2) throw Error("\u672C\u673A\u5DE5\u5177\u7ED3\u679C\u8FC7\u957F\uFF0C\u8BF7\u7F29\u5C0F\u8303\u56F4");
-      return { structuredContent: result };
-    } });
+  async function checkWorkspace() {
+    signal.throwIfAborted();
+    const fs = ctx.get("fs");
+    if (!cwd || !isAbsolute3(cwd) || !fs?.resolve || !fs.processPath || session2 && !fs.contains)
+      throw Error("\u672C\u673A\u5DE5\u5177\u9700\u8981 Harness \u6587\u4EF6\u4E0E\u5DE5\u4F5C\u533A\u670D\u52A1");
+    const workspace = await fs.resolve(cwd, { signal });
+    if (relative2(root, fs.processPath(workspace))) throw Error("\u672C\u673A\u8FD0\u884C\u76EE\u5F55\u5DF2\u53D8\u5316");
+    const current = policy();
+    if (session2 && !fs.contains(await fs.resolve(current.workspaceRoot, { signal }), workspace))
+      throw Error("\u672C\u673A\u8FD0\u884C\u76EE\u5F55\u8D85\u51FA\u5F53\u524D\u4F1A\u8BDD\u7684\u5DE5\u4F5C\u533A");
+    return current;
   }
-  if (records.length) bind("read_file", "Read a UTF-8 file in the workspace, or the absolute path of a selected skill\u2019s SKILL.md or references/ document.", "path", async (path) => {
-    if (isAbsolute3(path)) {
-      const target = resolve2(path);
-      const index = skills.findIndex(({ directory: directory2 }) => {
-        const child = relative2(directory2, target);
-        return child && !isAbsolute3(child) && child !== ".." && !child.startsWith(".." + sep2);
-      });
-      if (index !== -1) {
-        if (path.split(/[\\/]/).includes("..") || sensitive.test(path)) throw Error("\u8BF7\u9009\u62E9\u6280\u80FD\u76EE\u5F55\u5185\u7684\u666E\u901A\u6587\u672C\u6587\u4EF6");
-        return { text: await selectedSkillText(records[index].skillPath, target, signal) };
+  function writable(path) {
+    if (directory2.readOnly || policy().mode === "read-only") throw Error("\u5F53\u524D\u5DE5\u4F5C\u533A\u4E3A\u53EA\u8BFB");
+    if (!inside(root, path) || sensitive.test(path) || !(output && inside(output, path) || scratch && inside(scratch, path)))
+      throw Error("\u8BF7\u5C06\u6587\u4EF6\u4FDD\u5B58\u5230\u672C\u6B21\u4EA4\u4ED8\u6216\u4E34\u65F6\u76EE\u5F55");
+    if (/[. ]$|[\0-\x1f<>:"|?*]|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(basename4(path)))
+      throw Error("\u6587\u4EF6\u540D\u65E0\u6548");
+  }
+  const checkFolder = (folder, create = false) => folder === root ? root : directory(root, relative2(root, folder).split(sep2).join("/"), create);
+  async function bytes(path, limit2, abort) {
+    await checkFolder(dirname2(path));
+    const info = await lstat3(path);
+    if (info.size > limit2) throw Error("\u672C\u673A\u6587\u4EF6\u8FC7\u5927\uFF0C\u8BF7\u7F29\u5C0F\u8303\u56F4");
+    return readOrdinary(path, info.size, abort);
+  }
+  const io = {
+    cwd: root,
+    scratch: directory2.readOnly ? void 0 : scratch,
+    resolvePath(path, operation) {
+      const target = localPath(root, path);
+      if (operation === "apply_patch") {
+        const dest = output && !isAbsolute3(path) && !/^(outputs|temp)[\\/]/.test(path) ? resolve2(output, path) : target;
+        writable(dest);
+        return dest;
       }
-    }
-    const file = await fs.resolve(path, { cwd: workdir, signal });
-    if (!fs.contains(root, file) || sensitive.test(path) || sensitive.test(fs.processPath(file)))
-      throw Error("\u8BF7\u9009\u62E9\u5F53\u524D\u5DE5\u4F5C\u533A\u5185\u7684\u666E\u901A\u6587\u672C\u6587\u4EF6");
-    const bytes = await fs.readBytes(file, signal, outputBytes2);
-    const text3 = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    if (text3.includes("\0")) throw Error("\u672C\u673A\u6587\u4EF6\u4E0D\u662F\u6587\u672C");
-    return { text: text3 };
-  });
-  if (commands) bind(
-    "run_command",
-    "Run one foreground " + interpreter + " command in the local workspace. Each command requires user approval.",
-    "command",
-    async (command) => {
+      if (operation === "read_file" && skills.some((skill) => inside(skill.root, target))) return target;
+      if ((target !== root || operation !== "exec_command") && !inside(root, target)) throw Error("\u8DEF\u5F84\u8D85\u51FA\u5DE5\u4F5C\u533A");
+      return target;
+    },
+    async read(path, abort) {
+      const skill = skills.find((item) => inside(item.root, path));
+      if (skill) return selectedSkillText(skill.entry, path, abort);
+      const text3 = new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(await bytes(path, outputBytes2, abort));
+      if (text3.includes("\0")) throw Error("\u672C\u673A\u6587\u4EF6\u4E0D\u662F\u6587\u672C");
+      return text3;
+    },
+    async image(path, abort) {
+      const format = mime(path);
+      if (!visual || !format.startsWith("image/")) throw Error("\u8BF7\u9009\u62E9 PNG\u3001JPEG\u3001WebP \u6216 GIF \u56FE\u7247\u548C\u89C6\u89C9\u6A21\u578B");
+      const content = await bytes(path, imageLimit, abort);
+      return { type: "workflow-image", url: "data:" + format + ";base64," + content.toString("base64") };
+    },
+    async patch(path, content, original, abort) {
+      writable(path);
+      if (Buffer.byteLength(content) > sizeLimit(path)) throw Error("\u4EA4\u4ED8\u6587\u4EF6\u8D85\u51FA\u5927\u5C0F\u9650\u5236");
+      const folder = await checkFolder(dirname2(path), true);
+      const options = { flag: "wx", mode: 384, signal: abort };
+      if (original === null) return writeFile2(path, content, options);
+      const temporary = join5(folder, ".zhishu-" + randomUUID7());
+      await writeFile2(temporary, content, options);
+      try {
+        if (await io.read(path, abort) !== original) throw Error("\u6587\u4EF6\u5DF2\u4FEE\u6539\uFF0C\u8BF7\u91CD\u8BFB\u540E\u518D\u64CD\u4F5C");
+        abort.throwIfAborted();
+        writable(path);
+        await rename(temporary, path);
+      } catch (error) {
+        await unlink(temporary);
+        throw error;
+      }
+    },
+    async command(command, abort, workdir, timeoutSeconds) {
+      const shell = ctx.get("shell"), subprocess = ctx.get("subprocess");
+      if (!approve || !shell?.run && !subprocess?.spawn) throw Error("\u672C\u673A\u547D\u4EE4\u9700\u8981 Harness \u7EC8\u7AEF\u4E0E\u6388\u6743");
       const initial = policy();
-      const allowed = await approve("\u5728\u672C\u673A\u6267\u884C " + interpreter + " \u547D\u4EE4", { cwd: workdir, command, mode: initial.mode }, signal);
-      signal.throwIfAborted();
+      await checkFolder(workdir);
+      const allowed = await approve("\u5728\u672C\u673A\u6267\u884C " + interpreter + " \u547D\u4EE4", { cwd: workdir, command, mode: initial.mode }, abort);
+      abort.throwIfAborted();
       if (allowed !== true) throw Error("\u7528\u6237\u672A\u540C\u610F\u6267\u884C\u8FD9\u6761\u672C\u673A\u547D\u4EE4");
       const current = policy();
       if (initial.mode !== current.mode || initial.workspaceRoot !== current.workspaceRoot)
         throw Error("\u5DE5\u4F5C\u533A\u6216\u6C99\u7BB1\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4\u672C\u673A\u547D\u4EE4");
-      if (!shell?.run || shell.sandboxMode === void 0 && current.mode !== "danger-full-access") {
-        return runCommand(ctx, subprocess, current, command, workdir, signal, outputBytes2);
-      }
-      const result = await shell.run(shell.resolve({ command, workdir, signal, stdoutMaxBytes: outputBytes2, sandboxPolicy: current }));
-      signal.throwIfAborted();
+      await checkFolder(workdir);
+      const timeoutMs = timeoutSeconds === void 0 ? void 0 : timeoutSeconds * 1e3;
+      const useShell = shell?.run && (shell.sandboxMode !== void 0 || current.mode === "danger-full-access");
+      const result = useShell ? await shell.run(shell.resolve({ command, workdir, timeoutMs, signal: abort, stdoutMaxBytes: outputBytes2, sandboxPolicy: current })) : await runCommand(ctx, subprocess, current, command, workdir, abort, outputBytes2, timeoutMs);
+      abort.throwIfAborted();
       if (result.sandbox?.runnerFailed || result.sandbox?.denied) throw Error("Harness \u6C99\u7BB1\u672A\u5141\u8BB8\u8FD9\u6761\u672C\u673A\u547D\u4EE4");
-      if (result.timedOut) throw Error("\u672C\u673A\u547D\u4EE4\u6267\u884C\u8D85\u65F6");
-      if (result.aborted || result.signal || result.exitCode == null) throw Error("\u672C\u673A\u547D\u4EE4\u6267\u884C\u5DF2\u4E2D\u6B62");
-      if (result.stdout.truncated || result.stderr.truncated) throw Error("\u672C\u673A\u547D\u4EE4\u8F93\u51FA\u8FC7\u957F\uFF0C\u8BF7\u7F29\u5C0F\u8303\u56F4");
-      return { exitCode: result.exitCode, stdout: result.stdout.text, stderr: result.stderr.text };
+      if (!result.timedOut && (result.aborted || result.signal || result.exitCode == null)) throw Error("\u672C\u673A\u547D\u4EE4\u6267\u884C\u5DF2\u4E2D\u6B62");
+      const encode = (stream) => Buffer.from(stream.text).toString("base64");
+      return sandboxCommandOutput({
+        exit_code: result.exitCode,
+        timed_out: !!result.timedOut,
+        cancelled: false,
+        truncated: !!(result.stdout.truncated || result.stderr.truncated),
+        stdout: encode(result.stdout),
+        stderr: encode(result.stderr)
+      }, io, abort);
     }
-  );
-  return skills;
+  };
+  for (const definition2 of sandboxToolDefinitions) {
+    if (!sandboxToolEnabled(tools, definition2.name) || definition2.name === "view_image" && !visual) continue;
+    available.set(definition2.name, { definition: definition2, label: definition2.name, async call(args) {
+      await checkWorkspace();
+      await directory2.prepare();
+      signal.throwIfAborted();
+      const { result, image } = await executeSandboxTool(definition2.name, args, io, signal);
+      signal.throwIfAborted();
+      if (Buffer.byteLength(JSON.stringify(result)) > outputBytes2) throw Error("\u672C\u673A\u5DE5\u5177\u7ED3\u679C\u8FC7\u957F\uFF0C\u8BF7\u7F29\u5C0F\u8303\u56F4");
+      return { structuredContent: result, image };
+    } });
+  }
 }
-async function runCommand(ctx, subprocess, policy, command, cwd, signal, maxBytes) {
+async function runCommand(ctx, subprocess, policy, command, cwd, signal, maxBytes, timeoutMs = 12e4) {
+  if (!subprocess?.spawn || policy.mode !== "danger-full-access" && !ctx.get("sandbox")?.confine)
+    throw Error("\u5F53\u524D\u7EC8\u7AEF\u4E0D\u652F\u6301 Harness \u6C99\u7BB1\u7B56\u7565\uFF0C\u65E0\u6CD5\u6267\u884C\u672C\u673A\u547D\u4EE4");
   const windows = process.platform === "win32";
-  const program = windows ? join4(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "/bin/bash";
+  const program = windows ? join5(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "/bin/bash";
   let argv = windows ? [
     program,
     "-NoLogo",
@@ -5128,20 +5223,19 @@ async function runCommand(ctx, subprocess, policy, command, cwd, signal, maxByte
   ] : [program, "-c", command];
   if (policy.mode !== "danger-full-access") argv = (await ctx.get("sandbox").confine(argv, policy, signal)).argv;
   signal.throwIfAborted();
+  const deadline = AbortSignal.timeout(timeoutMs);
   const child = subprocess.spawn({
     argv,
     cwd,
-    signal,
+    signal: AbortSignal.any([signal, deadline]),
     graceMs: 1e3,
     stdio: { stdin: { data: "" }, stdout: { maxBytes }, stderr: { maxBytes } }
   });
   try {
     const result = await child.done;
     signal.throwIfAborted();
-    if (result.signal || result.exitCode == null) throw Error("\u672C\u673A\u547D\u4EE4\u6267\u884C\u5DF2\u4E2D\u6B62");
     const out = child.collected.stdout.readFrom(0), err = child.collected.stderr.readFrom(0);
-    if (out.lossy || err.lossy) throw Error("\u672C\u673A\u547D\u4EE4\u8F93\u51FA\u8FC7\u957F\uFF0C\u8BF7\u7F29\u5C0F\u8303\u56F4");
-    return { exitCode: result.exitCode, stdout: out.text, stderr: err.text };
+    return { ...result, timedOut: deadline.aborted, stdout: { text: out.text, truncated: out.lossy }, stderr: { text: err.text, truncated: err.lossy } };
   } finally {
     child.terminate();
     await child.waitForExit();
@@ -5153,7 +5247,7 @@ import { z as z28 } from "zod";
 import { createHash as createHash4 } from "node:crypto";
 
 // src/runtime/sandbox-transport.ts
-import { randomUUID as randomUUID7 } from "node:crypto";
+import { randomUUID as randomUUID8 } from "node:crypto";
 import { setTimeout as delay2 } from "node:timers/promises";
 import { z as z27 } from "zod";
 var contextSchema = z27.object({
@@ -5237,7 +5331,7 @@ var SandboxTransport = class {
     signal.throwIfAborted();
     const context = await this.acquire(signal);
     const base = `/sandboxes/${context.id}/tasks`;
-    const requestKey = randomUUID7();
+    const requestKey = randomUUID8();
     const payload = {
       ...body,
       request_key: requestKey,
@@ -5557,32 +5651,31 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
       });
     }
     const local = node2.execution.environment === "local";
-    const terminal = local ? node2.local_tools?.terminal ?? node2.resources.skill.length > 0 : node2.sandbox_tools.terminal;
+    const tools = local ? resolveLocalTools(node2.local_tools, node2.resources.skill.length) : node2.sandbox_tools;
     let skills = [], directory2, runtime;
     const visual = grant.catalog.find((row) => row.id === node2.model.name)?.input?.includes("image");
     const useCommands = !visual && delivery.hasImages(inputs);
-    if (useCommands && !terminal) {
+    if (useCommands && !tools.terminal) {
       throw new Error("\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FE\u7247\uFF0C\u8BF7\u9009\u62E9\u89C6\u89C9\u6A21\u578B\u6216\u542F\u7528\u547D\u4EE4\u5904\u7406\u56FE\u7247");
     }
-    if (local && (terminal || node2.resources.skill.length)) {
-      const selected = await localTools(node2, available, signal, trace, terminal);
+    const usesWorkspace = sandboxToolDefinitions.some((tool2) => sandboxToolEnabled(tools, tool2.name) && (visual || tool2.name !== "view_image"));
+    if (local && usesWorkspace) {
+      const selected = await localTools(node2, available, signal, trace, tools, delivery, inputs, visual);
       skills = selected.skills;
       runtime = localRuntimeInfo();
-      directory2 = await delivery.agent(inputs, selected.host, null, signal);
-    } else if (!local) {
+      directory2 = selected.directory;
+    } else if (!local && usesWorkspace) {
       skills = node2.resources.skill.map((key2) => {
         const item = resource2(key2);
         if (item.kind !== "skill") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684\u6280\u80FD");
         return skillInfo(item, "/workspace/skills/" + node2.skill_assets[key2].id);
       });
-      if (sandboxToolDefinitions.some((tool2) => sandboxToolEnabled(node2.sandbox_tools, tool2.name) && (visual || tool2.name !== "view_image"))) {
-        directory2 = await delivery.agent(inputs, null, workspace, signal);
-        workspace.bind(node2, available, signal, directory2, visual);
-        runtime = await workspace.runtime(signal);
-      }
+      directory2 = await delivery.agent(inputs, null, workspace, signal);
+      workspace.bind(node2, available, signal, directory2, visual);
+      runtime = await workspace.runtime(signal);
     }
     const pictures = visual ? delivery.images(inputs) : [];
-    const writable = terminal || !local && node2.sandbox_tools.edit;
+    const writable = tools.terminal || tools.edit;
     const environment2 = agentEnvironment({
       remote: !local,
       runtime,
@@ -5590,14 +5683,14 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
       hasFiles: delivery.hasFiles(inputs),
       imageFilesOnly: useCommands,
       approval: local,
-      commands: available.has(local ? "run_command" : "exec_command"),
+      commands: available.has("exec_command"),
       reader: available.has("read_file"),
       cwd: directory2?.cwd,
       delivery: writable ? directory2?.output : void 0,
       scratch: writable ? directory2?.scratch : void 0,
       readOnly: directory2?.readOnly
     });
-    if (!local && node2.sandbox_tools.team) {
+    if (tools.team) {
       const childTools = new Map(available);
       trace.subtasks = [];
       const run = async (task, lifetime) => {
@@ -5743,7 +5836,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
   const started = Date.now();
   const inputs = z30.record(z30.string(), z30.json()).parse(args.inputs);
   const history = z30.array(z30.object({ query: z30.string(), answer: z30.string() })).max(100).parse(args.history ?? []);
-  const id3 = randomUUID8();
+  const id3 = randomUUID9();
   const pool = z30.array(z30.object({ selector: z30.array(z30.string()).min(2), value: z30.json() })).parse(args.pool ?? []);
   const delivery = previewFiles(id3, local.document.workflow.graph, args.files, inputs, args.node ? pool : null);
   const { files, captures } = delivery;
@@ -5774,7 +5867,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
     lifetime.throwIfAborted();
     const command = label + "\n" + (typeof args2 === "string" ? args2 : JSON.stringify(args2, null, 2));
     if (options?.approve) return options.approve(command);
-    const key2 = randomUUID8();
+    const key2 = randomUUID9();
     return new Promise((resolve3, reject) => {
       const cancel = () => {
         approvals.delete(key2);
@@ -5791,14 +5884,28 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
   }
   let workspaceReady;
   const localHost = () => workspaceReady ??= options.workspace(signal);
-  async function localTools(node2, available, abort, trace, terminal) {
+  async function localTools(node2, available, abort, trace, tools, delivery2, inputs2, visual) {
     const host = await localHost();
     trace.cwd = host.cwd;
     const records = node2.resources.skill.map(options.localSkill);
-    const reason = terminal ? "\u5141\u8BB8 Agent \u4F7F\u7528\u672C\u673A\u5DE5\u4F5C\u533A\u5E76\u6536\u96C6\u672C\u6B21\u4EA4\u4ED8\u6587\u4EF6\uFF1F\u547D\u4EE4\u6267\u884C\u5C06\u53E6\u884C\u786E\u8BA4\u3002" : "\u5141\u8BB8\u672C\u673A\u6280\u80FD\u8BFB\u53D6\u5DE5\u4F5C\u533A\u6587\u4EF6\uFF1F";
-    const ok = await approve(reason, { cwd: host.cwd, skills: records.map((row) => row.name) }, abort);
-    if (!ok) throw new Error("\u5DF2\u62D2\u7EDD\u672C\u673A\u5DE5\u4F5C\u533A\u8BBF\u95EE");
-    return { host, skills: await localAgentTools({ ...host, approve, signal: abort, outputBytes, terminal }, records, available) };
+    const skills = records.map((row) => skillInfo(row, dirname3(row.skillPath)));
+    let queue = Promise.resolve();
+    function confirm(...args2) {
+      const result2 = queue.then(() => approve(...args2));
+      queue = result2.then(() => {
+      }, () => {
+      });
+      return result2;
+    }
+    const directory2 = await delivery2.agent(inputs2, host, null, abort, async () => {
+      const reason = tools.terminal ? "\u5141\u8BB8 Agent \u4F7F\u7528\u672C\u673A\u5DE5\u4F5C\u533A\uFF1F\u6BCF\u6761\u547D\u4EE4\u5C06\u53E6\u884C\u786E\u8BA4\u3002" : "\u5141\u8BB8 Agent \u4F7F\u7528\u4EE5\u4E0B\u672C\u673A\u5DE5\u5177\uFF1F";
+      const enabled = sandboxToolDefinitions.filter((tool) => available.has(tool.name)).map((tool) => tool.name);
+      const ok = await confirm(reason, { cwd: host.cwd, tools: enabled, skills: skills.map((row) => row.name) }, abort);
+      abort.throwIfAborted();
+      if (!ok) throw new Error("\u5DF2\u62D2\u7EDD\u672C\u673A\u5DE5\u4F5C\u533A\u8BBF\u95EE");
+    });
+    await localAgentTools({ ...host, approve: confirm, signal: abort, outputBytes, directory: directory2, visual, tools }, records, available);
+    return { directory: directory2, skills };
   }
   let size = 0;
   const event = (name2, data) => {
@@ -6140,7 +6247,7 @@ function expandCalls(doc, load, chain, budget = { left: 100 }) {
 import { z as z31 } from "zod";
 import { unzipSync } from "fflate";
 import { parseDocument as parseDocument5 } from "yaml";
-import { randomUUID as randomUUID9 } from "node:crypto";
+import { randomUUID as randomUUID10 } from "node:crypto";
 function fail2(message) {
   throw new PlatformError(422, message);
 }
@@ -6239,7 +6346,7 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
       const family = "local:" + info.slug;
       const prior = db.prepare("SELECT id,info FROM installed WHERE family=?").get(family);
       if (prior?.id !== args.local) fail2("\u8BF7\u8F93\u5165\u539F\u8D44\u6E90\u6807\u8BC6\uFF0C\u6216\u4ECE\u5DF2\u6709\u8D44\u6E90\u521B\u5EFA\u65B0\u7248\u672C");
-      const key2 = prior?.id ?? randomUUID9();
+      const key2 = prior?.id ?? randomUUID10();
       if (prior) {
         const previous = JSON.parse(prior.info);
         if (busy.has(key2) || previous.kind !== info.kind || previous.version === info.version || history(key2).some((r) => r.version === info.version)) fail2("\u7248\u672C\u53F7\u5DF2\u5B58\u5728\u6216\u7C7B\u578B\u4E0D\u5339\u914D");
@@ -6370,31 +6477,31 @@ function unpackSkill(location, info, content) {
   if (roots.length !== 1) fail3("\u672A\u627E\u5230\u552F\u4E00\u7684 SKILL.md");
   const prefix = roots[0].slice(0, -8);
   if (prefix && prefix !== info.slug + "/" || Object.keys(files).some((name2) => !name2.startsWith(prefix)) || new TextDecoder("utf-8", { fatal: true }).decode(files[roots[0]]).replaceAll("\r\n", "\n") !== content) fail3("\u6280\u80FD\u5305\u5185\u5BB9\u4E0D\u5339\u914D");
-  const root = mkdtempSync(join5(location, "skill-"));
+  const root = mkdtempSync(join6(location, "skill-"));
   const dispose = () => rmSync(root, { recursive: true, force: true });
   try {
     for (const [name2, bytes] of Object.entries(files)) {
-      const path = join5(root, name2.slice(prefix.length));
-      mkdirSync(dirname3(path), { recursive: true });
+      const path = join6(root, name2.slice(prefix.length));
+      mkdirSync(dirname4(path), { recursive: true });
       writeFileSync(path, bytes, { flag: "wx" });
     }
-    return { root, path: join5(root, roots[0].slice(prefix.length)), dispose };
+    return { root, path: join6(root, roots[0].slice(prefix.length)), dispose };
   } catch (error) {
     dispose();
     throw error;
   }
 }
 function openStudio(ctx, grant, expire) {
-  const root = join5(process.env.DSH_HOME?.trim() || join5(homedir2(), ".dsh"), "zhishu");
-  const directory2 = (base) => join5(root, createHash5("sha256").update(base + ":" + grant.user.id).digest("hex"));
+  const root = join6(process.env.DSH_HOME?.trim() || join6(homedir2(), ".dsh"), "zhishu");
+  const directory2 = (base) => join6(root, createHash5("sha256").update(base + ":" + grant.user.id).digest("hex"));
   const location = directory2(grant.base);
   const moved = grant.base === "https://175.178.235.165:18080/api/v1/client";
   if (moved && !existsSync(location)) {
     const previous = directory2("https://103.47.80.86:18080/api/v1/client");
-    if (existsSync(join5(previous, "studio.sqlite"))) renameSync(previous, location);
+    if (existsSync(join6(previous, "studio.sqlite"))) renameSync(previous, location);
   }
   mkdirSync(location, { recursive: true, mode: 448 });
-  const db = openStudioDatabase(join5(location, "studio.sqlite"));
+  const db = openStudioDatabase(join6(location, "studio.sqlite"));
   async function workspace(key2, sessionId, active2, signal) {
     const session2 = active2 ?? (sessionId && ctx.agents?.get(id2.parse(sessionId))?.session);
     let cwd = session2?.header.cwd;
@@ -6409,7 +6516,7 @@ function openStudio(ctx, grant, expire) {
       }
     }
     if (!cwd && !sessionId && !session2) {
-      cwd = join5(location, "workspaces", key2);
+      cwd = join6(location, "workspaces", key2);
       mkdirSync(cwd, { recursive: true, mode: 448 });
     }
     if (!cwd || !isAbsolute4(cwd)) fail3("\u8BF7\u5148\u5728 Harness \u4E2D\u6253\u5F00\u672C\u5730\u5DE5\u4F5C\u533A");
@@ -6437,7 +6544,7 @@ function openStudio(ctx, grant, expire) {
       throw error;
     }
   }
-  function create(document, key2 = randomUUID10()) {
+  function create(document, key2 = randomUUID11()) {
     db.prepare("INSERT INTO drafts VALUES(?,?,?,?,?)").run(
       key2,
       title.parse(document.app.name),
@@ -6568,7 +6675,7 @@ function openStudio(ctx, grant, expire) {
     const dependencies2 = info.kind === "workflow" ? await installDependencies(content, db, (v) => pull(v, cloud)) : null;
     const family = cloud ? dependencies2 ? "restored:" + key2 : "local:" + info.slug : info.resource_id;
     const prior = db.prepare("SELECT id,info FROM installed WHERE family=?").get(family);
-    const local = prior?.id ?? randomUUID10();
+    const local = prior?.id ?? randomUUID11();
     if (cloud && prior) {
       const active2 = JSON.parse(prior.info);
       if (active2.kind !== info.kind || active2.version === info.version && active2.sha256 !== info.sha256)
@@ -6734,7 +6841,7 @@ function openStudio(ctx, grant, expire) {
     } : void 0);
     check2();
     if (access === "market" || access === "cloud") return { template: snapshot };
-    const version2 = randomUUID10();
+    const version2 = randomUUID11();
     const saveVersion = (url2) => db.prepare("INSERT INTO versions VALUES(?,?,?,?,?,?)").run(version2, local.id, local.hash, JSON.stringify(local.document), Date.now(), url2);
     if (!snapshot) {
       saveVersion(null);
@@ -6856,8 +6963,11 @@ function openStudio(ctx, grant, expire) {
           issue("\u6A21\u578B\u4E0D\u652F\u6301\u601D\u8003\u5F3A\u5EA6 " + level);
       }
       if (data.type !== "dsh-agent") continue;
-      if (data.execution?.environment === "local" && (data.local_tools?.terminal ?? data.resources?.skill?.length))
-        unchecked.add("\u672C\u673A\u5DE5\u4F5C\u533A\u4E0E\u547D\u4EE4\u6267\u884C\u8BB8\u53EF");
+      if (data.execution?.environment === "local") {
+        const tools = resolveLocalTools(data.local_tools, data.resources?.skill?.length ?? 0);
+        if (tools.terminal) unchecked.add("\u672C\u673A\u5DE5\u4F5C\u533A\u4E0E\u547D\u4EE4\u6267\u884C\u8BB8\u53EF");
+        else if (tools.edit || tools.read_file || tools.view_image) unchecked.add("\u672C\u673A\u5DE5\u4F5C\u533A\u8BBF\u95EE\u6743\u9650");
+      }
       for (const [kind, keys] of Object.entries(data.resources ?? {})) {
         if (kind === "knowledge" || !Array.isArray(keys)) continue;
         for (const ref of keys) {
@@ -6897,7 +7007,7 @@ function openStudio(ctx, grant, expire) {
     };
     if (!row || !source || row.hash !== input.hash) fail3("\u8BF7\u63D0\u4F9B\u5B8C\u6574 source \u5E76\u6838\u5BF9\u8349\u7A3F hash");
     if (hash === row.hash) return { id: row.id, hash, changed: false };
-    const backup = randomUUID10(), name2 = title.parse(document.app.name);
+    const backup = randomUUID11(), name2 = title.parse(document.app.name);
     db.exec("BEGIN IMMEDIATE");
     try {
       const saved = db.prepare("INSERT INTO versions SELECT ?,id,hash,doc,?,NULL FROM drafts WHERE id=? AND hash=?").run(backup, Date.now(), row.id, row.hash);

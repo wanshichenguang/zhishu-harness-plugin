@@ -56,7 +56,7 @@ function referenced(inputs, entries) {
 }
 
 /** Reject junctions and symlinks in each component, including pre-existing inputs and outputs. */
-async function directory(root, relative, create = false) {
+export async function directory(root, relative, create = false) {
   let current = root
   for (const segment of relative.split('/')) {
     current = join(current,nameSchema.parse(segment))
@@ -70,7 +70,7 @@ async function directory(root, relative, create = false) {
   return current
 }
 
-async function readOrdinary(path, size, signal) {
+export async function readOrdinary(path, size, signal) {
   const info = await lstat(path)
   if (!info.isFile() || info.nlink !== 1 || info.size !== size) throw Error('交付文件已变更或不是普通文件')
   const file = await open(path,constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
@@ -212,14 +212,18 @@ export function previewFiles(run, graph, uploads, inputs, pool) {
       const parsed = await request('/workflows/parse-document','POST',{name:file.name,data:bytes.toString('base64'),parser},signal)
       return z.string().parse(parsed.text)
     },
-    async agent(inputs, host, remote, signal) {
+    async agent(inputs, host, remote, signal, authorize) {
       const key = run+'/'+randomUUID()
       const outputs = 'outputs/'+key, temp = 'temp/'+key
       const environment = remote?'sandbox':'local'
       const root = remote?null:await realpath(host.cwd)
-      const readOnly = !remote && readOnlyWorkspace(host)
+      const readOnly = !remote && host.ctx.get?.('sandboxPolicy')?.resolve(host.session?{session:host.session}:{})?.mode==='read-only'
       let preparing
       async function initialize() {
+        if (!remote) {
+          await authorize()
+          if (readOnlyWorkspace(host)!==readOnly) throw Error('本机工作区权限已变化，请重新运行')
+        }
         await stage(inputs,host,remote,signal)
         if (remote) await remote.directories([outputs,temp],signal)
         else if (!readOnly) {
@@ -227,7 +231,6 @@ export function previewFiles(run, graph, uploads, inputs, pool) {
           await directory(root,temp,true)
         }
       }
-      if (!remote) await (preparing=initialize())
       return {
         cwd:remote?'/workspace/'+outputs:root,
         prepare:()=>preparing??=initialize(),

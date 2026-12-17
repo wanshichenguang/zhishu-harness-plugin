@@ -1,9 +1,9 @@
 import { z } from 'zod'
 import { workflowContextSchema } from './workflow-context.ts'
-import { sandboxToolsSchema } from './workflow-sandbox-tools.ts'
+import { sandboxToolsSchema, localToolsSchema, resolveLocalTools } from './workflow-sandbox-tools.ts'
 export const agentNodeSchema = z.object({
   sandbox_tools: sandboxToolsSchema,
-  local_tools: z.strictObject({ terminal: z.boolean().optional() }).optional(),
+  local_tools: localToolsSchema,
   context: workflowContextSchema,
   instructions: z.string().max(64000).optional(),
   task: z.string().trim().min(1).max(64000),
@@ -24,7 +24,8 @@ export const agentNodeSchema = z.object({
     workflow_id: z.uuid() })).optional(),
 }).loose().superRefine((node, ctx) => {
   if (node.mode) ctx.addIssue({ code: 'custom', message: 'Workflow Agents do not use chat modes; remove mode' })
-  if (node.execution.environment === 'sandbox' && node.resources.skill.length && !node.sandbox_tools.terminal && !node.sandbox_tools.read_file) {
+  const tools = node.execution.environment === 'sandbox' ? node.sandbox_tools : resolveLocalTools(node.local_tools, node.resources.skill.length)
+  if (node.resources.skill.length && !tools.terminal && !tools.read_file) {
     ctx.addIssue({ code: 'custom', message: '使用技能需要开启终端或读取文件工具' })
   }
   if (node.execution.environment === 'sandbox' && node.execution.sandbox !== 'platform') ctx.addIssue({ code: 'custom', message: 'Only platform sandbox is available' })

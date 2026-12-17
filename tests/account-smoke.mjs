@@ -248,12 +248,12 @@ const server = createServer(async (req, res) => {
   assert(body.stream && body.model === 'qa' && req.headers['idempotency-key'])
   chats++
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-  if(body.tools?.some(t=>t.function.name==='run_command')&&JSON.stringify(body.messages).includes('Local agent test')){
+  if(body.tools?.some(t=>t.function.name==='exec_command')&&JSON.stringify(body.messages).includes('Local agent test')){
     const plain=JSON.stringify(body.messages).includes('without skill')
     assert.equal(body.tools.some(t=>t.function.name==='read_file'),!plain)
     const output=body.messages.find(m=>m.role==='tool')
     const delta=output?{content:JSON.stringify(output).includes('zs_local_result')?'passed':String(output.content).slice(0,220)}:{
-      tool_calls:[{index:0,id:'qa_local_command',type:'function',function:{name:'run_command',arguments:JSON.stringify({command:'echo zs_local_result'})}}]}
+      tool_calls:[{index:0,id:'qa_local_command',type:'function',function:{name:'exec_command',arguments:JSON.stringify({command:'echo zs_local_result'})}}]}
     res.write('data: '+JSON.stringify({choices:[{delta}]})+'\n\n')
     return res.end('data: '+JSON.stringify({choices:[{delta:{},finish_reason:output?'stop':'tool_calls'}]})+'\n\ndata: [DONE]\n\n')
   }

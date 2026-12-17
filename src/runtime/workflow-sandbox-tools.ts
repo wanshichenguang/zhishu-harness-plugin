@@ -1,6 +1,6 @@
 /** File and command tools shared by hosted runs and the desktop's platform sandbox. */
 import { randomUUID } from 'node:crypto'
-import { posix } from 'node:path'
+import { join, posix } from 'node:path'
 import { z } from 'zod'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { commandResultSchema } from './sandbox-transport.ts'
@@ -12,9 +12,30 @@ export const sandboxToolsSchema = z.object({
 }).strict().prefault({})
 /** Per-node switches parsed at workflow admission. */
 export type SandboxTools = z.output<typeof sandboxToolsSchema>
-/** Operations supplied by an account-bound sandbox. */
+/** An absent terminal or text switch follows the selected skills until explicitly configured. */
+export const localToolsSchema = z.strictObject({
+  terminal: z.boolean().optional(), edit: z.boolean().optional(), view_image: z.boolean().optional(),
+  read_file: z.boolean().optional(), team: z.boolean().optional(),
+}).optional()
+
+/**
+ * Resolve the five local switches without changing the stored follow-skill settings.
+ * @param settings - explicit overrides from the local tab.
+ * @param skillCount - number of selected local skills.
+ * @returns tools available after workspace consent and model capability checks.
+ */
+export function resolveLocalTools(settings: z.infer<typeof localToolsSchema>, skillCount: number): SandboxTools {
+  return {
+    terminal: settings?.terminal ?? skillCount > 0, edit: settings?.edit ?? true, view_image: settings?.view_image ?? true,
+    read_file: settings?.read_file ?? skillCount > 0, team: settings?.team ?? false,
+  }
+}
+/** Operations supplied by the selected workspace. Local adapters enforce their own native path policy. */
 export interface SandboxIO<Image> {
   cwd: string
+  scratch?: string | undefined
+  /** Resolve local native paths, including the per-run write scope for apply_patch. */
+  resolvePath?: (path: string, operation: string) => string
   command(command: string, signal: AbortSignal, cwd?: string, timeoutSeconds?: number): Promise<JsonValue>
   read(path: string, signal: AbortSignal): Promise<string>
   patch(path: string, content: string | Buffer, original: string | null, signal: AbortSignal): Promise<void>
@@ -29,7 +50,7 @@ export interface SandboxIO<Image> {
  * @returns command outcome with a bounded preview and confirmed capture paths.
  */
 export async function sandboxCommandOutput(command: z.output<typeof commandResultSchema>,
-  io: Pick<SandboxIO<unknown>, 'cwd' | 'patch'>, signal: AbortSignal): Promise<JsonValue> {
+  io: Pick<SandboxIO<unknown>, 'cwd' | 'patch' | 'scratch'>, signal: AbortSignal): Promise<JsonValue> {
   const { timed_out, cancelled, truncated } = command
   const result: Record<string, JsonValue> = { exitCode: command.exit_code }
   if (timed_out || cancelled) {
@@ -37,7 +58,7 @@ export async function sandboxCommandOutput(command: z.output<typeof commandResul
   }
   if (truncated) {
     result.truncated = true
-    result.warning = 'The platform truncated output. Only captured prefixes are available, including in saved files.'
+    result.warning = 'Output was truncated. A prefix or suffix may be missing, including in saved files.'
   }
   for (const stream of ['stdout', 'stderr'] as const) {
     const bytes = Buffer.from(command[stream], 'base64')
@@ -52,11 +73,12 @@ export async function sandboxCommandOutput(command: z.output<typeof commandResul
     result.truncated = truncated
     const capture: Record<string, JsonValue> = { bytes: bytes.length }
     result[stream + '_capture'] = capture
-    if (!io.cwd.startsWith('/workspace/outputs/') || posix.resolve(io.cwd) !== io.cwd) {
+    if (!io.scratch && (!io.cwd.startsWith('/workspace/outputs/') || posix.resolve(io.cwd) !== io.cwd)) {
       capture.error = 'Temporary directory unavailable'
       continue
     }
-    const path = io.cwd.replace('/outputs/', '/temp/') + '/' + randomUUID() + '.' + stream + '.log'
+    const file = randomUUID() + '.' + stream + '.log'
+    const path = io.scratch ? join(io.scratch, file) : io.cwd.replace('/outputs/', '/temp/') + '/' + file
     try {
       await io.patch(path, bytes, null, signal)
     } catch {
@@ -72,14 +94,14 @@ export async function sandboxCommandOutput(command: z.output<typeof commandResul
 
 /** Public tool names available to the task model. */
 export const sandboxToolDefinitions = [
-  { name: 'exec_command', description: 'Run one foreground Bash command in the sandbox. Optionally choose a workspace cwd and a shorter timeout in seconds. Long streams return a preview. Inspect stdout_capture.path or stderr_capture.path with shell commands. If truncated, only prefixes were captured.',
+  { name: 'exec_command', description: 'Run one foreground command using the current workspace shell. Optionally choose a workspace cwd and a shorter timeout in seconds. Long streams return a preview. Inspect stdout_capture.path or stderr_capture.path with shell commands. If truncated, the capture is incomplete.',
     parameters: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string' },
       timeout_seconds: { type: 'integer', minimum: 1, maximum: 86400 } }, required: ['command'] } },
   { name: 'apply_patch', description: 'Create or update one UTF-8 file. To create it, omit old_text and pass all text in new_text. To edit, replace one exact, unique old_text with new_text. Use a relative path for a deliverable.',
     parameters: { type: 'object', properties: { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, required: ['path', 'new_text'] } },
-  { name: 'view_image', description: 'View the actual PNG, JPEG, GIF or WebP image in a sandbox file.',
+  { name: 'view_image', description: 'View the actual PNG, JPEG, GIF or WebP image in a workspace file.',
     parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } },
-  { name: 'read_file', description: 'Read a sandbox UTF-8 text file such as SKILL.md.',
+  { name: 'read_file', description: 'Read a workspace UTF-8 text file such as SKILL.md.',
     parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } },
 ]
 /**
@@ -97,9 +119,9 @@ export function sandboxToolEnabled(options: SandboxTools, name: string): boolean
     default: return false
   }
 }
-const pathField = z.string().min(1).max(4096).regex(/^[^\\\0]+$/)
+const pathField = z.string().min(1).max(4096).refine(path => !path.includes('\0'))
 /**
- * Resolve sandbox paths, validate arguments and apply a single conditional write.
+ * Resolve workspace paths, validate arguments and apply a single conditional write.
  * @param name - tool already approved for the current task.
  * @param args - untrusted model arguments.
  * @param io - bound sandbox operations and the delivery directory.
@@ -110,6 +132,8 @@ export async function executeSandboxTool<Image>(name: string, args: unknown, io:
   signal: AbortSignal): Promise<{ result: JsonValue; image?: Image }> {
   signal.throwIfAborted()
   const resolve = (path: string) => {
+    if (io.resolvePath) return io.resolvePath(path, name)
+    if (path.includes('\\')) throw new Error('Use POSIX paths in the sandbox')
     const absolute = posix.resolve(io.cwd, path)
     if (absolute !== '/workspace' && !absolute.startsWith('/workspace/')) throw new Error('Outside the sandbox workspace')
     return absolute
@@ -122,7 +146,7 @@ export async function executeSandboxTool<Image>(name: string, args: unknown, io:
   if (name === 'apply_patch') {
     const value = z.strictObject({ path: pathField, old_text: z.string().min(1).optional(), new_text: z.string() }).parse(args)
     const path = resolve(value.path)
-    if (!path.startsWith(io.cwd + '/') && !path.startsWith(io.cwd.replace('/outputs/', '/temp/') + '/'))
+    if (!io.resolvePath && !path.startsWith(io.cwd + '/') && !path.startsWith(io.cwd.replace('/outputs/', '/temp/') + '/'))
       throw new Error('Save changes to the current output or temporary directory')
     const original = value.old_text === undefined ? null : await io.read(path, signal)
     let next = value.new_text

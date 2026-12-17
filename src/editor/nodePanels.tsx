@@ -1,5 +1,5 @@
 /** Settings of each node type, as in Dify's node panels. */
-import { useEffect, useState, type ComponentType } from 'react'
+import { useEffect, useId, useState, type ComponentType } from 'react'
 const randomUUID = () => crypto.randomUUID()
 import css from './Editor.module.css'
 import { ConditionList, ModelField, Section, VariableMappings, VariableMenu, VariablePicker, useField, usePanel, pluginDefaults, type Condition, type KnowledgeField } from './fields.tsx'
@@ -11,7 +11,7 @@ import type { EditorKey } from './locales.ts'
 import type { Json, VarType } from './types.ts'
 import { availableVariables, firstVariable, isChat, selectorType } from './variables.ts'
 import { text } from './values.ts'
-import { sandboxTools, skillNeedsReader } from './specs.ts'
+import { agentToolKeys, agentTools, skillNeedsReader } from './specs.ts'
 
 const record = (value: unknown): Record<string, Json> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, Json> : {}
 const list = <T,>(value: unknown): T[] => Array.isArray(value) ? value as T[] : []
@@ -730,49 +730,40 @@ function WorkflowCallPanel() {
   </>
 }
 
-function LocalTools() {
+function AgentTools() {
   const { node, readonly, t, update } = usePanel()
-  const configured = record(node.data.local_tools).terminal
-  const followsSkills = typeof configured !== 'boolean'
-  const enabled = followsSkills ? list(record(node.data.resources).skill).length > 0 : configured
-  const setTerminal = (value?: boolean) => update(data => {
+  const { local, field, configured, enabled } = agentTools(node.data)
+  const id = useId()
+  const setTool = (key: typeof agentToolKeys[number], value?: boolean) => update(data => {
+    if (!local) return { ...data, sandbox_tools:{ ...enabled, [key]:value ?? enabled[key] } }
     const next = { ...data }
     const tools = { ...record(data.local_tools) }
-    if (value === undefined) delete tools.terminal
-    else tools.terminal = value
+    if (value === undefined) delete tools[key]
+    else tools[key] = value
     if (Object.keys(tools).length) next.local_tools = tools
     else delete next.local_tools
     return next
   })
-  return <details className={css.sandboxTools} key={node.id}>
-    <summary>{t('localTools')}<span>{t(followsSkills ? 'followSkills' : 'manualTerminal')} · {t(enabled ? 'terminalOn' : 'terminalOff')}</span></summary>
-    <p className={css.hint}>{t('agentExecutionHint')}</p>
-    <label>
-      <span>{t('localTerminal')}<small>{t('localTerminalHint')}</small></span>
-      <input type="checkbox" role="switch" aria-label={t('localTerminal')} disabled={readonly}
-        checked={enabled} onChange={event => setTerminal(event.target.checked)}/>
-    </label>
-    {!readonly && !followsSkills && <button type="button" className={css.link}
-      onClick={() => setTerminal()}>{t('followSkills')}</button>}
-  </details>
-}
-
-function SandboxTools() {
-  const { node, readonly, t, update } = usePanel()
-  const configured = record(node.data.sandbox_tools)
-  const keys = Object.keys(sandboxTools) as (keyof typeof sandboxTools)[]
-  const selected = Object.fromEntries(keys.map(key => [key, configured[key] ?? sandboxTools[key]]))
-  return <details className={css.sandboxTools} key={node.id}>
-    <summary>{t('sandboxTools')}<span>{keys.filter(key => selected[key]).length} / {keys.length}</span></summary>
-    <p className={css.hint}>{t('sandboxToolsHint')}</p>
-    {keys.map(key => <label key={key}>
-      <span>{t(`sandboxTool.${key}`)}<small>{t(`sandboxHint.${key}`)}</small></span>
-      <input type="checkbox" role="switch" aria-label={t(`sandboxTool.${key}`)} disabled={readonly} checked={selected[key] === true}
-        onChange={event => {
-          const checked = event.target.checked
-          update(data => ({ ...data, sandbox_tools:{...selected, [key]:checked} }))
-        }}/>
-    </label>)}
+  return <details className={css.sandboxTools} key={node.id + field}>
+    <summary>{t(local ? 'localTools' : 'sandboxTools')}<span>{agentToolKeys.filter(key => enabled[key]).length} / {agentToolKeys.length}</span></summary>
+    <p className={css.hint}>{t(local ? 'localToolsHint' : 'sandboxToolsHint')}</p>
+    {agentToolKeys.map(key => {
+      const name = t(`sandboxTool.${key}`)
+      const follows = local && (key === 'terminal' || key === 'read_file')
+      const hint = local && key !== 'team' ? t(`localHint.${key}`) : t(`sandboxHint.${key}`)
+      return <div className={css.agentToolRow} key={key}>
+        <div>
+          <label htmlFor={id + key}>{name}</label>
+          {follows && (typeof configured[key] !== 'boolean'
+            ? <span className={css.following}>{t('followSkills')}</span>
+            : !readonly && <button type="button" className={css.link} aria-label={name + ' · ' + t('restoreFollow')}
+              onClick={() => setTool(key)}>{t('restoreFollow')}</button>)}
+          <small id={id + key + '-hint'}>{hint}</small>
+        </div>
+        <input type="checkbox" role="switch" id={id + key} aria-describedby={id + key + '-hint'}
+          disabled={readonly} checked={enabled[key]} onChange={event => setTool(key, event.target.checked)}/>
+      </div>
+    })}
   </details>
 }
 
@@ -852,10 +843,8 @@ function AgentPanel() {
         aria-pressed={record(node.data.execution).environment === place}
         onClick={() => { set('execution')(place === 'sandbox' ? { environment: 'sandbox', sandbox: 'platform' } : { environment: 'local' }) }}>
         {t(place === 'local' ? 'executionLocal' : 'executionSandbox')}</button>)}</div>
-      {record(node.data.execution).environment === 'sandbox'
-        ? <SandboxTools/>
-        : <LocalTools/>}
-      {skillNeedsReader(node.data) && <p role="alert" className={css.issue}>{t('issue.sandbox-skill-reader-required')}</p>}
+      <AgentTools/>
+      {skillNeedsReader(node.data) && <p role="alert" className={css.issue}>{t('issue.skill-reader-required')}</p>}
     </Section>
   </>
 }

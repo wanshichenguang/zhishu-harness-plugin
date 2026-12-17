@@ -65,7 +65,7 @@ export function agentEnvironment(env: AgentWorkspace): string {
   return [
     !cwd && 'No filesystem or command tools are available.',
     cwd && (remote ? 'Execution environment: remote platform sandbox (Linux, Bash). ' + versions
-      : 'Execution environment: local user computer. ' + computer),
+      : 'Execution environment: local user computer. ' + computer).trimEnd(),
     cwd && 'Working directory: ' + cwd,
     env.commands && 'Check missing runtime or dependency details only when needed. Background processes do not survive a command. Redirect large output to temporary files and inspect excerpts.',
     env.commands && env.approval && 'Each command requires workflow approval. Never bypass a denial.',

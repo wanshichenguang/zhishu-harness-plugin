@@ -1,6 +1,6 @@
 /** Dify's checklist: per-node problems and graph-level gaps; a non-empty list blocks running and publishing. */
 import { ownerOf, sourceHandles } from './graph.ts'
-import { nodeSpec, type NodeIssue } from './specs.ts'
+import { agentTools, nodeSpec, type NodeIssue } from './specs.ts'
 import { brokenReferences, isChat } from './variables.ts'
 import type { EditorGraph, EditorNode, Selector, VariableScope } from './types.ts'
 
@@ -51,7 +51,7 @@ export function issueField(issue: AnyIssue, node: EditorNode | undefined): strin
     case 'query-required': return 'query'
     case 'dataset-required': return 'datasets'
     case 'branch-unconnected': return 'next'
-    case 'local-only': case 'sandbox-skill-reader-required': return 'execution'
+    case 'local-only': case 'skill-reader-required': return 'execution'
     default: return undefined
   }
 }
@@ -65,9 +65,8 @@ export const runsLocally = (data: Record<string, unknown>): boolean => {
   const record = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {}
   if (data.type === 'code') return record(data.dsh).execution !== 'sandbox'
   if (data.type !== 'dsh-agent') return false
-  const skills = record(data.resources).skill
-  return record(data.execution).environment !== 'sandbox'
-    && (record(data.local_tools).terminal === true || Array.isArray(skills) && skills.length > 0)
+  const { local, enabled } = agentTools(data)
+  return local && (enabled.terminal || enabled.edit || enabled.view_image || enabled.read_file)
 }
 
 /**

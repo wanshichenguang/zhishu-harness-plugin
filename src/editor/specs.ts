@@ -4,7 +4,7 @@ import type { Json, NodeData, Selector, VarType, VariableDescriptor } from './ty
 /** Problems a node definition finds in its own configuration; the checklist adds graph-level ones. */
 export type NodeIssue = 'model-required' | 'prompt-required' | 'code-required' | 'outputs-required' | 'name-invalid' | 'name-duplicate'
   | 'url-required' | 'api-key-required' | 'template-required' | 'condition-required' | 'variables-required' | 'assignments-required'
-  | 'iterator-required' | 'iteration-output-required' | 'loop-count-invalid' | 'task-required' | 'sandbox-skill-reader-required' | 'file-required' | 'vision-required'
+  | 'iterator-required' | 'iteration-output-required' | 'loop-count-invalid' | 'task-required' | 'skill-reader-required' | 'file-required' | 'vision-required'
   | 'answer-required' | 'memory-window-invalid' | 'query-required' | 'dataset-required'
 
 /** Groups in the node picker, as Dify's block classifications. */
@@ -88,16 +88,37 @@ const varType = (value: unknown, fallback: VarType = 'any'): VarType => typeof v
 const named = (names: [string, VarType][]) => (): VariableDescriptor[] => names.map(([name, type]) => ({ name, type }))
 const fileOutputs = named([['files', 'array[file]'], ['images', 'array[file]']])
 /** Sandbox tool selection for a fresh node and for drafts saved before the controls existed. */
-export const sandboxTools = { terminal:true, edit:true, view_image:true, read_file:false, team:false } as const
+const sandboxTools = { terminal:true, edit:true, view_image:true, read_file:false, team:false } as const
+type AgentTool = keyof typeof sandboxTools
+/** Shared order for the local and sandbox controls. */
+export const agentToolKeys = Object.keys(sandboxTools) as AgentTool[]
+/**
+ * Resolve active tools without writing skill-dependent defaults back into the draft.
+ * @param data - current Agent settings.
+ * @returns the storage key, explicit overrides, and effective settings.
+ */
+export function agentTools(data: Record<string, unknown>) {
+  const local = record(data.execution).environment === 'local'
+  const field = local ? 'local_tools' : 'sandbox_tools'
+  const configured = record(data[field])
+  const skills = list(record(data.resources).skill).length > 0
+  const enabled: Record<AgentTool, boolean> = local
+    ? { ...sandboxTools, terminal:skills, read_file:skills } : { ...sandboxTools }
+  for (const key of agentToolKeys) {
+    const value = configured[key]
+    if (typeof value === 'boolean') enabled[key] = value
+  }
+  return { local, field, configured, enabled }
+}
 /**
  * Check whether the selected skills have a tool for reading their instructions.
  * @param data - current Agent settings.
- * @returns true when both sandbox readers are unavailable.
+ * @returns true when both readers are unavailable in the active environment.
  */
 export function skillNeedsReader(data: NodeData): boolean {
-  const tools = record(data.sandbox_tools)
-  return record(data.execution).environment === 'sandbox' && tools.terminal === false && tools.read_file !== true
-    && list(record(data.resources).skill).length > 0
+  if (!list(record(data.resources).skill).length) return false
+  const { enabled } = agentTools(data)
+  return !enabled.terminal && !enabled.read_file
 }
 const nothing = () => []
 const declared = (data: NodeData) => list(data.variables).map(item => record(item))
@@ -270,7 +291,7 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
     outputs: () => [{ name: 'text', type: 'string' }, ...fileOutputs()],
     references: data => [...mappings(data.variables), ...textReferences(data.task, data.instructions)],
     validate: data => [...model(data) ? [] : ['model-required' as const], ...string(data.task).trim() ? [] : ['task-required' as const],
-      ...skillNeedsReader(data) ? ['sandbox-skill-reader-required' as const] : [],
+      ...skillNeedsReader(data) ? ['skill-reader-required' as const] : [],
       ...nameIssues(declared(data).map(item => string(item.variable)))] },
 }
 

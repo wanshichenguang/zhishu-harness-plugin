@@ -25,6 +25,7 @@ import { globalSkills, skillPreview } from './skill-browser.js'
 import { modelDefaults } from '../model-defaults.ts'
 import { resolveMcp, discover, headerValues } from './mcp.js'
 import { appIcon } from '../app-icon.js'
+import { resolveLocalTools } from './workflow-sandbox-tools.ts'
 import { searchKnowledge } from './workflow-knowledge.ts'
 
 function fail(message) { throw new PlatformError(422, message) }
@@ -466,8 +467,11 @@ function openStudio(ctx, grant, expire) {
           issue('模型不支持思考强度 '+level)
       }
       if(data.type!=='dsh-agent')continue
-      if(data.execution?.environment==='local' && (data.local_tools?.terminal ?? data.resources?.skill?.length))
-        unchecked.add('本机工作区与命令执行许可')
+      if(data.execution?.environment==='local'){
+        const tools=resolveLocalTools(data.local_tools,data.resources?.skill?.length??0)
+        if(tools.terminal)unchecked.add('本机工作区与命令执行许可')
+        else if(tools.edit||tools.read_file||tools.view_image)unchecked.add('本机工作区访问权限')
+      }
       for(const [kind,keys] of Object.entries(data.resources??{})){
         if(kind==='knowledge'||!Array.isArray(keys))continue
         for(const ref of keys){

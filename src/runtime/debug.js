@@ -1,4 +1,5 @@
 import { answerBody, answerMemory, citationRule, knowledgeFields } from './workflow-citation-text.ts'
+import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { workflowGraph, workflowNodeGraph } from './workflow-graph.ts'
@@ -18,7 +19,7 @@ import { workflowCodeEnvironment } from './workflow-node-registry.ts'
 import { previewWorkspace } from './workspace.js'
 import { previewFiles, fileLimit } from './preview-files.js'
 import { sandboxTeamTool, runSandboxTeam } from './workflow-sandbox-team.ts'
-import { sandboxToolDefinitions, sandboxToolEnabled } from './workflow-sandbox-tools.ts'
+import { resolveLocalTools, sandboxToolDefinitions, sandboxToolEnabled } from './workflow-sandbox-tools.ts'
 import { workflowCodeFileInputs, withWorkflowCodeFiles } from './workflow-files.ts'
 import { SandboxUncertainError } from './sandbox-transport.ts'
 
@@ -120,39 +121,38 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
       })
     }
     const local=node.execution.environment==='local'
-    const terminal=local ? (node.local_tools?.terminal ?? node.resources.skill.length>0) : node.sandbox_tools.terminal
+    const tools=local ? resolveLocalTools(node.local_tools,node.resources.skill.length) : node.sandbox_tools
     let skills=[],directory,runtime
     const visual=grant.catalog.find(row=>row.id===node.model.name)?.input?.includes('image')
     const useCommands=!visual && delivery.hasImages(inputs)
-    if (useCommands && !terminal) {
+    if (useCommands && !tools.terminal) {
       throw new Error('当前模型不支持图片，请选择视觉模型或启用命令处理图片')
     }
-    if(local && (terminal || node.resources.skill.length)) {
-      const selected=await localTools(node,available,signal,trace,terminal)
+    const usesWorkspace=sandboxToolDefinitions.some(tool=>sandboxToolEnabled(tools,tool.name) && (visual || tool.name!=='view_image'))
+    if (local && usesWorkspace) {
+      const selected=await localTools(node,available,signal,trace,tools,delivery,inputs,visual)
       skills=selected.skills
       runtime=localRuntimeInfo()
-      directory=await delivery.agent(inputs,selected.host,null,signal)
-    } else if(!local) {
+      directory=selected.directory
+    } else if (!local && usesWorkspace) {
       skills=node.resources.skill.map(key=>{
         const item=resource(key)
         if (item.kind!=='skill') throw new Error('请选择已安装的技能')
         return skillInfo(item,'/workspace/skills/'+node.skill_assets[key].id)
       })
-      if(sandboxToolDefinitions.some(tool=>sandboxToolEnabled(node.sandbox_tools,tool.name) && (visual || tool.name!=='view_image'))) {
-        directory=await delivery.agent(inputs,null,workspace,signal)
-        workspace.bind(node,available,signal,directory,visual)
-        runtime=await workspace.runtime(signal)
-      }
+      directory=await delivery.agent(inputs,null,workspace,signal)
+      workspace.bind(node,available,signal,directory,visual)
+      runtime=await workspace.runtime(signal)
     }
     const pictures=visual?delivery.images(inputs):[]
-    const writable=terminal || (!local && node.sandbox_tools.edit)
+    const writable=tools.terminal || tools.edit
     const environment=agentEnvironment({
       remote:!local,runtime,skills,hasFiles:delivery.hasFiles(inputs),imageFilesOnly:useCommands,
-      approval:local,commands:available.has(local?'run_command':'exec_command'),reader:available.has('read_file'),
+      approval:local,commands:available.has('exec_command'),reader:available.has('read_file'),
       cwd:directory?.cwd,delivery:writable?directory?.output:undefined,scratch:writable?directory?.scratch:undefined,
       readOnly:directory?.readOnly,
     })
-    if (!local && node.sandbox_tools.team) {
+    if (tools.team) {
       const childTools=new Map(available)
       trace.subtasks=[]
       const run=async(task,lifetime)=>{
@@ -311,14 +311,26 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   }
   let workspaceReady
   const localHost = () => workspaceReady ??= options.workspace(signal)
-  async function localTools(node,available,abort,trace,terminal) {
+  async function localTools(node,available,abort,trace,tools,delivery,inputs,visual) {
     const host=await localHost()
     trace.cwd=host.cwd
     const records=node.resources.skill.map(options.localSkill)
-    const reason=terminal?'允许 Agent 使用本机工作区并收集本次交付文件？命令执行将另行确认。':'允许本机技能读取工作区文件？'
-    const ok=await approve(reason,{cwd:host.cwd,skills:records.map(row=>row.name)},abort)
-    if(!ok)throw new Error('已拒绝本机工作区访问')
-    return {host,skills:await localAgentTools({...host,approve,signal:abort,outputBytes,terminal},records,available)}
+    const skills=records.map(row=>skillInfo(row,dirname(row.skillPath)))
+    let queue=Promise.resolve()
+    function confirm(...args) {
+      const result=queue.then(()=>approve(...args))
+      queue=result.then(()=>{},()=>{}) // A declined command cannot cancel independent team requests.
+      return result
+    }
+    const directory=await delivery.agent(inputs,host,null,abort,async()=>{
+      const reason=tools.terminal ? '允许 Agent 使用本机工作区？每条命令将另行确认。' : '允许 Agent 使用以下本机工具？'
+      const enabled=sandboxToolDefinitions.filter(tool=>available.has(tool.name)).map(tool=>tool.name)
+      const ok=await confirm(reason,{cwd:host.cwd,tools:enabled,skills:skills.map(row=>row.name)},abort)
+      abort.throwIfAborted()
+      if(!ok)throw new Error('已拒绝本机工作区访问')
+    })
+    await localAgentTools({...host,approve:confirm,signal:abort,outputBytes,directory,visual,tools},records,available)
+    return {directory,skills}
   }
   let size = 0
   const event = (name, data) => {

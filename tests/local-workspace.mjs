@@ -1,31 +1,26 @@
 import assert from 'node:assert/strict'
-import {mkdtempSync, mkdirSync, writeFileSync, symlinkSync, linkSync, unlinkSync, rmSync} from 'node:fs'
+import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, linkSync, unlinkSync, rmSync, realpathSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path'
 import {localAgentTools,localRuntimeInfo,skillInfo} from '../src/runtime/local-workspace.js'
 
-const cwd=resolve('workspace')
-const outside=mkdtempSync(join(tmpdir(),'zhishu-selected-'))
+const fixture=realpathSync(mkdtempSync(join(tmpdir(),'zhishu-workspace-')))
+const cwd=join(fixture,'workspace')
+const outside=join(fixture,'other')
 const skillPath=join(outside,'selected','SKILL.md')
 const manifest='\uFEFF---\r\nname: "selected"\r\ndescription: >-\r\n  Read only\r\n  when needed.\r\n---\r\n# Detailed instructions'
 const records=[{kind:'skill',name:'Resource title',resource:{slug:'alias',description:'Marketplace summary'},content:manifest,skillPath}]
 const session={id:'test',header:{cwd}}
 const controller=new AbortController()
 const calls=[],decisions=[]
-let consent=true,mode='workspace-write'
+let consent=true,mode='workspace-write',prepared=0
 const fs={
-  resolve:async (path,opts)=>path==='link'?join(outside,'actual.txt'):resolve(opts.cwd??cwd,path),
+  resolve:async path=>resolve(path),
   contains:(root,path)=>{
     const suffix=relative(root,path)
     return !isAbsolute(suffix)&&suffix!=='..'&&!suffix.startsWith('..'+sep)
   },
   processPath:path=>path,
-  readBytes:async (path,signal,limit)=>{
-    assert.equal(path,join(cwd,'file.txt'))
-    assert.equal(signal,controller.signal)
-    assert.equal(limit,8000)
-    return Buffer.from('测试内容')
-  },
 }
 const shell={
   sandboxMode:'read-only',
@@ -40,95 +35,186 @@ const ctx={get:key=>({shell,fs,sandboxPolicy})[key]}
 const approve=async (label,args,signal)=>{
   assert.match(label,/本机/)
   assert.equal(signal,controller.signal)
-  assert.equal(args.cwd,cwd)
-  decisions.push(args.command)
+  decisions.push(args)
   return consent
 }
-const params={ctx,cwd,session,approve,signal:controller.signal,outputBytes:8000}
-const tools=new Map()
-assert.deepEqual(await localAgentTools({},[],tools),[])
-assert.deepEqual(await localAgentTools({terminal:false},[],tools),[])
-assert.equal(tools.size,0)
-await assert.rejects(localAgentTools(params,[{...records[0],skillPath:undefined}],tools),/技能/)
-await assert.rejects(localAgentTools({...params,cwd:outside},records,tools),/工作区/)
-await assert.rejects(localAgentTools({...params,ctx:{get:()=>undefined}},records,tools),/终端/)
-const summary={name:'selected',description:'Read only when needed.',directory:dirname(skillPath)}
-assert.deepEqual(await localAgentTools(params,records,tools),[summary])
-assert.deepEqual([...tools.keys()],['read_file','run_command'])
-const readOnly=new Map()
-const noTerminal={get:key=>{
-  assert(['fs','sandboxPolicy'].includes(key))
-  return ctx.get(key)
+const directory={cwd,readOnly:false,output:'outputs/one/step/',scratch:'temp/one/step/',prepare:async()=>{
+  prepared++
+  for(const path of [directory.output,directory.scratch])mkdirSync(join(cwd,path),{recursive:true})
 }}
-assert.deepEqual(await localAgentTools({...params,terminal:false,ctx:noTerminal},records,readOnly),[summary])
-assert.deepEqual([...readOnly.keys()],['read_file'])
-assert.deepEqual((await readOnly.get('read_file').call({path:'file.txt'})).structuredContent,{text:'测试内容'})
-await assert.rejects(localAgentTools({...params,terminal:false,ctx:noTerminal,cwd:outside},records,new Map()),/工作区/)
-assert.deepEqual(skillInfo(records[0],'/workspace/skills/id'),{...summary,directory:'/workspace/skills/id'})
-assert.deepEqual(skillInfo({name:'legacy',content:'Do not load this body'},'/legacy'),
-  {name:'legacy',description:'',directory:'/legacy'})
-const runtime=localRuntimeInfo()
-assert.equal(runtime.hostNode,process.versions.node)
-assert.equal(runtime.shell,process.platform==='win32'?'PowerShell':'Bash')
-assert.equal(runtime.architecture,process.arch)
-assert.equal(calls.length,0)
-assert.equal(decisions.length,0)
-const read=path=>tools.get('read_file').call({path})
-assert.deepEqual(await read('file.txt'),{structuredContent:{text:'测试内容'}})
-for(const path of ['../outside.md','link','.env',join(outside,'other','SKILL.md')]){
-  await assert.rejects(read(path),/工作区/)
+const params={ctx,cwd,session,approve,signal:controller.signal,outputBytes:8000,directory,visual:true}
+async function bind(tools,overrides={},selected=[]) {
+  const registry=new Map()
+  await localAgentTools({...params,tools,...overrides},selected,registry)
+  return registry
 }
-try {
-  const references=join(dirname(skillPath),'references')
-  const manual=join(references,'guide','intro.md')
+const command=(registry,command,args={})=>registry.get('exec_command').call({command,...args})
+
+try{
+  mkdirSync(cwd)
+  const summary={name:'selected',description:'Read only when needed.',directory:dirname(skillPath)}
+  assert.deepEqual(skillInfo(records[0],summary.directory),summary)
+  assert.deepEqual(skillInfo(records[0],'/workspace/skills/id'),{...summary,directory:'/workspace/skills/id'})
+  assert.deepEqual(skillInfo({name:'legacy',content:'Do not load this body'},'/legacy'),
+    {name:'legacy',description:'',directory:'/legacy'})
+  const runtime=localRuntimeInfo()
+  assert.equal(runtime.hostNode,process.versions.node)
+  assert.equal(runtime.shell,process.platform==='win32'?'PowerShell':'Bash')
+  assert.equal(runtime.architecture,process.arch)
+
+  const all={read_file:true,terminal:true,edit:true,view_image:true}
+  const noServices=await bind(all,{ctx:{get:()=>undefined}})
+  assert.equal(prepared,0)
+  await assert.rejects(command(noServices,'pwd'),/工作区/)
+  assert.equal((await bind({})).size,0)
+  assert.equal((await bind({view_image:true},{visual:false})).size,0)
+  const blocked=await bind(all,{directory:{...directory,prepare:async()=>{throw Error('授权失败')}}})
+  await assert.rejects(command(blocked,'pwd'),/授权失败/)
+  const invalid=await bind(all,{cwd:outside})
+  await assert.rejects(command(invalid,'pwd'),/运行目录/)
+  assert.equal(decisions.length,0)
+  assert.equal(calls.length,0)
+  assert.equal(prepared,0)
+  await assert.rejects(bind(all,{},[{...records[0],skillPath:undefined}]),/技能/)
+
+  const noShell={get:key=>{
+    assert(['fs','sandboxPolicy'].includes(key))
+    return ctx.get(key)
+  }}
+  const reader=await bind({read_file:true},{ctx:noShell},records)
+  assert.deepEqual([...reader.keys()],['read_file'])
+  const read=async path=>(await reader.get('read_file').call({path})).structuredContent
+  writeFileSync(join(cwd,'file.txt'),'测试内容')
+  assert.equal(await read('file.txt'),'测试内容')
+  assert.equal(prepared,1)
+  const manual=join(dirname(skillPath),'references','guide','intro.md')
   mkdirSync(dirname(manual),{recursive:true})
   writeFileSync(skillPath,manifest)
   writeFileSync(manual,'说明')
-  assert.match((await read(skillPath)).structuredContent.text,/# Detailed instructions/)
-  assert.equal((await read(manual)).structuredContent.text,'说明')
+  assert.match(await read(skillPath),/# Detailed instructions/)
+  assert.equal(await read(manual),'说明')
   writeFileSync(join(dirname(skillPath),'private.txt'),'private')
-  writeFileSync(join(references,'secret.txt'),'secret')
   writeFileSync(join(outside,'outside.md'),'outside')
-  linkSync(join(outside,'outside.md'),join(references,'hardlink.md'))
-  const redirect=join(references,'redirect')
-  symlinkSync(outside,redirect,'junction')
-  try {
-    for(const path of [join(references,'secret.txt'),join(dirname(skillPath),'private.txt'),join(references,'hardlink.md'),
-      join(redirect,'outside.md'),references+sep+'..'+sep+'SKILL.md']) await assert.rejects(read(path),/技能/)
-  }finally{unlinkSync(redirect)}
-}finally{rmSync(outside,{recursive:true,force:true})}
-const run=(command,registry=tools)=>registry.get('run_command').call({command})
-const terminalOnly=new Map()
-const noReader={get:key=>key==='fs'?{...fs,readBytes:undefined}:ctx.get(key)}
-assert.deepEqual(await localAgentTools({...params,terminal:true,ctx:noReader},[],terminalOnly),[])
-assert.deepEqual([...terminalOnly.keys()],['run_command'])
-await assert.rejects(localAgentTools({...params,terminal:true,approve:undefined},[],new Map()),/授权/)
-await assert.rejects(tools.get('run_command').call({command:'pwd',cwd:outside}))
-consent=false
-await assert.rejects(run('pwd',terminalOnly),/未同意/)
-assert.equal(calls.length,0)
-consent=true
-assert.deepEqual((await run('pwd',terminalOnly)).structuredContent,{exitCode:0,stdout:'directory',stderr:''})
-assert.deepEqual(calls[0].sandboxPolicy,{workspaceRoot:cwd,mode,sessionId:session.id})
-assert.equal(calls[0].workdir,cwd)
-assert.equal(calls[0].signal,controller.signal)
-assert.deepEqual(decisions,['pwd','pwd'])
-const previous=tools.get('run_command')
-const changed=new Map()
-await localAgentTools({...params,approve:async()=>{mode='read-only';return true}},records,changed)
-await assert.rejects(run('pwd',changed),/权限已变化/)
-assert.equal(calls.length,1)
-assert.equal(previous,tools.get('run_command'))
-const detached=new Map()
-await localAgentTools({...params,session:undefined},records,detached)
-await run('pwd',detached)
-assert.equal(calls.at(-1).sandboxPolicy.workspaceRoot,cwd)
-assert.equal(calls.at(-1).sandboxPolicy.mode,'read-only')
-shell.run=async()=>({exitCode:0,stdout:{text:'tail',truncated:true},stderr:{text:''}})
-await assert.rejects(run('pwd'),/输出过长/)
-shell.run=async()=>({exitCode:1,sandbox:{denied:true}})
-await assert.rejects(run('pwd'),/沙箱/)
-const cancelled=new Map()
-await localAgentTools({...params,approve:async()=>{controller.abort();return true}},records,cancelled)
-await assert.rejects(run('pwd',cancelled),error=>error.name==='AbortError')
-console.log('Local skill tools respect directory boundaries, per-command consent, session policy, cancellation and output limits')
+  for(const path of ['../outside.md','.env',join(outside,'outside.md'),join(dirname(skillPath),'private.txt')])
+    await assert.rejects(read(path))
+  const standalone=await bind({read_file:true})
+  assert.equal((await standalone.get('read_file').call({path:'file.txt'})).structuredContent,'测试内容')
+  await assert.rejects(standalone.get('read_file').call({path:skillPath}),/工作区/)
+
+  const edits=await bind({edit:true},{ctx:noShell})
+  const patch=(path,new_text,old_text)=>edits.get('apply_patch').call({path,new_text,old_text})
+  assert.deepEqual([...edits.keys()],['apply_patch'])
+  const destination=join(cwd,directory.output,'nested','报告.txt')
+  assert.equal((await patch('nested/报告.txt','initial')).structuredContent.path,destination)
+  await assert.rejects(patch(destination,'overwrite'))
+  await assert.rejects(patch(destination,'next','absent'),/old_text/)
+  await patch(destination,'已处理','initial')
+  assert.equal(readFileSync(destination,'utf8'),'已处理')
+  await patch(directory.scratch+'test.tmp','temporary')
+  assert.equal(readFileSync(join(cwd,directory.scratch,'test.tmp'),'utf8'),'temporary')
+  for(const path of ['../file.txt','outputs/other/test.txt',join(cwd,'file.txt'),'.env','test.key',join(outside,'outside.md')])
+    await assert.rejects(patch(path,'denied'))
+  const hardlink=join(cwd,directory.output,'hardlink.md')
+  linkSync(join(outside,'outside.md'),hardlink)
+  await assert.rejects(patch(hardlink,'changed','outside'))
+  const redirected=join(cwd,directory.output,'linked')
+  symlinkSync(outside,redirected,'junction')
+  try{
+    await assert.rejects(patch(join(redirected,'outside.md'),'bad','outside'))
+    await assert.rejects(patch(join(redirected,'new.md'),'bad'))
+    await assert.rejects(read(join(redirected,'outside.md')))
+    assert.equal(readFileSync(join(outside,'outside.md'),'utf8'),'outside')
+    assert(!existsSync(join(outside,'new.md')))
+  }finally{unlinkSync(redirected)}
+  mode='read-only'
+  await assert.rejects(patch('read-only.txt','denied'),/只读/)
+  mode='workspace-write'
+
+  const viewer=await bind({view_image:true},{ctx:noShell})
+  const view=path=>viewer.get('view_image').call({path})
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAgMBApRr32MAAAAASUVORK5CYII='
+  writeFileSync(join(cwd,'picture.png'),Buffer.from(png,'base64'))
+  assert.deepEqual((await view('picture.png')).image,{type:'workflow-image',url:'data:image/png;base64,'+png})
+  await assert.rejects(view('file.txt'),/图片/)
+  await assert.rejects(view(join(outside,'picture.png')),/工作区/)
+
+  const terminal=await bind({terminal:true})
+  assert.deepEqual([...terminal.keys()],['exec_command'])
+  await assert.rejects(command(terminal,'pwd',{cwd:outside}))
+  await assert.rejects(command(terminal,'pwd',{timeout_seconds:0}))
+  assert.equal(decisions.length,0)
+  consent=false
+  await assert.rejects(command(terminal,'pwd'),/未同意/)
+  assert.equal(calls.length,0)
+  consent=true
+  assert.deepEqual((await command(terminal,'pwd')).structuredContent,{exitCode:0,stdout:'directory',stderr:''})
+  assert.equal(calls[0].workdir,cwd)
+  await command(terminal,'pwd',{cwd:directory.output,timeout_seconds:7})
+  assert.equal(calls[1].timeoutMs,7000)
+  assert.equal(calls[1].workdir,join(cwd,directory.output.slice(0,-1)))
+  assert.deepEqual(calls[0].sandboxPolicy,{workspaceRoot:cwd,mode,sessionId:session.id})
+  assert.equal(calls[0].signal,controller.signal)
+  assert.deepEqual(decisions.map(item=>item.cwd),[cwd,cwd,calls[1].workdir])
+  const changed=await bind(all,{approve:async()=>{mode='read-only';return true}})
+  await assert.rejects(command(changed,'pwd'),/权限已变化/)
+  assert.equal(calls.length,2)
+  const detached=await bind({terminal:true},{session:undefined})
+  await command(detached,'pwd')
+  assert.equal(calls.at(-1).sandboxPolicy.workspaceRoot,cwd)
+  assert.equal(calls.at(-1).sandboxPolicy.mode,'read-only')
+  mode='workspace-write'
+  const text='长输出'.repeat(800)
+  shell.run=async()=>({exitCode:0,stdout:{text},stderr:{text:''}})
+  const saved=(await command(terminal,'cat')).structuredContent
+  assert.equal(readFileSync(saved.stdout_capture.path,'utf8'),text)
+  assert.equal(dirname(saved.stdout_capture.path),resolve(cwd,directory.scratch))
+  assert(saved.stdout.includes('…'))
+  shell.run=async()=>({exitCode:null,timedOut:true,stdout:{text:'partial',truncated:true},stderr:{text:''}})
+  const timeout=(await command(terminal,'sleep')).structuredContent
+  assert(timeout.timed_out && timeout.truncated)
+  assert.equal(timeout.stdout,'partial')
+  shell.run=async()=>({exitCode:1,sandbox:{denied:true}})
+  await assert.rejects(command(terminal,'pwd'),/沙箱/)
+  const spawned=[]
+  let stopped=false
+  const sandbox={confine:async (argv,policy)=>{
+    assert.equal(policy.workspaceRoot,cwd)
+    return {argv:['confined',...argv]}
+  }}
+  const subprocess={spawn:spec=>{
+    spawned.push(spec)
+    const reader=text=>({readFrom:()=>({text,lossy:false})})
+    return {
+      done:Promise.resolve({exitCode:0,signal:null}),
+      collected:{stdout:reader('fallback'),stderr:reader('')},
+      terminate:()=>{stopped=true},
+      waitForExit:async()=>{assert(stopped)},
+    }
+  }}
+  const fallback=await bind({terminal:true},{ctx:{get:key=>({sandboxPolicy,fs,sandbox,subprocess})[key]}})
+  consent=false
+  await assert.rejects(command(fallback,'pwd'),/未同意/)
+  assert.equal(spawned.length,0)
+  consent=true
+  assert.equal((await command(fallback,'pwd',{cwd:directory.output,timeout_seconds:1})).structuredContent.stdout,'fallback')
+  assert.equal(spawned[0].cwd,resolve(cwd,directory.output))
+  assert.equal(spawned[0].argv[0],'confined')
+  assert(!spawned[0].signal.aborted)
+  assert(stopped)
+  const immediateSpawn=subprocess.spawn
+  subprocess.spawn=spec=>{
+    const child=immediateSpawn(spec)
+    child.done=new Promise((resolve,reject)=>{
+      const guard=setTimeout(()=>reject(Error('本机命令没有按时中止')),3000)
+      spec.signal.addEventListener('abort',()=>{
+        clearTimeout(guard)
+        resolve({exitCode:null,signal:'SIGTERM'})
+      },{once:true})
+    })
+    return child
+  }
+  assert.equal((await command(fallback,'pwd',{timeout_seconds:1})).structuredContent.timed_out,true)
+  const cancelled=await bind(all,{approve:async()=>{controller.abort();return true}})
+  await assert.rejects(command(cancelled,'pwd'),error=>error.name==='AbortError')
+  console.log('Local tool switches, skill access, edits, images, command policy, output capture, timeout and cancellation passed')
+}finally{rmSync(fixture,{recursive:true,force:true})}

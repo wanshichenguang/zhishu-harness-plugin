@@ -301,7 +301,10 @@
 .sandboxTools {margin-top:10px}
 .sandboxTools summary {cursor:pointer;padding-block:5px;font-weight:600}
 .sandboxTools summary span {float:right;color:var(--dsw-alias-label-secondary,#667085);font-size:12px;font-weight:400}
-.sandboxTools label {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--zs-line)}
+.agentToolRow {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--zs-line)}
+.agentToolRow label {cursor:pointer}
+.agentToolRow .link {padding-block:0}
+.following {margin-left:6px;font-size:12px;color:var(--dsw-alias-label-secondary,#667085)}
 .sandboxTools small {display:block;margin-top:2px;color:var(--dsw-alias-label-secondary,#667085);font-size:12px}
 .sandboxTools input {appearance:none;position:relative;cursor:pointer;flex:none;margin:0;width:31px;height:18px;border-radius:10px;background:#9099ac;outline-offset:2px}
 .sandboxTools input:checked {background:var(--accent)}

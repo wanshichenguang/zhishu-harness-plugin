@@ -46,15 +46,15 @@
 | answer | answer 使用 {{#节点ID.字段#}}。对话中直接引用回答模型 text | 正文由平台关联来源。不要拼参考清单或把历史编号当成本轮证据 |
 | end | 普通非对话图的 outputs 映射 | 智枢对话应用用 answer |
 
-## 文件和沙盒工具
+## 文件和 Agent 工具
 
-Agent 任务或指令插入 `{{#start.document#}}` 或 `{{#sys.files#}}`，按实际节点 ID 与字段替换。平台沙盒无需挂载技能。用 `sandbox_tools` 选择工具，未填写的字段使用默认值。终端 `terminal`、修改文件 `edit` 和看图 `view_image` 默认开启，`read_file`、`team` 默认关闭。看图需要视觉模型。每次 run_team 并行处理 1 至 3 个独立任务，子任务共享沙盒，全部结束后按顺序汇总。子任务不能互发消息或继续委派。指定不同文件名避免互相覆盖。
+Agent 任务或指令插入 `{{#start.document#}}` 或 `{{#sys.files#}}`，按实际节点 ID 与字段替换。两端都有五个开关。编辑文件 `edit` 和查看图片 `view_image` 默认开启，看图需要视觉模型。团队 `team` 默认关闭，开启后 `run_team` 可并行分派 1 至 3 个独立任务。子任务共享工作区，全部结束后按顺序汇总，不能互发消息或继续委派。指定不同文件名避免互相覆盖。
 
-本机 Agent 使用 data.execution.environment = local。省略 local_tools.terminal 时，挂载技能会开启本机终端，移除最后一个技能会关闭。需要使用本机命令且没有技能时，设置 local_tools 为 {"terminal":true}。设为 false 可仅保留已挂载技能的 read_file。每次执行本机命令都需用户确认。本机设置不控制平台沙盒。
+本机使用 `data.execution.environment = local` 和 `data.local_tools`。省略 `terminal` 或 `read_file` 时，对应开关跟随技能，有技能时开启。可以分别覆盖，例如 `{"terminal":false,"read_file":true}`。桌面预览首次使用本机工作区需要授权，本机命令逐条确认。平台沙盒使用独立的 `data.sandbox_tools`，默认开终端、关读取文件。
 
-本机和沙盒按名称、描述和实际目录列出已选技能。模型需要时通过 read_file 或终端读取 SKILL.md，再按技能文档使用脚本与参考资料。沙盒挂载技能时，终端和读取文件至少开启一项。仅开启 read_file 可读取 /workspace 内的 UTF-8 文本。运行技能脚本还需要终端。输入变量在指令或任务中引用即可，运行时保留未引用的额外输入。
+两端只列出已选技能的名称、描述和目录。保留 `read_file` 或终端按需读取 SKILL.md。执行技能脚本需要终端。读取文件支持工作区内的 UTF-8 文本，本机还可读取已选技能文档。编辑文件限本轮输出或临时目录，使用相对路径生成交付文件，再通过工具返回的路径读取。输入变量在指令或任务中引用即可，运行时保留未引用的额外输入。
 
-沙盒终端每次执行一条前台命令，超时取节点剩余时间、平台策略和请求时限的最小值。stdout 和 stderr 分别超过 4 KiB 时查看对应的 stdout_capture.path 或 stderr_capture.path。truncated 为真表示平台只采集到前缀。预计日志很大时直接重定向到临时目录，再分段查看。
+终端每次执行一条前台命令。stdout 和 stderr 分别超过 4 KiB 时，若临时目录可写，查看对应的 stdout_capture.path 或 stderr_capture.path。truncated 为真表示采集不完整。预计日志很大时直接重定向到临时目录，再分段查看。
 
 用 `exec_command` 指定 command，可选 cwd 和 timeout_seconds。用 `apply_patch` 提供 path、new_text 创建 UTF-8 文件，修改时附加唯一匹配的 old_text。运行时会告知具体输出目录，临时文件放 temp，输入文件保留原件。图片和文档都能作为后续节点的变量。Office 预览显示文字，完整排版请下载原件。
 
