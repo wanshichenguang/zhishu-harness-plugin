@@ -12,7 +12,8 @@ import { previewEvidence } from './evidence.js'
 import { agentNodeSchema } from './workflow-agent.ts'
 import { withMcp } from './mcp.js'
 import { runLocalCode } from './local-code.js'
-import { localAgentTools } from './local-workspace.js'
+import { agentGuidance, agentTask, agentEnvironment } from './workflow-agent-prompt.ts'
+import { localAgentTools, localRuntimeInfo, skillInfo } from './local-workspace.js'
 import { workflowCodeEnvironment } from './workflow-node-registry.ts'
 import { previewWorkspace } from './workspace.js'
 import { previewFiles, fileLimit } from './preview-files.js'
@@ -119,65 +120,64 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
       })
     }
     const local=node.execution.environment==='local'
-    let localInstructions, directory
+    let skills=[],directory,runtime
     const visual=grant.catalog.find(row=>row.id===node.model.name)?.input?.includes('image')
     const useCommands=!visual && delivery.hasImages(inputs)
     if (useCommands && !(local ? node.resources.skill.length : node.sandbox_tools.terminal)) {
       throw new Error('当前模型不支持图片，请选择视觉模型或启用命令处理图片')
     }
     if(local && node.resources.skill.length) {
-      const {instructions,host}=await localTools(node,available,signal,trace)
-      localInstructions=instructions
-      directory=await delivery.agent(inputs,host,null,signal)
-    } else if(!local && sandboxToolDefinitions.some(tool=>sandboxToolEnabled(node.sandbox_tools,tool.name))) {
-      directory=await delivery.agent(inputs,null,workspace,signal)
-      workspace.bind(node,available,signal,directory,visual)
+      const selected=await localTools(node,available,signal,trace)
+      skills=selected.skills
+      runtime=localRuntimeInfo()
+      directory=await delivery.agent(inputs,selected.host,null,signal)
+    } else if(!local) {
+      skills=node.resources.skill.map(key=>{
+        const item=resource(key)
+        if (item.kind!=='skill') throw new Error('请选择已安装的技能')
+        return skillInfo(item,'/workspace/skills/'+node.skill_assets[key].id)
+      })
+      if(sandboxToolDefinitions.some(tool=>sandboxToolEnabled(node.sandbox_tools,tool.name) && (visual || tool.name!=='view_image'))) {
+        directory=await delivery.agent(inputs,null,workspace,signal)
+        workspace.bind(node,available,signal,directory,visual)
+        runtime=await workspace.runtime(signal)
+      }
     }
     const pictures=visual?delivery.images(inputs):[]
-    const fileInstructions=[
-      directory?.instructions,
-      useCommands && 'You cannot see image pixels. Process images with '+(local?'run_command':'exec_command')+'.',
-      !directory && delivery.hasFiles(inputs) && 'Non-image file inputs contain metadata only. Use extracted text for their contents.',
-    ].filter(Boolean).join('\n')
+    const writable=local || node.sandbox_tools.terminal || node.sandbox_tools.edit
+    const environment=agentEnvironment({
+      remote:!local,runtime,skills,hasFiles:delivery.hasFiles(inputs),imageFilesOnly:useCommands,
+      approval:local,commands:available.has(local?'run_command':'exec_command'),reader:available.has('read_file'),
+      cwd:directory?.cwd,delivery:writable?directory?.output:undefined,scratch:writable?directory?.scratch:undefined,
+      readOnly:directory?.readOnly,
+    })
     if (!local && node.sandbox_tools.team) {
       const childTools=new Map(available)
       trace.subtasks=[]
       const run=async(task,lifetime)=>{
         const childTrace={}
         trace.subtasks.push(childTrace)
-        const answer=await agentLoop(node,inputs,grant,request,resource,lifetime,undefined,childTools,
-          [],childTrace,refs,localInstructions,pictures,fileInstructions,task)
+        const answer=await agentLoop(node,inputs,grant,request,lifetime,undefined,childTools,
+          [],childTrace,refs,environment,pictures,task)
         return answer.text
       }
       available.set(sandboxTeamTool.name,{definition:sandboxTeamTool,label:sandboxTeamTool.name,
         call:async args=>({structuredContent:await runSandboxTeam(args,signal,run)})})
     }
-    const result=await agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs,localInstructions,
-      pictures,fileInstructions)
+    const result=await agentLoop(node, inputs, grant, request, signal, chunk, available, history,trace,refs,environment,pictures)
     const files=directory ? await directory.collect() : []
     return {...result,files,images:files.filter(file=>file.mediaType.startsWith('image/'))}
   })
 }
 
-async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs,localInstructions,pictures,fileInstructions,task) {
-  const { skill, knowledge = [] } = node.resources
-  const render = text => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference) => {
-    const mapping = node.variables?.find(item => item.value_selector.join('.') === reference)
-    if (!mapping || inputs[mapping.variable] === undefined) throw new Error('缺少输入变量：' + reference)
-    const value = inputs[mapping.variable]
-    return typeof value === 'string' ? value : JSON.stringify(value)
-  })
+async function agentLoop(node, inputs, grant, request, signal, chunk, available, history,trace,refs,environment,pictures,task) {
+  const { knowledge = [] } = node.resources
+  const prompt=agentTask(task===undefined?node:{...node,task}, inputs, task!==undefined)
   const tools = [...available.values()].map(tool => tool.definition)
   if (knowledge.length) tools.push({ name: 'knowledge_search', description: 'Search the selected knowledge bases.',
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false } })
-  const instructions = localInstructions ?? skill.map(key => {
-    const item = resource(key)
-    if (item.kind !== 'skill') throw new Error('请选择已安装的技能')
-    return 'Skill directory: /workspace/skills/' + node.skill_assets[key].id + '\n' + item.content
-  })
-  const system = [render(node.instructions ?? ''), ...instructions, fileInstructions,
-    knowledge.length && refs ? citationRule : ''].filter(Boolean).join('\n\n')
-  const messages = [{ role: 'user', content: [{ type: 'text', text: (task??render(node.task)) + '\n' + JSON.stringify(inputs) },...pictures] }]
+  const system = [agentGuidance, prompt.system, knowledge.length && refs ? citationRule : ''].filter(Boolean).join('\n\n')
+  const messages = [{ role: 'user', content: [{ type: 'text', text: prompt.text + '\n\n' + environment },...pictures] }]
   let imageSize=pictures.reduce((sum,image)=>sum+image.url.length,0)
   const loggedMessages = () => imageSize ? messages.map(message=>({...message,
     content:message.content.map(block=>block.type==='workflow-image'?{type:block.type}:block)})) : messages
@@ -318,7 +318,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       cwd:host.cwd,skills:records.map(row=>row.name),
     },abort)
     if(!ok)throw new Error('已拒绝本机技能访问')
-    return {host,instructions:await localAgentTools({...host,approve,signal:abort,outputBytes},records,available)}
+    return {host,skills:await localAgentTools({...host,approve,signal:abort,outputBytes},records,available)}
   }
   let size = 0
   const event = (name, data) => {

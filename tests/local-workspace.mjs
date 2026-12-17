@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
+import {mkdtempSync, mkdirSync, writeFileSync, symlinkSync, linkSync, unlinkSync, rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path'
-import {localAgentTools} from '../src/runtime/local-workspace.js'
+import {localAgentTools,localRuntimeInfo,skillInfo} from '../src/runtime/local-workspace.js'
 
 const cwd=resolve('workspace')
-const outside=join(dirname(cwd),'elsewhere')
+const outside=mkdtempSync(join(tmpdir(),'zhishu-selected-'))
 const skillPath=join(outside,'selected','SKILL.md')
-const records=[{kind:'skill',name:'selected',content:'Use the selected skill',skillPath}]
+const manifest='\uFEFF---\r\nname: "selected"\r\ndescription: >-\r\n  Read only\r\n  when needed.\r\n---\r\n# Detailed instructions'
+const records=[{kind:'skill',name:'Resource title',resource:{slug:'alias',description:'Marketplace summary'},content:manifest,skillPath}]
 const session={id:'test',header:{cwd}}
 const controller=new AbortController()
 const calls=[],decisions=[]
@@ -48,14 +51,41 @@ assert.equal(tools.size,0)
 await assert.rejects(localAgentTools(params,[{...records[0],skillPath:undefined}],tools),/技能/)
 await assert.rejects(localAgentTools({...params,cwd:outside},records,tools),/工作区/)
 await assert.rejects(localAgentTools({...params,ctx:{get:()=>undefined}},records,tools),/终端/)
-const instructions=await localAgentTools(params,records,tools)
-assert(instructions[0].includes(dirname(skillPath)))
-assert(instructions[0].includes(records[0].content))
+const summary={name:'selected',description:'Read only when needed.',directory:dirname(skillPath)}
+assert.deepEqual(await localAgentTools(params,records,tools),[summary])
+assert.deepEqual(skillInfo(records[0],'/workspace/skills/id'),{...summary,directory:'/workspace/skills/id'})
+assert.deepEqual(skillInfo({name:'legacy',content:'Do not load this body'},'/legacy'),
+  {name:'legacy',description:'',directory:'/legacy'})
+const runtime=localRuntimeInfo()
+assert.equal(runtime.hostNode,process.versions.node)
+assert.equal(runtime.shell,process.platform==='win32'?'PowerShell':'Bash')
+assert.equal(runtime.architecture,process.arch)
+assert.equal(calls.length,0)
+assert.equal(decisions.length,0)
 const read=path=>tools.get('read_file').call({path})
 assert.deepEqual(await read('file.txt'),{structuredContent:{text:'测试内容'}})
-for(const path of ['../outside.md','link','.env',skillPath]){
+for(const path of ['../outside.md','link','.env',join(outside,'other','SKILL.md')]){
   await assert.rejects(read(path),/工作区/)
 }
+try {
+  const references=join(dirname(skillPath),'references')
+  const manual=join(references,'guide','intro.md')
+  mkdirSync(dirname(manual),{recursive:true})
+  writeFileSync(skillPath,manifest)
+  writeFileSync(manual,'说明')
+  assert.match((await read(skillPath)).structuredContent.text,/# Detailed instructions/)
+  assert.equal((await read(manual)).structuredContent.text,'说明')
+  writeFileSync(join(dirname(skillPath),'private.txt'),'private')
+  writeFileSync(join(references,'secret.txt'),'secret')
+  writeFileSync(join(outside,'outside.md'),'outside')
+  linkSync(join(outside,'outside.md'),join(references,'hardlink.md'))
+  const redirect=join(references,'redirect')
+  symlinkSync(outside,redirect,'junction')
+  try {
+    for(const path of [join(references,'secret.txt'),join(dirname(skillPath),'private.txt'),join(references,'hardlink.md'),
+      join(redirect,'outside.md'),references+sep+'..'+sep+'SKILL.md']) await assert.rejects(read(path),/技能/)
+  }finally{unlinkSync(redirect)}
+}finally{rmSync(outside,{recursive:true,force:true})}
 const run=(command,registry=tools)=>registry.get('run_command').call({command})
 await assert.rejects(tools.get('run_command').call({command:'pwd',cwd:outside}))
 consent=false

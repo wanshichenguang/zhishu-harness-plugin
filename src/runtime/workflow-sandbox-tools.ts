@@ -1,7 +1,9 @@
 /** File and command tools shared by hosted runs and the desktop's platform sandbox. */
+import { randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
 import { z } from 'zod'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { commandResultSchema } from './sandbox-transport.ts'
 
 /** Defaults apply only in platform sandboxes. They never grant local file or shell access. */
 export const sandboxToolsSchema = z.object({
@@ -15,13 +17,62 @@ export interface SandboxIO<Image> {
   cwd: string
   command(command: string, signal: AbortSignal, cwd?: string, timeoutSeconds?: number): Promise<JsonValue>
   read(path: string, signal: AbortSignal): Promise<string>
-  patch(path: string, content: string, original: string | null, signal: AbortSignal): Promise<void>
+  patch(path: string, content: string | Buffer, original: string | null, signal: AbortSignal): Promise<void>
   image(path: string, signal: AbortSignal): Promise<Image>
+}
+
+/**
+ * Keep short command output inline. Save larger captures byte-for-byte outside deliverables.
+ * @param command - validated sandbox result, possibly already truncated by the platform.
+ * @param io - node output directory and conditional file writer, independent of command cwd.
+ * @param signal - node lifetime, including any writes after command completion.
+ * @returns command outcome with a bounded preview and confirmed capture paths.
+ */
+export async function sandboxCommandOutput(command: z.output<typeof commandResultSchema>,
+  io: Pick<SandboxIO<unknown>, 'cwd' | 'patch'>, signal: AbortSignal): Promise<JsonValue> {
+  const { timed_out, cancelled, truncated } = command
+  const result: Record<string, JsonValue> = { exitCode: command.exit_code }
+  if (timed_out || cancelled) {
+    Object.assign(result, { timed_out, cancelled, error: cancelled ? 'Command cancelled' : 'Command timed out' })
+  }
+  if (truncated) {
+    result.truncated = true
+    result.warning = 'The platform truncated output. Only captured prefixes are available, including in saved files.'
+  }
+  for (const stream of ['stdout', 'stderr'] as const) {
+    const bytes = Buffer.from(command[stream], 'base64')
+    if (bytes.length <= 4096) {
+      result[stream] = bytes.toString('utf8')
+      continue
+    }
+    const head = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(0, 1024), { stream: true })
+    let tail = bytes.length - 1024
+    while (tail < bytes.length && (bytes[tail]! & 0xc0) === 0x80) tail++
+    result[stream] = head + '\n…\n' + bytes.toString('utf8', tail)
+    result.truncated = truncated
+    const capture: Record<string, JsonValue> = { bytes: bytes.length }
+    result[stream + '_capture'] = capture
+    if (!io.cwd.startsWith('/workspace/outputs/') || posix.resolve(io.cwd) !== io.cwd) {
+      capture.error = 'Temporary directory unavailable'
+      continue
+    }
+    const path = io.cwd.replace('/outputs/', '/temp/') + '/' + randomUUID() + '.' + stream + '.log'
+    try {
+      await io.patch(path, bytes, null, signal)
+    } catch {
+      // A failed or uncertain file write must not discard the command outcome or replay the command.
+      signal.throwIfAborted()
+      capture.error = 'Could not confirm saving this capture. Only the preview is available.'
+      continue
+    }
+    capture.path = path
+  }
+  return result
 }
 
 /** Public tool names available to the task model. */
 export const sandboxToolDefinitions = [
-  { name: 'exec_command', description: 'Run one foreground Bash command in the sandbox. Optionally choose a workspace cwd and a shorter timeout in seconds.',
+  { name: 'exec_command', description: 'Run one foreground Bash command in the sandbox. Optionally choose a workspace cwd and a shorter timeout in seconds. Long streams return a preview. Inspect stdout_capture.path or stderr_capture.path with shell commands. If truncated, only prefixes were captured.',
     parameters: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string' },
       timeout_seconds: { type: 'integer', minimum: 1, maximum: 86400 } }, required: ['command'] } },
   { name: 'apply_patch', description: 'Create or update one UTF-8 file. To create it, omit old_text and pass all text in new_text. To edit, replace one exact, unique old_text with new_text. Use a relative path for a deliverable.',

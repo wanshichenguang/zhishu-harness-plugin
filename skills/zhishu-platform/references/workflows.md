@@ -50,6 +50,10 @@
 
 Agent 任务或指令插入 `{{#start.document#}}` 或 `{{#sys.files#}}`，按实际节点 ID 与字段替换。平台沙盒无需挂载技能。用 `sandbox_tools` 选择工具，未填写的字段使用默认值。终端 `terminal`、修改文件 `edit` 和看图 `view_image` 默认开启，`read_file`、`team` 默认关闭。看图需要视觉模型。每次 run_team 并行处理 1 至 3 个独立任务，子任务共享沙盒且不能继续委派。指定不同文件名避免互相覆盖。
 
+本机和沙盒按名称、描述和实际目录列出已选技能。模型需要时通过 read_file 或终端读取 SKILL.md，再按技能文档使用脚本与参考资料。沙盒挂载技能时，终端和读取文本至少要开启一项。输入变量在指令或任务中引用即可，运行时保留未引用的额外输入。
+
+沙盒终端每次执行一条前台命令，超时取节点剩余时间、平台策略和请求时限的最小值。stdout 和 stderr 分别超过 4 KiB 时查看对应的 stdout_capture.path 或 stderr_capture.path。truncated 为真表示平台只采集到前缀。预计日志很大时直接重定向到临时目录，再分段查看。托管端 platform_request 仅用于 GET /storage 查询个人知识库存储额度。
+
 用 `exec_command` 指定 command，可选 cwd 和 timeout_seconds。用 `apply_patch` 提供 path、new_text 创建 UTF-8 文件，修改时附加唯一匹配的 old_text。运行时会告知具体输出目录，临时文件放 temp，输入文件保留原件。图片和文档都能作为后续节点的变量。Office 预览显示文字，完整排版请下载原件。
 
 例如代码节点的变量 docs 绑定 Agent 的 files，声明 count 为 number。以下代码适合小型 UTF-8 文本，读取二进制请改用相应库。平台代码环境独立，使用 data_base64 取文件内容。本地代码还可用 path。

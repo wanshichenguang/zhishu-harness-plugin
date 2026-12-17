@@ -1,6 +1,7 @@
+import { sandboxRuntime } from './workflow-agent-prompt.ts'
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
-import { executeSandboxTool, sandboxToolDefinitions, sandboxToolEnabled } from './workflow-sandbox-tools.ts'
+import { executeSandboxTool, sandboxCommandOutput, sandboxToolDefinitions, sandboxToolEnabled } from './workflow-sandbox-tools.ts'
 import { decodeFile, fileLimit, imageLimit, mime } from './preview-files.js'
 import { SandboxTransport, fileResult, commandResultSchema } from './sandbox-transport.ts'
 
@@ -12,6 +13,7 @@ export function previewWorkspace(request, runId) {
   const transport = new SandboxTransport((path, signal, body) =>
     request(path, body ? 'POST' : 'GET', body, signal), 'zhishu-preview:' + runId, 150, 10000)
   const staged = new Map()
+  let runtime
   function stage(ref, signal) {
     if (!staged.has(ref.id)) staged.set(ref.id, upload(ref, signal))
     return staged.get(ref.id)
@@ -32,6 +34,7 @@ export function previewWorkspace(request, runId) {
     }
   }
   return {
+    runtime:signal=>runtime??=sandboxRuntime(abort=>request('/sandboxes/runtime?conversation_id='+encodeURIComponent('zhishu-preview:'+runId),'GET',undefined,abort),signal),
     release: () => transport.release(),
     async write(path, bytes, signal) {
       fileResult(await transport.execute({kind:'file',action:'write',path:'/workspace/'+path,
@@ -78,9 +81,7 @@ export function previewWorkspace(request, runId) {
           const result=commandResultSchema.parse(await transport.execute({
             kind:'command',argv:['bash','-c',command],cwd,timeout_seconds,
           },abort))
-          if (result.cancelled || result.timed_out || result.truncated) throw new Error('沙盒执行被取消、超时或结果过长')
-          return {exitCode:result.exit_code, stdout:Buffer.from(result.stdout,'base64').toString('utf8'),
-            stderr:Buffer.from(result.stderr,'base64').toString('utf8')}
+          return sandboxCommandOutput(result,io,abort)
         },
       }
       for (const definition of sandboxToolDefinitions) {

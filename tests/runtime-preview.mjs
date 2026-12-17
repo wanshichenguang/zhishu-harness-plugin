@@ -160,9 +160,13 @@ try {
     if(messages.at(-1).role==='user'){
       const [content,image]=messages.at(-1).content
       assert.equal(image.url,'data:image/png;base64,'+png)
-      const source=JSON.parse(content.text.split('\n').at(-1))['start.notes'][0].path
+      const source=JSON.parse(content.text.split('\n')[0].split('] ')[1])[0].path
       assert.equal(readFileSync(join(folder,source),'utf8'),'原文')
-      destination=join(folder,system.match(/outputs\/[\da-f-]+\/[\da-f-]+/)[0],'成果.csv')
+      assert.match(content.text,/Handle files/)
+      assert.doesNotMatch(system+content.text,/Process files|\[object Object\]/)
+      assert.equal(content.text.split(source).length,2)
+      assert.doesNotMatch(messages.at(-1).content[0].text,/Workflow inputs:/)
+      destination=join(folder,content.text.match(/outputs\/[\da-f-]+\/[\da-f-]+/)[0],'成果.csv')
       yield {type:'tool-call-delta',name:'run_command',id:'write',argumentsDelta:'{"command":"generate"}'}
     }else yield {type:'text-delta',text:'created'}
   }})
@@ -264,6 +268,7 @@ try {
   let executions=0
   globalThis.fetch=async(url,{body})=>{
     const ok=data=>Response.json({code:0,data})
+    if (url.includes('/sandboxes/runtime?')) return ok({image:'test-image:v3',python:'3.12.14',node:'24.21.0',timezone:'Asia/Shanghai'})
     const args=JSON.parse(body)
     if(url.endsWith('/sandboxes/acquire'))return ok({id:sandboxId,pending:false,revision:1,
       desired_state:'running',observed_state:'running',policy:{command_seconds:10}})
@@ -293,6 +298,9 @@ try {
   }
   const callTool=(name,args,id=name)=>({type:'tool-call-delta',name,id,argumentsDelta:JSON.stringify(args)})
   adapter.prepareCall=async()=>({async *stream({messages,tools}){
+    assert.match(messages[0].content[0].text,/test-image:v3, Python 3.12.14, Node 24.21.0/)
+    assert.equal(messages[0].content[0].text.split('请生成文档').length,2)
+    assert.match(messages[0].content[0].text,/Asia\/Shanghai/)
     assert.deepEqual(tools.map(t=>t.name),['exec_command','apply_patch','view_image'])
     if(messages.length===1){
       yield callTool('exec_command',{command:'generate image',timeout_seconds:3})

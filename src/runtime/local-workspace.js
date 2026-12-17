@@ -1,17 +1,38 @@
 /** Only explicitly selected local skills receive access to the Harness workspace. */
-import { dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { parse } from 'yaml'
 import { z } from 'zod'
+import { selectedSkillText } from './skill-browser.js'
 
 const argument = z.string().min(1).max(16000).refine(value => value.trim() && !value.includes('\0'))
 const sensitive = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.ssh|\.aws|\.gnupg|\.git|\.npmrc|\.netrc|id_rsa|id_ed25519|[^\\/]*\.(?:key|pem|pfx|p12|jks|kdbx))(?:$|[\\/])/i
 
-/** Return model instructions alongside the two tool definitions, scoped to this Agent invocation. */
+const interpreter = process.platform === 'win32' ? 'PowerShell' : 'Bash'
+
+/** Only the manifest identity is visible before the model asks to read the selected skill. */
+export function skillInfo(record,directory) {
+  const header=/^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(record.content??'')
+  const meta=header ? parse(header[1],{maxAliasCount:0,logLevel:'error'}) : undefined
+  const name=z.string().trim().min(1).max(120).parse(meta?.name??record.resource?.slug??record.name)
+  const description=z.string().trim().max(2000).parse(meta?.description??record.resource?.description??record.description??'')
+  return {name,description,directory}
+}
+
+/** Report host facts without launching the shell or inferring the version of any guest executable. */
+export function localRuntimeInfo() {
+  const platform=({win32:'Windows',darwin:'macOS',linux:'Linux'})[process.platform]??process.platform
+  return {platform,shell:interpreter,architecture:process.arch,hostNode:process.versions.node}
+}
+
+/** Return selected skill metadata alongside the two tool definitions, scoped to this Agent invocation. */
 export async function localAgentTools({ctx,cwd,session,approve,signal,outputBytes}, records, available) {
   if (!records.length) return []
   signal.throwIfAborted()
-  const instructions = records.map(({kind,skillPath,content}) => {
-    if (kind !== 'skill' || !skillPath || !isAbsolute(skillPath)) throw Error('请重新安装选中的本机技能')
-    return 'Skill directory: ' + dirname(skillPath) + '\n' + content
+  const skills = records.map(record => {
+    const {kind,skillPath}=record
+    if (kind !== 'skill' || !skillPath || !isAbsolute(skillPath) || basename(skillPath).toLowerCase()!=='skill.md')
+      throw Error('请重新安装选中的本机技能')
+    return skillInfo(record,dirname(skillPath))
   })
   const fs = ctx.get('fs'), shell = ctx.get('shell'), policies = ctx.get('sandboxPolicy')
   if (!cwd || !isAbsolute(cwd) || !approve)throw Error('本机技能需要工作目录与授权')
@@ -46,7 +67,18 @@ export async function localAgentTools({ctx,cwd,session,approve,signal,outputByte
     }})
   }
 
-  bind('read_file','Read a UTF-8 text file within the current local workspace.','path',async path => {
+  bind('read_file','Read a UTF-8 file in the workspace, or the absolute path of a selected skill’s SKILL.md or references/ document.','path',async path => {
+    if (isAbsolute(path)) {
+      const target=resolve(path)
+      const index=skills.findIndex(({directory})=>{
+        const child=relative(directory,target)
+        return child && !isAbsolute(child) && child!=='..' && !child.startsWith('..'+sep)
+      })
+      if (index!==-1) {
+        if (path.split(/[\\/]/).includes('..') || sensitive.test(path)) throw Error('请选择技能目录内的普通文本文件')
+        return {text:await selectedSkillText(records[index].skillPath,target,signal)}
+      }
+    }
     const file = await fs.resolve(path,{cwd:workdir,signal})
     if (!fs.contains(root,file) || sensitive.test(path) || sensitive.test(fs.processPath(file)))
       throw Error('请选择当前工作区内的普通文本文件')
@@ -56,7 +88,6 @@ export async function localAgentTools({ctx,cwd,session,approve,signal,outputByte
     return {text}
   })
 
-  const interpreter = process.platform === 'win32' ? 'PowerShell' : 'Bash'
   bind('run_command','Run one foreground '+interpreter+' command in the local workspace. Each command requires user approval.',
     'command',async command => {
       const initial = policy()
@@ -77,7 +108,7 @@ export async function localAgentTools({ctx,cwd,session,approve,signal,outputByte
       if (result.stdout.truncated || result.stderr.truncated) throw Error('本机命令输出过长，请缩小范围')
       return {exitCode:result.exitCode,stdout:result.stdout.text,stderr:result.stderr.text}
     })
-  return instructions
+  return skills
 }
 
 // Some desktop profiles expose process and sandbox services without a top-level shell.

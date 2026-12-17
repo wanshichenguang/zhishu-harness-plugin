@@ -2,7 +2,7 @@
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { PlatformError } from './errors.ts'
@@ -41,6 +41,24 @@ async function readText(path, signal, registeredEntry = false) {
   } finally {
     await handle.close()
   }
+}
+
+/** Allow only the selected, unpacked skill's entry and reference documents. */
+export async function selectedSkillText(entry, requested, signal) {
+  const root=dirname(entry)
+  const parts=relative(root,requested).split(sep)
+  if (parts.length===1 && parts[0].toLowerCase()==='skill.md') parts[0]=basename(entry)
+  else if(parts.length<2 || parts[0]!=='references') throw unavailable()
+  if (!parts.every(visible) || !(await lstat(root)).isDirectory()) throw unavailable()
+  const base=await realpath(root)
+  let target=base
+  for (const part of parts) {
+    signal.throwIfAborted()
+    target=join(target,part)
+    if ((await lstat(target)).isSymbolicLink()) throw unavailable()
+  }
+  if (relative(target,await realpath(target))) throw unavailable()
+  return readText(target,signal)
 }
 
 // Flat .md skills share a parent with other skills and do not own their siblings.

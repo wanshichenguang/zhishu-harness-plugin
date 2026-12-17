@@ -231,15 +231,9 @@ export function previewFiles(run, graph, uploads, inputs, pool) {
       return {
         cwd:remote?'/workspace/'+outputs:root,
         prepare:()=>preparing??=initialize(),
-        instructions:readOnly?'Workspace is read-only.':remote?[
-          'Your sandbox working directory is /workspace/'+outputs+'. Save deliverables here and temporary work in /workspace/'+temp+'/.',
-          'Resolve all relative paths from input metadata against /workspace, not the current directory. Keep original inputs and previous outputs unchanged.',
-          'The app collects this directory automatically. Do not print local paths or base64.',
-        ].join('\n'):[
-          'File paths are relative to your current workspace. Treat inputs and earlier outputs as read-only.',
-          'Save all deliverables in '+outputs+'/ and temporary work in '+temp+'/.',
-          'The app collects files from this delivery directory automatically. Do not print local paths or base64.',
-        ].join('\n'),
+        readOnly,
+        output:readOnly?undefined:remote?'/workspace/'+outputs:outputs+'/',
+        scratch:readOnly?undefined:remote?'/workspace/'+temp:temp+'/',
         async collect() {
           if (readOnly || !preparing) return []
           await preparing
