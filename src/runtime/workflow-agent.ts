@@ -23,5 +23,8 @@ export const agentNodeSchema = z.object({
     workflow_id: z.uuid() })).optional(),
 }).loose().superRefine((node, ctx) => {
   if (node.mode) ctx.addIssue({ code: 'custom', message: 'Workflow Agents do not use chat modes; remove mode' })
+  if (node.execution.environment === 'sandbox' && node.resources.skill.length && !node.sandbox_tools.terminal && !node.sandbox_tools.read_file) {
+    ctx.addIssue({ code: 'custom', message: '使用技能需要开启终端或读取文件工具' })
+  }
   if (node.execution.environment === 'sandbox' && node.execution.sandbox !== 'platform') ctx.addIssue({ code: 'custom', message: 'Only platform sandbox is available' })
 })

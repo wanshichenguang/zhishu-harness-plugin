@@ -51,7 +51,7 @@ export function issueField(issue: AnyIssue, node: EditorNode | undefined): strin
     case 'query-required': return 'query'
     case 'dataset-required': return 'datasets'
     case 'branch-unconnected': return 'next'
-    case 'local-only': return 'execution'
+    case 'local-only': case 'sandbox-skill-reader-required': return 'execution'
     default: return undefined
   }
 }

@@ -33,6 +33,10 @@ var varType = (value, fallback = "any") => typeof value === "string" && (VALUE_T
 var named = (names) => () => names.map(([name2, type]) => ({ name: name2, type }));
 var fileOutputs = named([["files", "array[file]"], ["images", "array[file]"]]);
 var sandboxTools = { terminal: true, edit: true, view_image: true, read_file: false, team: false };
+function skillNeedsReader(data) {
+  const tools = record(data.sandbox_tools);
+  return record(data.execution).environment === "sandbox" && tools.terminal === false && tools.read_file !== true && list(record(data.resources).skill).length > 0;
+}
 var nothing = () => [];
 var declared = (data) => list(data.variables).map((item) => record(item));
 var duplicates = (names) => new Set(names).size !== names.length;
@@ -386,6 +390,7 @@ var nodeSpecs = {
     validate: (data) => [
       ...model(data) ? [] : ["model-required"],
       ...string(data.task).trim() ? [] : ["task-required"],
+      ...skillNeedsReader(data) ? ["sandbox-skill-reader-required"] : [],
       ...nameIssues(declared(data).map((item) => string(item.variable)))
     ]
   }
@@ -2721,6 +2726,9 @@ var agentNodeSchema = z15.object({
   })).optional()
 }).loose().superRefine((node2, ctx) => {
   if (node2.mode) ctx.addIssue({ code: "custom", message: "Workflow Agents do not use chat modes; remove mode" });
+  if (node2.execution.environment === "sandbox" && node2.resources.skill.length && !node2.sandbox_tools.terminal && !node2.sandbox_tools.read_file) {
+    ctx.addIssue({ code: "custom", message: "\u4F7F\u7528\u6280\u80FD\u9700\u8981\u5F00\u542F\u7EC8\u7AEF\u6216\u8BFB\u53D6\u6587\u4EF6\u5DE5\u5177" });
+  }
   if (node2.execution.environment === "sandbox" && node2.execution.sandbox !== "platform") ctx.addIssue({ code: "custom", message: "Only platform sandbox is available" });
 });
 

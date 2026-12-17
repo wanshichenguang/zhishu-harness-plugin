@@ -4,7 +4,7 @@ import type { Json, NodeData, Selector, VarType, VariableDescriptor } from './ty
 /** Problems a node definition finds in its own configuration; the checklist adds graph-level ones. */
 export type NodeIssue = 'model-required' | 'prompt-required' | 'code-required' | 'outputs-required' | 'name-invalid' | 'name-duplicate'
   | 'url-required' | 'api-key-required' | 'template-required' | 'condition-required' | 'variables-required' | 'assignments-required'
-  | 'iterator-required' | 'iteration-output-required' | 'loop-count-invalid' | 'task-required' | 'file-required' | 'vision-required'
+  | 'iterator-required' | 'iteration-output-required' | 'loop-count-invalid' | 'task-required' | 'sandbox-skill-reader-required' | 'file-required' | 'vision-required'
   | 'answer-required' | 'memory-window-invalid' | 'query-required' | 'dataset-required'
 
 /** Groups in the node picker, as Dify's block classifications. */
@@ -89,6 +89,16 @@ const named = (names: [string, VarType][]) => (): VariableDescriptor[] => names.
 const fileOutputs = named([['files', 'array[file]'], ['images', 'array[file]']])
 /** Sandbox tool selection for a fresh node and for drafts saved before the controls existed. */
 export const sandboxTools = { terminal:true, edit:true, view_image:true, read_file:false, team:false } as const
+/**
+ * Check whether the selected skills have a tool for reading their instructions.
+ * @param data - current Agent settings.
+ * @returns true when both sandbox readers are unavailable.
+ */
+export function skillNeedsReader(data: NodeData): boolean {
+  const tools = record(data.sandbox_tools)
+  return record(data.execution).environment === 'sandbox' && tools.terminal === false && tools.read_file !== true
+    && list(record(data.resources).skill).length > 0
+}
 const nothing = () => []
 const declared = (data: NodeData) => list(data.variables).map(item => record(item))
 const duplicates = (names: string[]) => new Set(names).size !== names.length
@@ -260,6 +270,7 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
     outputs: () => [{ name: 'text', type: 'string' }, ...fileOutputs()],
     references: data => [...mappings(data.variables), ...textReferences(data.task, data.instructions)],
     validate: data => [...model(data) ? [] : ['model-required' as const], ...string(data.task).trim() ? [] : ['task-required' as const],
+      ...skillNeedsReader(data) ? ['sandbox-skill-reader-required' as const] : [],
       ...nameIssues(declared(data).map(item => string(item.variable)))] },
 }
 

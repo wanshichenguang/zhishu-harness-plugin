@@ -11,7 +11,7 @@ import type { EditorKey } from './locales.ts'
 import type { Json, VarType } from './types.ts'
 import { availableVariables, firstVariable, isChat, selectorType } from './variables.ts'
 import { text } from './values.ts'
-import { sandboxTools } from './specs.ts'
+import { sandboxTools, skillNeedsReader } from './specs.ts'
 
 const record = (value: unknown): Record<string, Json> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, Json> : {}
 const list = <T,>(value: unknown): T[] => Array.isArray(value) ? value as T[] : []
@@ -828,6 +828,7 @@ function AgentPanel() {
       {record(node.data.execution).environment === 'sandbox'
         ? <SandboxTools/>
         : <p className={css.hint}>{t('agentExecutionHint')}</p>}
+      {skillNeedsReader(node.data) && <p role="alert" className={css.issue}>{t('issue.sandbox-skill-reader-required')}</p>}
     </Section>
   </>
 }
