@@ -172,7 +172,7 @@ try {
     data:{type:'knowledge-retrieval', title:id, dataset_ids:['12'], query_variable_selector:selector,
       retrieval_mode:'multiple', multiple_retrieval_config:{}, metadata_filtering_mode:'disabled'} })
   graph.nodes.push(lookup('raw', ['sys','query']), lookup('rewritten', ['llm','text']),
-    {id:'merge',type:'custom',position:{x:600,y:200},data:{type:'code',title:'Merge',code_language:'python3',
+    {id:'merge',type:'custom',position:{x:600,y:200},data:{type:'code',title:'Merge',code_language:'python3',dsh:{execution:'sandbox'},
       code:'def main(raw, rewritten):\n    return {"result": raw[0]["content"] + rewritten[0]["content"]}',
       outputs:{result:{type:'string'}}, variables:['raw','rewritten'].map(variable => ({variable,value_selector:[variable,'result']}))}})
   graph.nodes.find(n=>n.id==='answer').data.answer = '{{#merge.result#}}'

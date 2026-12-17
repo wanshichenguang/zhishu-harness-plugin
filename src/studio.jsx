@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowLeft, Download, Upload, Save, Undo2, Redo2, Play, Square, History, CloudUpload, Plus, Trash2, ChevronRight, Settings2, Braces, MessageSquare, X, Copy, Share2 } from 'lucide-react'
 import { WorkflowEditor } from './editor/WorkflowEditor.tsx'
 import { EditorStore, documentScope, savedDocument } from './editor/store.ts'
@@ -10,7 +10,7 @@ import { ConversationPanel } from './editor/ConversationPanel.tsx'
 import { CardMenu, MenuItemButton, Modal, MarkdownText } from './controls.jsx'
 import { DependencyDialog, PublicationItems } from './dependencies.jsx'
 import {ResourcePager,useResourcePage} from './resource-pager.jsx'
-import { call,studio } from './requests.js'
+import { call,studio, CurrentSession } from './requests.js'
 import { RunLogs, RunLogDialog } from './logs.jsx'
 import './studio.css'
 import { Chat, useChat, outputText } from './chat.jsx'
@@ -47,6 +47,7 @@ function IconPicker({ app, t, close, save }) {
 }
 
 function Editor({ initial, hosted, catalog, et, t, leave, published }) {
+  const sessionId=useContext(CurrentSession)
   const [store] = useState(() => new EditorStore(initial.document))
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const doc = snapshot.document
@@ -143,7 +144,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
     const chatting = !node && doc.app.mode === 'advanced-chat'
     const history = chatting ? chat.turns.map((turn,i) => i===chat.turns.length-1 && !single ? {...turn,...current} : turn)
       .filter(turn=>turn.state==='succeeded').slice(-100).map(turn=>({query:turn.query,answer:turn.text})) : []
-    const guid = await studio('debug', { ...await save(), inputs, node, pool, files, history, conversation:chatting?chat.session:undefined })
+    const guid = await studio('debug', { ...await save(), inputs, node, pool, files, history, sessionId:sessionId(), conversation:chatting?chat.session:undefined })
     if (chatting) {
       chat.begin(inputs['sys.query'],single ? {} : current)
       setQuery(inputs['sys.query'])
@@ -288,7 +289,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
       <Icon icon={History} label={t('versions')} onClick={() => action(async () => {
         history(await studio('versions', { id })); show('versions')
       })}/>
-      <ChecklistButton store={store} platform t={et}/>
+      <ChecklistButton store={store} t={et}/>
       <button onClick={() => selectPanel('preview')}><Play size={14}/>{t('preview')}</button>
       <button className="zs-primary" onClick={() => { setAccess(liveVersion?'owner':'local'); setShare(!liveVersion); show('publish') }}><CloudUpload size={15}/>{t('publish')}</button>
     </div>
@@ -353,6 +354,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
         {!liveVersion&&<option value="signed-in">{t('publicApp')}</option>}
       </select>
         {access!=='local'&&<div className="zs-share-choice">
+          <p>{et('hostedExecution')}</p>
           {liveVersion&&<small>{t('hostPublishHint')}</small>}
           <strong>{t('templateScope')}</strong>
           <label><input type="checkbox" disabled={busy} checked={share} onChange={e=>setShare(e.target.checked)}/>{t('shareTemplate')}</label>

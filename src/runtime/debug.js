@@ -11,6 +11,9 @@ import { searchKnowledge } from './workflow-knowledge.ts'
 import { previewEvidence } from './evidence.js'
 import { agentNodeSchema } from './workflow-agent.ts'
 import { withMcp } from './mcp.js'
+import { runLocalCode } from './local-code.js'
+import { localAgentTools } from './local-workspace.js'
+import { workflowCodeEnvironment } from './workflow-node-registry.ts'
 import { previewWorkspace } from './workspace.js'
 import { SandboxUncertainError } from './sandbox-transport.ts'
 
@@ -79,11 +82,11 @@ async function model(grant, payload, signal, chunk, images) {
   return result
 }
 
-async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history, trace, refs) {
+async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history, trace, refs, localTools) {
   const { tool, mcp, workflow } = node.resources
   if (node.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node.timeout_seconds * 1000)])
-  return withMcp(mcp, resource, grant, request, signal, available => {
+  return withMcp(mcp, resource, grant, request, signal, async available => {
     for (const [i,key] of tool.entries()) {
       const name = 'http_tool_' + (i + 1)
       available.set(name,bindHttp(resource(key), name, signal, outputBytes))
@@ -111,12 +114,17 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
         call:async args=>({ structuredContent:await nested(key, doc, args, signal) }),
       })
     }
-    workspace.bind(node.resources.skill.map(key => node.skill_assets[key]), available, signal)
-    return agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs)
+    const local=node.execution.environment==='local'
+    let localInstructions
+    if (node.resources.skill.length) {
+      if(local) localInstructions=await localTools(node,available,signal,trace)
+      else workspace.bind(node.resources.skill.map(key => node.skill_assets[key]), available, signal)
+    }
+    return agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs,localInstructions)
   })
 }
 
-async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs) {
+async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs,localInstructions) {
   const { skill, knowledge = [] } = node.resources
   const render = text => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference) => {
     const mapping = node.variables?.find(item => item.value_selector.join('.') === reference)
@@ -127,7 +135,7 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
   const tools = [...available.values()].map(tool => tool.definition)
   if (knowledge.length) tools.push({ name: 'knowledge_search', description: 'Search the selected knowledge bases.',
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false } })
-  const instructions = skill.map(key => {
+  const instructions = localInstructions ?? skill.map(key => {
     const item = resource(key)
     if (item.kind !== 'skill') throw new Error('请选择已安装的技能')
     return 'Skill directory: /workspace/skills/' + node.skill_assets[key].id + '\n' + item.content
@@ -219,8 +227,9 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
     images.set('dsh-file:' + path,file)
     return {path,name:file.name,type:'image',mime_type:file.mediaType,size:Buffer.byteLength(file.data,'base64')}
   })
-  const source = await attachSkills(local.id, platformWorkflowSource(workflowEngineSource(local.document)))
-  const graph = args.node ? workflowNodeGraph(source, args.node, false) : workflowGraph(source, inputs, false)
+  const source = await attachSkills(local.id, platformWorkflowSource(workflowEngineSource(local.document), false), args.node)
+  // Local calls are gated when reached, including expanded children and Agent-selected workflows.
+  const graph = args.node ? workflowNodeGraph(source, args.node, true) : workflowGraph(source, inputs, true)
   const active = [...runs.values()].filter(entry => entry.result.state === 'running')
   if (active.length >= 4) throw new Error('已有四个预览任务运行中')
   for (const [id, entry] of runs) {
@@ -244,18 +253,31 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   runs.set(id, { draft:local.id, hash:local.hash, controller, result, events, approvals, listeners })
   function approve(label, args, lifetime) {
     lifetime.throwIfAborted()
-    if(options?.approve)return options.approve(label+' '+JSON.stringify(args))
+    const command=label+'\n'+(typeof args==='string'?args:JSON.stringify(args,null,2))
+    if(options?.approve)return options.approve(command)
     const key = randomUUID()
     return new Promise((resolve, reject) => {
       const cancel = () => { approvals.delete(key); reject(lifetime.reason) }
       lifetime.addEventListener('abort', cancel, { once:true })
-      approvals.set(key, { id:key, command:label + '\n' + JSON.stringify(args, null, 2), decide(allowed) {
+      approvals.set(key, { id:key, command, decide(allowed) {
         lifetime.removeEventListener('abort', cancel)
         approvals.delete(key)
         resolve(allowed)
       } })
       notify()
     })
+  }
+  let workspaceReady
+  const localHost = () => workspaceReady ??= options.workspace(signal)
+  async function localTools(node,available,abort,trace) {
+    const host=await localHost()
+    trace.cwd=host.cwd
+    const records=node.resources.skill.map(options.localSkill)
+    const ok=await approve('允许本机技能读取工作区文件？命令执行将另行确认。',{
+      cwd:host.cwd,skills:records.map(row=>row.name),
+    },abort)
+    if(!ok)throw new Error('已拒绝本机技能访问')
+    return localAgentTools({...host,approve,signal:abort,outputBytes},records,available)
   }
   let size = 0
   const event = (name, data) => {
@@ -269,14 +291,16 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   }
   let children = 0
   function execute(graph, workflow, inputs, chain, signal) {
+    const nodes=new Map(graph.nodes.map(n=>[n.id,n.data]))
+    const permissions=new Map()
     const root = chain.length === 1
     const nested = async (key, doc, values, lifetime) => {
       lifetime.throwIfAborted()
       if (chain.includes(key)) throw new Error('子工作流存在循环引用')
       if (chain.length >= 5 || ++children > 32) throw new Error('子工作流超过预览限制')
-      const yaml = await attachSkills(key, platformWorkflowSource(workflowEngineSource(doc)))
+      const yaml = await attachSkills(key, platformWorkflowSource(workflowEngineSource(doc),false))
       lifetime.throwIfAborted()
-      return execute(workflowGraph(yaml,values,false), doc.workflow, values, [...chain,key], lifetime)
+      return execute(workflowGraph(yaml,values,true), doc.workflow, values, [...chain,key], lifetime)
     }
     return runNativeGraph(graph, {
     observeInput(execution,key,value){
@@ -296,7 +320,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       requests.set(executionId,attempts)
       const trace={service,started:Date.now()}
       if(service==='llm')Object.assign(trace,{model:payload.model,parameters:payload.parameters,messages:payload.messages})
-      else if(service==='agent')Object.assign(trace,{inputs:payload.inputs,model:graph.nodes.find(row=>row.id===nodeId)?.data.model})
+      else if(service==='agent')Object.assign(trace,{inputs:payload.inputs,model:nodes.get(nodeId)?.model})
       else if(service==='code')trace.inputs=payload.inputs
       attempts.push(trace)
       try {
@@ -311,15 +335,31 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
         trace.inputs=payload
         return { result: await searchKnowledge(payload, request, outputBytes, abort) }
       }
-      if (service === 'code') return (await request('/code/execute', 'POST', payload, abort)).outputs
+      if (service === 'code') {
+        const data=nodes.get(nodeId)
+        if (!data || data.type!=='code') throw new Error('找不到代码节点')
+        trace.environment=workflowCodeEnvironment(data)
+        if (trace.environment==='sandbox') return (await request('/code/execute', 'POST', payload, abort)).outputs
+        const host=await localHost()
+        trace.cwd=host.cwd
+        if(!permissions.has(nodeId)){
+          permissions.set(nodeId,approve('在这台电脑上运行 '+payload.language+' · '+(data.title||nodeId),
+            '工作目录  '+host.cwd+'\n\n'+payload.code,abort))
+        }
+        if(!await permissions.get(nodeId))throw new Error('已拒绝本机代码执行')
+        abort.throwIfAborted()
+        const result=await runLocalCode({...host,subprocess:host.ctx.get?.('subprocess'),signal:abort,outputBytes},payload)
+        trace.logs=result.logs
+        return result.outputs
+      }
       if (service === 'llm') return await model(grant, payload, abort, chunk, images)
       if (service === 'agent') {
-        const data = agentNodeSchema.parse(graph.nodes.find(row => row.id === nodeId).data)
+        const data = agentNodeSchema.parse(nodes.get(nodeId))
         return await previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [],trace,
-          graph.citationsEnabled === false ? undefined : citationNumbers)
+          graph.citationsEnabled === false ? undefined : citationNumbers,localTools)
       }
       throw new Error('请使用平台运行此节点：' + service)
-      } catch(e){trace.error=e.message;throw e}
+      } catch(e){trace.error=e.message;if(e.codeLogs)trace.logs=e.codeLogs;throw e}
       finally{trace.elapsed=Date.now()-trace.started}
     },
     })

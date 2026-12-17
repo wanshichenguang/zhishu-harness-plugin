@@ -5,7 +5,7 @@ import { catalog, openStudioDatabase, previewPage, putResource } from './studio-
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { parseDocument } from 'yaml'
 import { z } from 'zod'
 import { unzipSync } from 'fflate'
@@ -90,6 +90,23 @@ function openStudio(ctx, grant, expire) {
   }
   mkdirSync(location, { recursive: true, mode: 0o700 })
   const db = openStudioDatabase(join(location,'studio.sqlite'))
+  // Only the host resolves a working directory. A workflow or tool argument cannot supply one.
+  async function workspace(key, sessionId, active, signal) {
+    const session = active ?? (sessionId && ctx.agents?.get(id.parse(sessionId))?.session)
+    let cwd = session?.header.cwd
+    if (sessionId && !session) {
+      const query = ctx.get?.('sessionQuery')
+      if (!query) fail('无法读取当前工作区，请重新打开 Harness 会话')
+      const observed = await query.observeSession(id.parse(sessionId), {signal})
+      try { cwd = observed.header.cwd } finally { observed[Symbol.dispose]() }
+    }
+    if (!cwd && !sessionId && !session) {
+      cwd = join(location,'workspaces',key)
+      mkdirSync(cwd, {recursive:true,mode:0o700})
+    }
+    if (!cwd || !isAbsolute(cwd)) fail('请先在 Harness 中打开本地工作区')
+    return {ctx,session,cwd}
+  }
   const runs = new Map(), skills = new Map()
   const check = () => grant.controller.signal.throwIfAborted()
   function draft(key) {
@@ -264,12 +281,13 @@ function openStudio(ctx, grant, expire) {
         .run(...state==='deleted'?[vid]:[state,vid])
     }
   }
-  async function attachSkills(workflowId, source, load = resource) {
+  async function attachSkills(workflowId, source, load = resource, preview) {
     const doc = parseDocument(source)
     const { workflow } = doc.toJS({ maxAliasCount: 0 })
     const bound = new Map()
     for (const {data, path} of publicationNodes(workflow.graph)) {
-      if (data.type !== 'dsh-agent') continue
+      if (data.type !== 'dsh-agent' || (preview && data.execution?.environment === 'local')) continue
+      if (preview?.node && doc.getIn([...path.slice(0,-1),'id']) !== preview.node) continue
       const assets = {}
       for (const key of data.resources.skill) {
         if (!bound.has(key)) {
@@ -412,7 +430,7 @@ function openStudio(ctx, grant, expire) {
   function preflight(compiled,source,inputs){
     const issues=new Set(), unchecked=new Set()
     let nodes
-    try{nodes=workflowGraph(source,inputs,false,'preflight').nodes}
+    try{nodes=workflowGraph(source,inputs,true,'preflight').nodes}
     catch(error){
       issues.add(error.message)
       nodes=compiled.workflow.graph.nodes
@@ -422,7 +440,8 @@ function openStudio(ctx, grant, expire) {
     for(const {data,id:key} of nodes){
       const issue=message=>issues.add((data.title||key)+' · '+message)
       if(data.type==='knowledge-retrieval'||data.resources?.knowledge?.length)unchecked.add('知识库读取权限与召回结果')
-      if(data.type==='http-request'||data.type==='code')unchecked.add('外部服务与沙箱执行')
+      if(data.type==='code'&&data.dsh?.execution!=='sandbox')unchecked.add('本机代码执行许可与运行环境')
+      else if(data.type==='http-request'||data.type==='code')unchecked.add('外部服务与沙箱执行')
       if(data.type!=='llm'&&data.type!=='dsh-agent')continue
       const model=grant.catalog.find(row=>row.id===data.model?.name)
       unchecked.add('模型调用与额度')
@@ -443,7 +462,8 @@ function openStudio(ctx, grant, expire) {
           const row=installed.get(ref), info=row&&JSON.parse(row.info)
           if(info?.kind!==kind)issue('未找到 '+kind+' 资源 '+ref)
           else if(kind==='skill'){
-            if(!info.id)issue('技能 '+info.name+' 尚未上传到云端')
+            if(data.execution?.environment==='local')unchecked.add('本机技能与工作区访问权限')
+            else if(!info.id)issue('技能 '+info.name+' 尚未上传到云端')
             else unchecked.add('技能上传与沙箱绑定')
           }else unchecked.add('Agent 工具访问权限与实际调用')
         }
@@ -458,7 +478,7 @@ function openStudio(ctx, grant, expire) {
     const document=source!==undefined?cleanDocument(readWorkflowDsl(z.string().min(1).max(200000).parse(source)).raw):row?.document
     if(!document)fail('请提供工作流 YAML 或草稿 ID')
     const compiled=expandCalls(structuredClone(document),key=>draft(key).document,row?[row.id]:[])
-    const execution=platformWorkflowSource(workflowEngineSource(compiled))
+    const execution=platformWorkflowSource(workflowEngineSource(compiled),false)
     workflowGraph(execution,{},false,'save')
     const hash=workflowDocumentHash(document)
     if(input.action==='validate')return {valid:true,saveable:true,hash,nodes:compiled.workflow.graph.nodes.length,
@@ -521,7 +541,7 @@ function openStudio(ctx, grant, expire) {
           return {id,name,hash,state:'draft'}
         }
         default: return agentOperation(input,{ctx,signal:AbortSignal.any([signal,grant.controller.signal]),runs,request,edit,plan:preparePublication,
-          invoke:(action,args,options)=>this.invoke({...args,action},signal,options)},exec)
+          invoke:(action,args,options)=>this.invoke({...args,action},signal,{...options,session:exec?.agent?.session})},exec)
       }
     },
     close() {
@@ -730,7 +750,17 @@ function openStudio(ctx, grant, expire) {
           const local = draft(args.id)
           if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
           local.document=executable(local)
-          return debugGraph(local, args, grant, request, runs, resource, attachSkills, record, options)
+          return debugGraph(local, args, grant, request, runs, resource,
+            (key,source,node)=>attachSkills(key,source,resource,{node}), record, {
+              ...options, workspace:signal=>workspace(local.id,args.sessionId,options?.session,signal),
+              localSkill(key) {
+                const row=resource(key)
+                if(row.kind!=='skill')fail('请选择技能资源')
+                const files=skills.get(key)??unpackSkill(location,row.resource,row.content)
+                if(!skills.has(key))skills.set(key,files)
+                return {...row,skillPath:files.path}
+              },
+            })
         }
         case 'stream': {
           const run = runs.get(id.parse(args.run))

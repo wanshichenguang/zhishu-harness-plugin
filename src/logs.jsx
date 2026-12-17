@@ -148,7 +148,9 @@ function Disclosure({className,initial=false,title,children}){
 function Attempts({step,t}){
   return <>
     {step.attempts?.map((trace,index)=><details className="zl-attempt" key={index} open={index===step.attempts.length-1}>
-      <summary>{trace.service} · #{index+1} · {elapsed(trace.elapsed)}</summary>
+      <summary>{trace.service}{trace.environment&&' · '+t(trace.environment==='local'?'executionLocal':'executionSandbox')} · #{index+1} · {elapsed(trace.elapsed)}</summary>
+      <Data title={t('workspacePath')} value={trace.cwd}/>
+      <Data title="Logs" value={trace.logs}/>
       <Data title={t('traceError')} value={trace.error}/>
       <Data title={t('modelName')} value={trace.model}/>
       <Data title={t('parameters')} value={trace.parameters??trace.inputs}/>

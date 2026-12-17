@@ -1,3 +1,8 @@
+import { createContext } from 'react'
+
+/** Resolve the active session at run time, even when the studio panel stays mounted. */
+export const CurrentSession = createContext(() => undefined)
+
 /** The UI sends account-scoped requests through the Harness host. */
 async function post(route, payload, signal, stream=false) {
   const response=await fetch('/api/zhishu/'+route,{

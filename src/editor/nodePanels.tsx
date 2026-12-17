@@ -439,6 +439,7 @@ function CodePanel() {
         aria-pressed={(record(node.data.dsh).execution ?? 'local') === place}
         onClick={() => { update(data => ({ ...data, dsh: { ...record(data.dsh), execution: place } })) }}>
         {t(place === 'local' ? 'executionLocal' : 'executionSandbox')}</button>)}</div>
+      <p className={css.hint}>{t(record(node.data.dsh).execution==='sandbox'?'sandboxExecutionHint':'localExecutionHint')}</p>
     </Section>
     <Section title={t('outputVariable')} field="outputs" actions={!readonly && <button type="button" className={css.link}
       onClick={() => { setOutputs({ ...outputs, [`output${entries.length + 1}`]: { type: 'string', children: null } }) }}>+ {t('addOutput')}</button>}>
@@ -792,6 +793,7 @@ function AgentPanel() {
         aria-pressed={(record(node.data.execution).environment ?? 'local') === place}
         onClick={() => { set('execution')(place === 'sandbox' ? { environment: 'sandbox', sandbox: 'platform' } : { environment: 'local' }) }}>
         {t(place === 'local' ? 'executionLocal' : 'executionSandbox')}</button>)}</div>
+      <p className={css.hint}>{t('agentExecutionHint')}</p>
     </Section>
   </>
 }

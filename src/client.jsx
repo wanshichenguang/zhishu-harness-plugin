@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { Workflow, Database, LayoutGrid, Blocks, CircleUserRound, Mail, LockKeyhole, Eye, EyeOff, ArrowRight, RefreshCw, LogOut, Server, Cpu, Clock3, CalendarDays } from 'lucide-react'
 import { KnowledgePage } from './knowledge/KnowledgePage.tsx'
 import * as knowledge from './knowledge/knowledge-locales.ts'
-import { studio } from './requests.js'
+import { CurrentSession, studio } from './requests.js'
 import { Business, Usage, businessZh, businessEn, knowledgeProps } from './business.jsx'
 import './style.css'
 import * as editorCopy from './editor/locales.ts'
@@ -49,9 +49,12 @@ export function apply(ctx) {
   const editorT = ctx.locale.bind('zhishu-editor')
   ctx.effect(() => ctx.locale.register(id, { en, zh }))
   const t = ctx.locale.bind(id)
-  async function harnessSkills(signal){
+  function currentSession(){
     const current=ctx.sessions.list.getSnapshot().current
-    const sessionId=current&&ctx.sessions.subagentAddress(current)===undefined?current:undefined
+    return current&&ctx.sessions.subagentAddress(current)===undefined?current:undefined
+  }
+  async function harnessSkills(signal){
+    const sessionId=currentSession()
     const [catalog,active]=await Promise.allSettled([
       studio('globalSkills',{sessionId},signal),
       sessionId&&ctx.remote.skills.list({sessionId},signal),
@@ -175,7 +178,9 @@ export function apply(ctx) {
           </div>
           <Usage key={account.user.email} t={t}/>
         </section> : tab === 'knowledge' ? <div className="zs-content"><KnowledgePage {...knowledgeProps} t={kt}/></div> :
-        <Business harnessSkills={harnessSkills} key={tab} tab={tab} t={t} editorT={editorT} running={running} setRunning={setRunning}/>}
+        <CurrentSession.Provider value={currentSession}>
+          <Business harnessSkills={harnessSkills} key={tab} tab={tab} t={t} editorT={editorT} running={running} setRunning={setRunning}/>
+        </CurrentSession.Provider>}
     </section>
   }
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: id, locale: id }, Panel))

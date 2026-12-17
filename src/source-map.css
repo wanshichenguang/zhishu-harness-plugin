@@ -3,13 +3,22 @@
   --map-muted:var(--zs-muted,#66778e);
   --map-line:var(--zs-line,#dfe6ef);
   --map-paper:var(--zs-paper,#fff);
-  --map-blue:light-dark(#245ed0,#96bbff);
-  --map-topic:light-dark(#07877f,#6edbc8);
+  --map-blue:#245ed0;
+  --map-topic:#04766e;
   --map-tint:color-mix(in srgb,var(--map-blue) 8%,var(--map-paper));
   color:var(--map-ink);
+  background-color:var(--map-paper);
   overflow-wrap:anywhere;
   font-size:14px;
   container-type:inline-size;
+}
+body[data-ds-dark-theme] .evidence-body {
+  --map-ink:var(--dsw-alias-label-primary,#e6eef8);
+  --map-muted:var(--zs-muted,#acbcd2);
+  --map-line:var(--zs-line,#3b475a);
+  --map-paper:var(--zs-paper,#1d2636);
+  --map-blue:#96bbff;
+  --map-topic:#6edbc8;
 }
 .evidence-body nav,.evidence-origin,.evidence-legend,.evidence-legend span,.evidence-related {
   display:flex;align-items:center;gap:8px;
@@ -86,7 +95,7 @@
   .evidence-graph {height:260px}
   .evidence-center {width:25%;margin-top:-17px}
   .evidence-center b {width:34px;height:34px;font-size:14px}
-  .evidence-graph span {font-size:12px}
+  .evidence-graph span {font-size:12px;padding-inline:3px}
   .evidence-origin h3 {font-size:14px}
   .evidence-related {padding:10px}
   .evidence-body blockquote {padding:11px 12px}

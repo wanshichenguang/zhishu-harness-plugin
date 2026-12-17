@@ -1,5 +1,11 @@
 # 工作流搭建与验收
 
+## 运行位置
+
+需要读写本机工作区时，在代码节点使用 `data.dsh.execution: local`，调用 run 时选 target=local。Python 入口为 `def main(**inputs)` 或同名参数，JavaScript 入口为 `function main(inputs)`，返回对象字段须匹配 outputs。代码所在目录由 Harness 选择，用户确认后执行。需要平台预览时设置 `data.dsh.execution: sandbox`。旧代码节点未设置时按 local 处理。
+
+挂载技能的 Agent 选择 `data.execution.environment: local` 可使用本机工作区的文件和命令工具。模型服务及知识库仍在平台，避免把无关文件内容传给模型。托管副本使用平台沙盒。依赖个人电脑上的文件、程序或配置时，交付桌面工作流，明确说明这些依赖。
+
 主聊天 Agent 可以按任务组合工具。把用户的一句话转成可观察的结果，明确谁使用、真实输入在哪里、交付格式、不能猜测的事实、出错时给用户什么反馈。优先采用可逆默认值。必要的业务规则、真实服务授权或验收样本缺失时，说明哪部分尚未验证。
 
 ## 从当前安装版取配置

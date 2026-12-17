@@ -1,7 +1,6 @@
 /** Single-step runs, as Dify's: the inputs one node reads, prefilled from last-run values. */
 import { useState } from 'react'
 import css from './Editor.module.css'
-import { runsLocally } from './checklist.ts'
 import { nodeSpec } from './specs.ts'
 import { availableVariables, selectorLabel, selectorType } from './variables.ts'
 import type { EditorKey } from './locales.ts'
@@ -59,7 +58,7 @@ export interface StepRunDialogProps {
   /** Last-run values, used as defaults. */
   values: readonly DraftValue[]
   t: (key: EditorKey) => string
-  run: (variables: StepVariable[], allowLocal: boolean) => void
+  run: (variables: StepVariable[]) => void
   close: () => void
 }
 
@@ -71,10 +70,8 @@ export interface StepRunDialogProps {
 export function StepRunDialog({ graph, nodeId, environment, values, t, run, close }: StepRunDialogProps) {
   const fields = stepFields(graph, nodeId, environment)
   const node = graph.nodes.find(item => item.id === nodeId)
-  const local = node !== undefined && runsLocally(node.data)
   const [texts, setTexts] = useState(() => Object.fromEntries(fields.map(({ selector, type }) => [selector.join('.'),
     show(values.find(item => item.nodeId === selector[0] && item.name === selector[1])?.value, type)])))
-  const [allowLocal, setAllowLocal] = useState(false)
   // Empty inputs reach the node as null, as the Host passes missing ones; only text that does not parse blocks the run.
   const value = (text: string, type: VarType | undefined): Json | undefined => {
     if (type === 'string') return text
@@ -84,13 +81,13 @@ export function StepRunDialog({ graph, nodeId, environment, values, t, run, clos
   }
   const parsed = fields.map(({ selector, type }): [StepField['selector'], Json | undefined] => [selector, value(texts[selector.join('.')] ?? '', type)])
   const invalid = parsed.filter(([, value]) => value === undefined).map(([selector]) => selector.join('.'))
-  const blocked = invalid.length > 0 || (local && !allowLocal)
+  const blocked = invalid.length > 0
   return <div className={css.backdrop} onPointerDown={(event) => { if (event.target === event.currentTarget) close() }}
     onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); close() } }}>
     <form className={css.dialog} role="dialog" aria-modal="true" aria-label={`${t('runStep')} · ${node?.data.title ?? nodeId}`}
       onSubmit={(event) => {
         event.preventDefault()
-        if (!blocked) run(parsed.map(([selector, value]) => ({ selector, value: value as Json })), allowLocal)
+        if (!blocked) run(parsed.map(([selector, value]) => ({ selector, value: value as Json })))
       }}>
       <header><h3>{t('runStep')} · {node?.data.title ?? nodeId}</h3>
         <button type="button" className={css.iconButton} aria-label={t('close')} onClick={close}>×</button></header>
@@ -108,8 +105,6 @@ export function StepRunDialog({ graph, nodeId, environment, values, t, run, clos
           {invalid.includes(key) && <span className={css.error}>{t(type === 'number' ? 'envNumberInvalid' : 'invalidJson')}</span>}
         </label>
       })}
-      {local && <label className={css.check}><input type="checkbox" checked={allowLocal} onChange={(event) => { setAllowLocal(event.target.checked) }} />
-        {t('allowLocal')}</label>}
       <div className={css.dialogActions}>
         <button type="button" className={css.button} onClick={close}>{t('cancel')}</button>
         <button type="submit" className={`${css.button} ${css.primary}`} disabled={blocked}>{t('startRun')}</button>

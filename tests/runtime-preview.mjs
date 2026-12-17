@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { mountStudio } from '../studio.js'
+import { parse } from 'yaml'
 
 const folder = mkdtempSync(join(tmpdir(), 'zhishu-preview-'))
 const originalFetch = globalThis.fetch
@@ -80,6 +81,32 @@ try {
   const { result } = await readRun(saved, {})
   assert.equal(result.outputs?.answer, 'Count: 0 / 0 / 99', result.error)
   console.log('Preview first chunk, partial text, fallback, history and typed child defaults passed')
+  const machine = await call('create',{name:'Legacy Python placement'})
+  machine.document.workflow.graph.nodes[1].data={type:'code',title:'Local',code_language:'python3',
+    code:'def main():\n    return {"text":"hello"}',variables:[],outputs:{text:{type:'string'}}}
+  machine.hash=(await call('save',machine)).hash
+  let observed
+  globalThis.fetch=async(url,{method,body})=>{
+    assert.equal(url,'http://example.test/workflow-apps')
+    if(method==='GET')return Response.json({code:0,data:{items:[]}})
+    observed=JSON.parse(body).snapshot
+    return Response.json({code:0,data:{id:randomUUID(),current_version_id:randomUUID()}})
+  }
+  const run=await call('debug',{id:machine.id,hash:machine.hash,inputs:{'sys.query':'hi'},allowLocal:true})
+  const stream=await studio.invoke({action:'stream',run},AbortSignal.timeout(5000))
+  let denied=false
+  for await(const frame of stream.body.pipeThrough(new TextDecoderStream())){
+    const turn=JSON.parse(frame.slice(6))
+    if(turn.approvals?.length){
+      assert.match(turn.approvals[0].command,/def main/)
+      await call('decide',{run,approval:turn.approvals[0].id,allowed:false})
+    }
+    if(turn.state==='failed')denied=/已拒绝/.test(turn.error)
+  }
+  assert(denied)
+  await call('publish',{id:machine.id,hash:machine.hash,access:'owner'})
+  assert.equal(parse(observed.source).workflow.graph.nodes[1].data.dsh.execution,'sandbox')
+  assert.equal((await call('open',{id:machine.id})).document.workflow.graph.nodes[1].data.dsh,undefined)
   const published = await call('create', { name: 'Layout changes' })
   globalThis.fetch = async (url,{method})=>{
     assert.equal(url,'http://example.test/workflow-apps')

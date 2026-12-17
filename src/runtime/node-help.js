@@ -11,7 +11,7 @@ const hints = {
   'dsh-agent': '用 task、instructions 插入上游变量。resources.knowledge 填知识库 ID 数组，其他能力取 resources 或 workflows。max_steps 1–100，timeout_seconds 1–3600。仅按需挂载能力。',
   'knowledge-retrieval': 'query_variable_selector 选字符串。dataset_ids 填 collections 返回的字符串 ID。multiple_retrieval_config 可设 top_k、score_threshold 和重排。context 用于回答，result 保留原始命中，sources 提供定位，diagnostics 提供分数。',
   'if-else': 'cases[] 按顺序匹配，含 case_id、logical_operator 和 conditions[]。条件填 variable_selector、comparison_operator、value。出边 sourceHandle 对应 case_id，兜底为 false。',
-  code: 'variables[] 将 variable 映射到 value_selector。main 的参数同名。返回对象与 outputs 声明逐项同名同类型。待托管代码使用平台沙盒。',
+  code: 'variables[] 将 variable 映射到 value_selector。main 返回与 outputs 同名同类型的对象。data.dsh.execution 为 local（默认，用户同意后在电脑执行）或 sandbox（平台沙盒）。托管副本固定使用平台沙盒。',
   'template-transform': 'variables[] 填 variable 和 value_selector，template 使用 Jinja 变量名，返回 output 字符串。',
   'variable-aggregator': 'variables 是选择器数组。取首个非空值，output_type 与上游类型相同。分组使用 advanced_settings.groups。',
   'workflow-call': '用 interface 返回的整份 data。inputs 按 name 和 type 映射 value_selector，outputs 以子工作流实际声明为准。',

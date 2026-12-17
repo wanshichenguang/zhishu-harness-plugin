@@ -248,6 +248,13 @@ const server = createServer(async (req, res) => {
   assert(body.stream && body.model === 'qa' && req.headers['idempotency-key'])
   chats++
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  if(body.tools?.some(t=>t.function.name==='run_command')&&JSON.stringify(body.messages).includes('Local agent test')){
+    const output=body.messages.find(m=>m.role==='tool')
+    const delta=output?{content:JSON.stringify(output).includes('zs_local_result')?'passed':String(output.content).slice(0,220)}:{
+      tool_calls:[{index:0,id:'qa_local_command',type:'function',function:{name:'run_command',arguments:JSON.stringify({command:'echo zs_local_result'})}}]}
+    res.write('data: '+JSON.stringify({choices:[{delta}]})+'\n\n')
+    return res.end('data: '+JSON.stringify({choices:[{delta:{},finish_reason:output?'stop':'tool_calls'}]})+'\n\ndata: [DONE]\n\n')
+  }
   if(JSON.stringify(body.messages).includes('Excerpt 1')) {
     res.write('data: '+JSON.stringify({choices:[{delta:{content:'Evidence [1][2] and `[3]`'}}]})+'\n\n')
     return res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
@@ -416,6 +423,86 @@ try {
   await account()
   await exact('QA Zhishu').waitFor()
   console.log('login restored')
+  await page.evaluate(async()=>{
+    const post=async(action,args={})=>{
+      const res=await fetch('/api/zhishu/studio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...args})})
+      if(!res.ok)throw Error(await res.text())
+      return res
+    }
+    const row=await (await post('create',{name:'Local QA'})).json()
+    const graph=row.document.workflow.graph
+    const node=graph.nodes.find(n=>n.id==='llm')
+    const code="def main():\n    from pathlib import Path\n    f = Path('local-proof.txt')\n    f.write_text('中文', encoding='utf-8')\n    return {'result':f.read_text(encoding='utf-8')}"
+    node.data={type:'code',title:'Local',code_language:'python3',code,variables:[],outputs:{result:{type:'string'}},dsh:{execution:'local'}}
+    graph.nodes.find(n=>n.id==='answer').data.answer='{{#llm.result#}}'
+    try{
+      for(const single of [true,false]){
+        if(!single){
+          node.data.code_language='javascript'
+          node.data.code="function main(){return {result:require('node:fs').readFileSync('local-proof.txt','utf8')+' ok'}}"
+        }
+        const args={id:row.id,hash:row.hash,document:row.document}
+        row.hash=(await (await post('save',args)).json()).hash
+        const run=await (await post('debug',{id:row.id,hash:row.hash,node:single?'llm':undefined,inputs:{'sys.query':'test'}})).json()
+        let buffer='',confirmed=false,done=false
+        for await(const data of (await post('stream',{run})).body.pipeThrough(new TextDecoderStream())){
+          const frames=(buffer+data).split('\n\n')
+          buffer=frames.pop()
+          for(const frame of frames){
+            const turn=JSON.parse(frame.slice(6))
+            if(!confirmed&&turn.approvals?.length){
+              if(!turn.approvals[0].command.includes(node.data.code))throw Error('Confirmation missing original code')
+              confirmed=true
+              await post('decide',{run,approval:turn.approvals[0].id,allowed:true})
+            }
+            if(turn.state==='running')continue
+            if(turn.state!=='succeeded')throw Error(turn.error||turn.state)
+            if(!confirmed || (single?turn.outputs.result!=='中文':turn.outputs.answer!=='中文 ok'))throw Error('Local output failed')
+            done=true
+          }
+        }
+        if(!done)throw Error('Local run ended early')
+      }
+    }finally{await post('remove',{id:row.id,hash:row.hash})}
+  })
+  console.log('Harness local Python single-step write and JavaScript graph read verified')
+  await page.evaluate(async zip=>{
+    const post=async(action,args={})=>{
+      const res=await fetch('/api/zhishu/studio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...args})})
+      if(!res.ok)throw Error(await res.text())
+      return action==='stream'?res:res.json()
+    }
+    const skill=await post('localCreate',{name:'qa-skill',slug:'qa-skill',kind:'skill',description:'QA',zip,version:'1.0.0'})
+    const row=await post('create',{template:'agentChat',name:'Local Agent QA'})
+    const agent=row.document.workflow.graph.nodes.find(n=>n.data.type==='dsh-agent')
+    agent.data.resources.skill=[skill]
+    agent.data.execution={environment:'local'}
+    try {
+      row.hash=(await post('save',{id:row.id,hash:row.hash,document:row.document})).hash
+      const run=await post('debug',{id:row.id,hash:row.hash,inputs:{'sys.query':'Local agent test'}})
+      let done=false,buffer=''
+      const approvals=new Set()
+      for await(const data of (await post('stream',{run})).body.pipeThrough(new TextDecoderStream())){
+        const frames=(buffer+data).split('\n\n')
+        buffer=frames.pop()
+        for(const frame of frames){
+          const turn=JSON.parse(frame.slice(6))
+          for(const item of turn.approvals??[])if(!approvals.has(item.id)){
+            approvals.add(item.id)
+            await post('decide',{run,approval:item.id,allowed:true})
+          }
+          if(turn.state==='running')continue
+          if(turn.state!=='succeeded'||turn.outputs.answer!=='passed'||approvals.size!==2)throw Error(turn.error||JSON.stringify(turn.outputs))
+          done=true
+        }
+      }
+      if(!done)throw Error('Agent test ended early')
+    }finally{
+      await post('remove',{id:row.id,hash:row.hash})
+      await post('uninstall',{id:skill})
+    }
+  },zip_base64)
+  console.log('Local Agent command with explicit workspace and command confirmation verified')
   page.on('pageerror', error => console.error(error.message))
   const tab = name => page.locator('.zs-main > nav').getByText(name, { exact: true }).click()
   await tab('工作流')

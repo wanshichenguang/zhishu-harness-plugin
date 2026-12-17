@@ -22,7 +22,7 @@ export const businessZh = { ...chatZh,...logZh,...pagerZh,
   skill: '技能', mcp: 'MCP', tool: '工具', promptType: '提示词', download: '使用人数',
   queued: '排队中', running: '运行中', succeeded: '已完成', failed: '失败', cancelled: '已停止',
   needsChat: '请在 Chatbot 中上传文件。', again: '新对话', version: '版本',
-  reviewCommand: 'Agent 请求执行以下命令', allowOnce: '允许一次', denyOnce: '拒绝', answerNow: '提交回答', skipQuestion: '跳过', enterAnswer: '输入回答',
+  reviewCommand: '确认本次操作', executionLocal:'这台电脑', executionSandbox:'平台沙盒', workspacePath:'工作目录', allowOnce: '允许一次', denyOnce: '拒绝', answerNow: '提交回答', skipQuestion: '跳过', enterAnswer: '输入回答',
 }
 export const businessEn = { ...chatEn,...logEn,...pagerEn,
   docChat:'Document summary',webChat:'Web digest',infoDescription:'Description',imageUrl:'Image URL',pickTemplate:'Create workflow',
@@ -38,7 +38,7 @@ export const businessEn = { ...chatEn,...logEn,...pagerEn,
   skill: 'Skills', mcp: 'MCP', tool: 'Tools', promptType: 'Prompts', download: 'Users',
   queued: 'Queued', running: 'Running', succeeded: 'Completed', failed: 'Failed', cancelled: 'Stopped',
   needsChat: 'Open Chatbot to upload files.', again: 'New chat', version: 'Version',
-  reviewCommand: 'Agent requests permission to run', allowOnce: 'Allow once', denyOnce: 'Deny', answerNow: 'Submit answer', skipQuestion: 'Skip', enterAnswer: 'Answer',
+  reviewCommand: 'Confirm action', executionLocal:'This computer', executionSandbox:'Platform sandbox', workspacePath:'Working directory', allowOnce: 'Allow once', denyOnce: 'Deny', answerNow: 'Submit answer', skipQuestion: 'Skip', enterAnswer: 'Answer',
 }
 
 export const knowledgeProps = {
