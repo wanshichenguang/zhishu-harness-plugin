@@ -125,7 +125,7 @@ export function workflowFileInputs(content: string): Map<string, 'file' | 'file-
  * Validate an acyclic parallel and conditional graph and its inputs, collecting node compatibility errors before execution.
  * @param content - captured YAML source.
  * @param inputs - user-supplied start values.
- * @param allowLocal - explicit approval for this captured source's local code nodes.
+ * @param allowLocal - explicit approval for local code and Agent workspace access.
  * @param purpose - save validates configuration. Preflight checks support, consent and inputs before skill upload. Run also requires uploaded skill bindings.
  * @param limits - admission limits for iteration items and loop rounds, container nesting, and parallel branches.
  * @returns the executable graph reachable from Start; disconnected canvas nodes remain only in the source.
@@ -483,9 +483,10 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
             agentNodeSchema.shape.task.parse(data.task); agentNodeSchema.shape.model.parse(data.model)
             agentNodeSchema.shape.max_steps.parse(data.max_steps); agentNodeSchema.shape.timeout_seconds.parse(data.timeout_seconds)
             agentNodeSchema.shape.approval.parse(data.approval)
+            agentNodeSchema.shape.local_tools.parse(data.local_tools)
           }
           const agent = purpose !== 'save' ? agentNodeSchema.parse(data) : undefined
-          if (agent && agent.execution.environment === 'local' && agent.resources.skill.length > 0 && !allowLocal) throw new Error('Local Agent requires explicit confirmation')
+          if (agent && !allowLocal && definition?.placement(data) === 'local') throw new Error('Local Agent requires explicit confirmation')
           if (purpose === 'run' && agent && agent.execution.environment === 'sandbox' && agent.resources.skill.some(key => !agent.skill_assets?.[key])) throw new Error('Upload selected remote skills before running')
           break
         }
@@ -504,7 +505,7 @@ const NOT_SINGLE_STEP = new Set(['start', 'dsh-inputs', 'end', 'answer', 'iterat
  * Cut one node out of the editing copy for a single-step run, as Dify's "run this step" does.
  * @param content - captured YAML source of the editing copy.
  * @param nodeId - node to run.
- * @param allowLocal - explicit approval for local code or a local skill Agent.
+ * @param allowLocal - explicit approval for local code or Agent workspace access.
  * @returns a graph containing only the selected node.
  */
 export function workflowNodeGraph(content: string, nodeId: string, allowLocal: boolean): WorkflowGraph {

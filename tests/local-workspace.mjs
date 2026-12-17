@@ -47,12 +47,23 @@ const approve=async (label,args,signal)=>{
 const params={ctx,cwd,session,approve,signal:controller.signal,outputBytes:8000}
 const tools=new Map()
 assert.deepEqual(await localAgentTools({},[],tools),[])
+assert.deepEqual(await localAgentTools({terminal:false},[],tools),[])
 assert.equal(tools.size,0)
 await assert.rejects(localAgentTools(params,[{...records[0],skillPath:undefined}],tools),/技能/)
 await assert.rejects(localAgentTools({...params,cwd:outside},records,tools),/工作区/)
 await assert.rejects(localAgentTools({...params,ctx:{get:()=>undefined}},records,tools),/终端/)
 const summary={name:'selected',description:'Read only when needed.',directory:dirname(skillPath)}
 assert.deepEqual(await localAgentTools(params,records,tools),[summary])
+assert.deepEqual([...tools.keys()],['read_file','run_command'])
+const readOnly=new Map()
+const noTerminal={get:key=>{
+  assert(['fs','sandboxPolicy'].includes(key))
+  return ctx.get(key)
+}}
+assert.deepEqual(await localAgentTools({...params,terminal:false,ctx:noTerminal},records,readOnly),[summary])
+assert.deepEqual([...readOnly.keys()],['read_file'])
+assert.deepEqual((await readOnly.get('read_file').call({path:'file.txt'})).structuredContent,{text:'测试内容'})
+await assert.rejects(localAgentTools({...params,terminal:false,ctx:noTerminal,cwd:outside},records,new Map()),/工作区/)
 assert.deepEqual(skillInfo(records[0],'/workspace/skills/id'),{...summary,directory:'/workspace/skills/id'})
 assert.deepEqual(skillInfo({name:'legacy',content:'Do not load this body'},'/legacy'),
   {name:'legacy',description:'',directory:'/legacy'})
@@ -87,12 +98,17 @@ try {
   }finally{unlinkSync(redirect)}
 }finally{rmSync(outside,{recursive:true,force:true})}
 const run=(command,registry=tools)=>registry.get('run_command').call({command})
+const terminalOnly=new Map()
+const noReader={get:key=>key==='fs'?{...fs,readBytes:undefined}:ctx.get(key)}
+assert.deepEqual(await localAgentTools({...params,terminal:true,ctx:noReader},[],terminalOnly),[])
+assert.deepEqual([...terminalOnly.keys()],['run_command'])
+await assert.rejects(localAgentTools({...params,terminal:true,approve:undefined},[],new Map()),/授权/)
 await assert.rejects(tools.get('run_command').call({command:'pwd',cwd:outside}))
 consent=false
-await assert.rejects(run('pwd'),/未同意/)
+await assert.rejects(run('pwd',terminalOnly),/未同意/)
 assert.equal(calls.length,0)
 consent=true
-assert.deepEqual((await run('pwd')).structuredContent,{exitCode:0,stdout:'directory',stderr:''})
+assert.deepEqual((await run('pwd',terminalOnly)).structuredContent,{exitCode:0,stdout:'directory',stderr:''})
 assert.deepEqual(calls[0].sandboxPolicy,{workspaceRoot:cwd,mode,sessionId:session.id})
 assert.equal(calls[0].workdir,cwd)
 assert.equal(calls[0].signal,controller.signal)

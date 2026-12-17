@@ -512,7 +512,7 @@ var hints = {
   answer: "answer \u586B\u56DE\u590D\u6A21\u677F\uFF0C\u4F8B\u5982 {{#llm.text#}}\u3002\u516C\u5F00\u8F93\u51FA answer \u548C files\u3002outputs \u53EF\u4E3A\u5B50\u5DE5\u4F5C\u6D41\u53E6\u9009\u547D\u540D\u8F93\u51FA\u3002\u539F\u751F\u5F15\u7528\u7531\u5E73\u53F0\u5C55\u793A\u3002",
   end: "\u666E\u901A\u5DE5\u4F5C\u6D41\u7684\u7ED3\u675F\u8282\u70B9\uFF0Coutputs[] \u586B variable \u548C value_selector\u3002\u5BF9\u8BDD\u6D41\u4F7F\u7528 answer\u3002",
   llm: "model.provider=platform\uFF0Cname \u53D6 models \u7684 id\u3002prompt_template[] \u586B role \u548C text\u3002context.variable_selector \u5173\u8054\u68C0\u7D22\u7ED3\u679C\uFF0C\u5728\u63D0\u793A\u8BCD\u4E2D\u5199 {{#context#}}\u3002\u7ED3\u6784\u5316\u8F93\u51FA\u7528 structured_output_enabled \u4E0E structured_output.schema\u3002",
-  "dsh-agent": "\u7528 task\u3001instructions \u63D2\u5165\u4E0A\u6E38\u53D8\u91CF\u3002\u89C6\u89C9\u6A21\u578B\u53EF\u5F15\u7528 {{#sys.files#}} \u6216\u4E0A\u6E38 images \u770B\u56FE\u3002\u5E73\u53F0\u6C99\u76D2 sandbox_tools \u9ED8\u8BA4\u5F00\u542F terminal\u3001edit\u3001view_image\uFF0C\u6309\u9700\u5F00\u542F read_file\u3001team\uFF0C\u65E0\u9700\u6280\u80FD\u3002\u672C\u673A\u8BFB\u5199\u9700\u8981\u6302\u8F7D\u6280\u80FD\u5E76\u6388\u6743\u3002\u6210\u679C\u4FDD\u5B58\u5230\u672C\u8282\u70B9\u7684 outputs \u5B50\u76EE\u5F55\u3002\u7528 text\u3001files\u3001images \u4F20\u9012\u6B63\u6587\u3001\u4EA4\u4ED8\u6587\u4EF6\u548C\u56FE\u7247\u3002resources.knowledge \u586B\u77E5\u8BC6\u5E93 ID \u6570\u7EC4\uFF0C\u5176\u4ED6\u80FD\u529B\u53D6 resources \u6216 workflows\u3002max_steps 1\u2013100\uFF0Ctimeout_seconds 1\u20133600\u3002",
+  "dsh-agent": "\u7528 task\u3001instructions \u63D2\u5165\u4E0A\u6E38\u53D8\u91CF\u3002\u89C6\u89C9\u6A21\u578B\u53EF\u5F15\u7528 {{#sys.files#}} \u6216\u4E0A\u6E38 images \u770B\u56FE\u3002\u5E73\u53F0\u6C99\u76D2 sandbox_tools \u9ED8\u8BA4\u5F00\u542F terminal\u3001edit\u3001view_image\uFF0C\u6309\u9700\u5F00\u542F read_file\u3001team\uFF0C\u65E0\u9700\u6280\u80FD\u3002\u672C\u673A local_tools.terminal \u53EF\u624B\u52A8\u5F00\u5173\u3002\u7701\u7565\u65F6\u672A\u6302\u6280\u80FD\u9ED8\u8BA4\u5173\u95ED\u3001\u6302\u6280\u80FD\u9ED8\u8BA4\u5F00\u542F\u3002\u5F00\u542F\u7EC8\u7AEF\u4ECD\u9700\u9010\u6761\u786E\u8BA4\u547D\u4EE4\u3002\u6210\u679C\u4FDD\u5B58\u5230\u672C\u8282\u70B9\u7684 outputs \u5B50\u76EE\u5F55\u3002\u7528 text\u3001files\u3001images \u4F20\u9012\u6B63\u6587\u3001\u4EA4\u4ED8\u6587\u4EF6\u548C\u56FE\u7247\u3002resources.knowledge \u586B\u77E5\u8BC6\u5E93 ID \u6570\u7EC4\uFF0C\u5176\u4ED6\u80FD\u529B\u53D6 resources \u6216 workflows\u3002max_steps 1\u2013100\uFF0Ctimeout_seconds 1\u20133600\u3002",
   "knowledge-retrieval": "query_variable_selector \u9009\u5B57\u7B26\u4E32\u3002dataset_ids \u586B collections \u8FD4\u56DE\u7684\u5B57\u7B26\u4E32 ID\u3002multiple_retrieval_config \u53EF\u8BBE top_k\u3001score_threshold \u548C\u91CD\u6392\u3002context \u7528\u4E8E\u56DE\u7B54\uFF0Cresult \u4FDD\u7559\u539F\u59CB\u547D\u4E2D\uFF0Csources \u63D0\u4F9B\u5B9A\u4F4D\uFF0Cdiagnostics \u63D0\u4F9B\u5206\u6570\u3002",
   "if-else": "cases[] \u6309\u987A\u5E8F\u5339\u914D\uFF0C\u542B case_id\u3001logical_operator \u548C conditions[]\u3002\u6761\u4EF6\u586B variable_selector\u3001comparison_operator\u3001value\u3002\u51FA\u8FB9 sourceHandle \u5BF9\u5E94 case_id\uFF0C\u515C\u5E95\u4E3A false\u3002",
   code: "variables[] \u5C06 variable \u6620\u5C04\u5230 value_selector\u3002main \u8FD4\u56DE\u4E0E outputs \u540C\u540D\u540C\u7C7B\u578B\u7684\u5BF9\u8C61\u3002\u6587\u4EF6\u5165\u53C2\u7528 data_base64 \u8BFB\u53D6\uFF0C\u672C\u673A\u8FD8\u53EF\u7528 path\u3002\u4EA4\u4ED8\u6587\u4EF6\u53EF\u989D\u5916\u8FD4\u56DE __files \u6570\u7EC4\uFF0C\u6BCF\u9879\u542B name\u3001data_base64\uFF0C\u81EA\u52A8\u751F\u6210 files \u548C images\u3002data.dsh.execution \u4E3A local\uFF08\u9ED8\u8BA4\uFF0C\u7528\u6237\u540C\u610F\u540E\u5728\u7535\u8111\u6267\u884C\uFF09\u6216 sandbox\uFF08\u5E73\u53F0\u6C99\u76D2\uFF09\u3002\u6258\u7BA1\u526F\u672C\u56FA\u5B9A\u4F7F\u7528\u5E73\u53F0\u6C99\u76D2\u3002",
@@ -2697,6 +2697,7 @@ async function executeSandboxTool(name2, args, io, signal) {
 // src/runtime/workflow-agent.ts
 var agentNodeSchema = z15.object({
   sandbox_tools: sandboxToolsSchema,
+  local_tools: z15.strictObject({ terminal: z15.boolean().optional() }).optional(),
   context: workflowContextSchema,
   instructions: z15.string().max(64e3).optional(),
   task: z15.string().trim().min(1).max(64e3),
@@ -2852,7 +2853,7 @@ var workflowNodes = {
     recoverable: true,
     outputs: fields(["text", "files", "images"]),
     references: (data) => mappings2(data.variables),
-    placement: (data) => data.execution?.environment === "sandbox" ? "platform" : z16.object({ skill: z16.array(z16.string()) }).loose().parse(data.resources).skill.length ? environment(data) : "any"
+    placement: (data) => data.execution?.environment === "sandbox" ? "platform" : z16.object({ skill: z16.array(z16.string()) }).loose().parse(data.resources).skill.length || z16.object({ terminal: z16.boolean().optional() }).optional().parse(data.local_tools)?.terminal ? environment(data) : "any"
   }
 };
 function workflowNode(type) {
@@ -3377,9 +3378,10 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
             agentNodeSchema.shape.max_steps.parse(data.max_steps);
             agentNodeSchema.shape.timeout_seconds.parse(data.timeout_seconds);
             agentNodeSchema.shape.approval.parse(data.approval);
+            agentNodeSchema.shape.local_tools.parse(data.local_tools);
           }
           const agent = purpose !== "save" ? agentNodeSchema.parse(data) : void 0;
-          if (agent && agent.execution.environment === "local" && agent.resources.skill.length > 0 && !allowLocal) throw new Error("Local Agent requires explicit confirmation");
+          if (agent && !allowLocal && definition2?.placement(data) === "local") throw new Error("Local Agent requires explicit confirmation");
           if (purpose === "run" && agent && agent.execution.environment === "sandbox" && agent.resources.skill.some((key2) => !agent.skill_assets?.[key2])) throw new Error("Upload selected remote skills before running");
           break;
         }
@@ -5025,8 +5027,9 @@ function localRuntimeInfo() {
   const platform = { win32: "Windows", darwin: "macOS", linux: "Linux" }[process.platform] ?? process.platform;
   return { platform, shell: interpreter, architecture: process.arch, hostNode: process.versions.node };
 }
-async function localAgentTools({ ctx, cwd, session: session2, approve, signal, outputBytes: outputBytes2 }, records, available) {
-  if (!records.length) return [];
+async function localAgentTools({ ctx, cwd, session: session2, approve, signal, outputBytes: outputBytes2, terminal }, records, available) {
+  const commands = terminal ?? records.length > 0;
+  if (!records.length && !commands) return [];
   signal.throwIfAborted();
   const skills = records.map((record4) => {
     const { kind, skillPath } = record4;
@@ -5034,18 +5037,20 @@ async function localAgentTools({ ctx, cwd, session: session2, approve, signal, o
       throw Error("\u8BF7\u91CD\u65B0\u5B89\u88C5\u9009\u4E2D\u7684\u672C\u673A\u6280\u80FD");
     return skillInfo(record4, dirname2(skillPath));
   });
-  const fs = ctx.get("fs"), shell = ctx.get("shell"), policies = ctx.get("sandboxPolicy");
-  if (!cwd || !isAbsolute3(cwd) || !approve) throw Error("\u672C\u673A\u6280\u80FD\u9700\u8981\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u6388\u6743");
-  const subprocess = ctx.get("subprocess");
-  if (!fs?.readBytes || !shell?.run && !subprocess?.spawn || !policies?.resolve)
-    throw Error("\u672C\u673A\u6280\u80FD\u9700\u8981 Harness \u6587\u4EF6\u3001\u7EC8\u7AEF\u4E0E\u6C99\u76D2\u670D\u52A1");
+  const fs = ctx.get("fs"), policies = ctx.get("sandboxPolicy");
+  if (!cwd || !isAbsolute3(cwd) || !approve) throw Error("\u672C\u673A\u5DE5\u5177\u9700\u8981\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u6388\u6743");
+  const shell = commands ? ctx.get("shell") : void 0;
+  const subprocess = commands ? ctx.get("subprocess") : void 0;
+  if (commands && !shell?.run && !subprocess?.spawn) throw Error("\u672C\u673A\u547D\u4EE4\u9700\u8981 Harness \u7EC8\u7AEF\u670D\u52A1");
+  if (!fs?.resolve || !fs.processPath || session2 && !fs.contains || records.length && !fs.readBytes || !policies?.resolve)
+    throw Error("\u672C\u673A\u5DE5\u5177\u9700\u8981 Harness \u6587\u4EF6\u4E0E\u6C99\u76D2\u670D\u52A1");
   const root = await fs.resolve(cwd, { signal });
   const workdir = fs.processPath(root);
   const policy = () => {
     const selected = policies.resolve(session2 ? { session: session2 } : {});
     if (!["workspace-write", "read-only", "danger-full-access"].includes(selected.mode))
       throw Error("\u5F53\u524D Harness \u672A\u63D0\u4F9B\u53EF\u7528\u7684\u6C99\u76D2\u7B56\u7565");
-    if (shell?.sandboxMode === void 0 && selected.mode !== "danger-full-access" && !ctx.get("sandbox")?.confine)
+    if (commands && shell?.sandboxMode === void 0 && selected.mode !== "danger-full-access" && !ctx.get("sandbox")?.confine)
       throw Error("\u5F53\u524D\u7EC8\u7AEF\u4E0D\u652F\u6301 Harness \u6C99\u7BB1\u7B56\u7565\uFF0C\u65E0\u6CD5\u6267\u884C\u672C\u673A\u547D\u4EE4");
     return session2 ? selected : { ...selected, workspaceRoot: workdir };
   };
@@ -5064,7 +5069,7 @@ async function localAgentTools({ ctx, cwd, session: session2, approve, signal, o
       return { structuredContent: result };
     } });
   }
-  bind("read_file", "Read a UTF-8 file in the workspace, or the absolute path of a selected skill\u2019s SKILL.md or references/ document.", "path", async (path) => {
+  if (records.length) bind("read_file", "Read a UTF-8 file in the workspace, or the absolute path of a selected skill\u2019s SKILL.md or references/ document.", "path", async (path) => {
     if (isAbsolute3(path)) {
       const target = resolve2(path);
       const index = skills.findIndex(({ directory: directory2 }) => {
@@ -5084,7 +5089,7 @@ async function localAgentTools({ ctx, cwd, session: session2, approve, signal, o
     if (text3.includes("\0")) throw Error("\u672C\u673A\u6587\u4EF6\u4E0D\u662F\u6587\u672C");
     return { text: text3 };
   });
-  bind(
+  if (commands) bind(
     "run_command",
     "Run one foreground " + interpreter + " command in the local workspace. Each command requires user approval.",
     "command",
@@ -5552,14 +5557,15 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
       });
     }
     const local = node2.execution.environment === "local";
+    const terminal = local ? node2.local_tools?.terminal ?? node2.resources.skill.length > 0 : node2.sandbox_tools.terminal;
     let skills = [], directory2, runtime;
     const visual = grant.catalog.find((row) => row.id === node2.model.name)?.input?.includes("image");
     const useCommands = !visual && delivery.hasImages(inputs);
-    if (useCommands && !(local ? node2.resources.skill.length : node2.sandbox_tools.terminal)) {
+    if (useCommands && !terminal) {
       throw new Error("\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FE\u7247\uFF0C\u8BF7\u9009\u62E9\u89C6\u89C9\u6A21\u578B\u6216\u542F\u7528\u547D\u4EE4\u5904\u7406\u56FE\u7247");
     }
-    if (local && node2.resources.skill.length) {
-      const selected = await localTools(node2, available, signal, trace);
+    if (local && (terminal || node2.resources.skill.length)) {
+      const selected = await localTools(node2, available, signal, trace, terminal);
       skills = selected.skills;
       runtime = localRuntimeInfo();
       directory2 = await delivery.agent(inputs, selected.host, null, signal);
@@ -5576,7 +5582,7 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
       }
     }
     const pictures = visual ? delivery.images(inputs) : [];
-    const writable = local || node2.sandbox_tools.terminal || node2.sandbox_tools.edit;
+    const writable = terminal || !local && node2.sandbox_tools.edit;
     const environment2 = agentEnvironment({
       remote: !local,
       runtime,
@@ -5785,16 +5791,14 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
   }
   let workspaceReady;
   const localHost = () => workspaceReady ??= options.workspace(signal);
-  async function localTools(node2, available, abort, trace) {
+  async function localTools(node2, available, abort, trace, terminal) {
     const host = await localHost();
     trace.cwd = host.cwd;
     const records = node2.resources.skill.map(options.localSkill);
-    const ok = await approve("\u5141\u8BB8\u672C\u673A\u6280\u80FD\u8BFB\u53D6\u5DE5\u4F5C\u533A\u6587\u4EF6\uFF1F\u547D\u4EE4\u6267\u884C\u5C06\u53E6\u884C\u786E\u8BA4\u3002", {
-      cwd: host.cwd,
-      skills: records.map((row) => row.name)
-    }, abort);
-    if (!ok) throw new Error("\u5DF2\u62D2\u7EDD\u672C\u673A\u6280\u80FD\u8BBF\u95EE");
-    return { host, skills: await localAgentTools({ ...host, approve, signal: abort, outputBytes }, records, available) };
+    const reason = terminal ? "\u5141\u8BB8 Agent \u4F7F\u7528\u672C\u673A\u5DE5\u4F5C\u533A\u5E76\u6536\u96C6\u672C\u6B21\u4EA4\u4ED8\u6587\u4EF6\uFF1F\u547D\u4EE4\u6267\u884C\u5C06\u53E6\u884C\u786E\u8BA4\u3002" : "\u5141\u8BB8\u672C\u673A\u6280\u80FD\u8BFB\u53D6\u5DE5\u4F5C\u533A\u6587\u4EF6\uFF1F";
+    const ok = await approve(reason, { cwd: host.cwd, skills: records.map((row) => row.name) }, abort);
+    if (!ok) throw new Error("\u5DF2\u62D2\u7EDD\u672C\u673A\u5DE5\u4F5C\u533A\u8BBF\u95EE");
+    return { host, skills: await localAgentTools({ ...host, approve, signal: abort, outputBytes, terminal }, records, available) };
   }
   let size = 0;
   const event = (name2, data) => {
@@ -6852,6 +6856,8 @@ function openStudio(ctx, grant, expire) {
           issue("\u6A21\u578B\u4E0D\u652F\u6301\u601D\u8003\u5F3A\u5EA6 " + level);
       }
       if (data.type !== "dsh-agent") continue;
+      if (data.execution?.environment === "local" && (data.local_tools?.terminal ?? data.resources?.skill?.length))
+        unchecked.add("\u672C\u673A\u5DE5\u4F5C\u533A\u4E0E\u547D\u4EE4\u6267\u884C\u8BB8\u53EF");
       for (const [kind, keys] of Object.entries(data.resources ?? {})) {
         if (kind === "knowledge" || !Array.isArray(keys)) continue;
         for (const ref of keys) {

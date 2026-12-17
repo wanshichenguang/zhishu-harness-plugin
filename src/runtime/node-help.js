@@ -8,7 +8,7 @@ const hints = {
   answer: 'answer 填回复模板，例如 {{#llm.text#}}。公开输出 answer 和 files。outputs 可为子工作流另选命名输出。原生引用由平台展示。',
   end: '普通工作流的结束节点，outputs[] 填 variable 和 value_selector。对话流使用 answer。',
   llm: 'model.provider=platform，name 取 models 的 id。prompt_template[] 填 role 和 text。context.variable_selector 关联检索结果，在提示词中写 {{#context#}}。结构化输出用 structured_output_enabled 与 structured_output.schema。',
-  'dsh-agent': '用 task、instructions 插入上游变量。视觉模型可引用 {{#sys.files#}} 或上游 images 看图。平台沙盒 sandbox_tools 默认开启 terminal、edit、view_image，按需开启 read_file、team，无需技能。本机读写需要挂载技能并授权。成果保存到本节点的 outputs 子目录。用 text、files、images 传递正文、交付文件和图片。resources.knowledge 填知识库 ID 数组，其他能力取 resources 或 workflows。max_steps 1–100，timeout_seconds 1–3600。',
+  'dsh-agent': '用 task、instructions 插入上游变量。视觉模型可引用 {{#sys.files#}} 或上游 images 看图。平台沙盒 sandbox_tools 默认开启 terminal、edit、view_image，按需开启 read_file、team，无需技能。本机 local_tools.terminal 可手动开关。省略时未挂技能默认关闭、挂技能默认开启。开启终端仍需逐条确认命令。成果保存到本节点的 outputs 子目录。用 text、files、images 传递正文、交付文件和图片。resources.knowledge 填知识库 ID 数组，其他能力取 resources 或 workflows。max_steps 1–100，timeout_seconds 1–3600。',
   'knowledge-retrieval': 'query_variable_selector 选字符串。dataset_ids 填 collections 返回的字符串 ID。multiple_retrieval_config 可设 top_k、score_threshold 和重排。context 用于回答，result 保留原始命中，sources 提供定位，diagnostics 提供分数。',
   'if-else': 'cases[] 按顺序匹配，含 case_id、logical_operator 和 conditions[]。条件填 variable_selector、comparison_operator、value。出边 sourceHandle 对应 case_id，兜底为 false。',
   code: 'variables[] 将 variable 映射到 value_selector。main 返回与 outputs 同名同类型的对象。文件入参用 data_base64 读取，本机还可用 path。交付文件可额外返回 __files 数组，每项含 name、data_base64，自动生成 files 和 images。data.dsh.execution 为 local（默认，用户同意后在电脑执行）或 sandbox（平台沙盒）。托管副本固定使用平台沙盒。',

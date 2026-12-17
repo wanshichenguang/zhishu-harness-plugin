@@ -72,7 +72,7 @@ await page.route('https://test.local/**', async route=>{
   const text = body.file==='txt'?'原文':'内容2'
   const data = (body.file==='png'?image:Buffer.from(text)).toString('base64')
   await route.fulfill({json:{
-    list:{models:[{id:'model',name:'测试模型',input:['image']}],installed:[],drafts:[draft]},
+    list:{models:[{id:'model',name:'测试模型',input:['image']}],installed:[{local:'demo',name:'报表技能',kind:'skill'}],drafts:[draft]},
     plugins:[],debug:'r'+requests.filter(item=>item.action==='debug').length,
     artifact:{id:body.file,data},logs:{items:[record]},trace:{...record,...result},revealArtifact:{directory:'output'},
   }[body.action] ?? {items:[],rerank_models:[]}})
@@ -161,6 +161,27 @@ try {
   if (process.env.ZHISHU_SCREENSHOTS) await sandbox.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'sandbox-tools.png')})
   await page.getByRole('button',{name:'这台电脑'}).click()
   assert.equal(await sandbox.count(),0)
+  const local = page.locator('details').filter({has:page.getByText('本机工具',{exact:false})})
+  assert.equal(await local.getAttribute('open'),null)
+  await local.locator('summary').click()
+  const terminal = local.getByRole('switch',{name:'本机终端'})
+  assert.equal(await terminal.isChecked(),false)
+  await page.getByRole('button',{name:/添加能力/}).click()
+  const skills = page.getByRole('dialog',{name:'添加能力'})
+  await skills.getByRole('checkbox',{name:/报表技能/}).check()
+  await skills.getByRole('button',{name:'关闭'}).click()
+  assert.equal(await terminal.isChecked(),true)
+  await terminal.uncheck()
+  await page.getByRole('button',{name:'平台沙盒'}).click()
+  assert.equal(await local.count(),0)
+  await page.getByRole('button',{name:'这台电脑'}).click()
+  await local.locator('summary').click()
+  assert.equal(await terminal.isChecked(),false)
+  await local.getByRole('button',{name:'跟随技能'}).click()
+  assert.equal(await terminal.isChecked(),true)
+  await page.getByRole('button',{name:'移除 报表技能'}).click()
+  assert.equal(await terminal.isChecked(),false)
+  await terminal.check()
   await page.getByRole('button',{name:'平台沙盒'}).click()
   await sandbox.locator('summary').click()
   assert.deepEqual(await switches.evaluateAll(list=>list.map(input=>input.checked)),[false,true,true,true,true])
@@ -175,6 +196,7 @@ try {
   assert.equal(requests.filter(item=>item.action==='debug').at(-1).files[0].variable,'doc')
   const savedAgent = requests.filter(item=>item.action==='save').at(-1).document.workflow.graph.nodes.find(node=>node.id==='agent')
   assert.deepEqual(savedAgent.data.sandbox_tools,{terminal:false,edit:true,view_image:true,read_file:true,team:true})
+  assert.deepEqual(savedAgent.data.local_tools,{terminal:true})
   await page.evaluate(()=>window.hosted())
   const hostedZip = page.waitForEvent('download')
   await logs.getByRole('button',{name:'全部下载'}).click()

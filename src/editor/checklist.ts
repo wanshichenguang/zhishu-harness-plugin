@@ -57,7 +57,7 @@ export function issueField(issue: AnyIssue, node: EditorNode | undefined): strin
 }
 
 /**
- * Placement check for running or publishing on the platform: local code and local skill Agents are refused there.
+ * Identify code, skills and terminal commands configured to use this computer.
  * @param data - node settings to inspect for local execution requirements.
  * @returns whether the node requires this computer.
  */
@@ -66,7 +66,8 @@ export const runsLocally = (data: Record<string, unknown>): boolean => {
   if (data.type === 'code') return record(data.dsh).execution !== 'sandbox'
   if (data.type !== 'dsh-agent') return false
   const skills = record(data.resources).skill
-  return Array.isArray(skills) && skills.length > 0 && record(data.execution).environment !== 'sandbox'
+  return record(data.execution).environment !== 'sandbox'
+    && (record(data.local_tools).terminal === true || Array.isArray(skills) && skills.length > 0)
 }
 
 /**

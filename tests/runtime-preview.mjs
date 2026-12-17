@@ -184,6 +184,26 @@ try {
     return Response.json({code:0,data:{outputs:{text:'ok',__files:[{name:'成果.csv',data_base64:Buffer.from('最终版').toString('base64')}]}}})
   }
   const options={session:{header:{cwd:folder}},approve:async()=>true}
+  const localDraft=await call('create',{name:'Local terminal',template:'agentChat'})
+  const config=localDraft.document.workflow.graph.nodes[1].data
+  config.execution={environment:'local'}
+  const fileAdapter=adapter.prepareCall
+  for(const [skills,terminal,names] of [[[],undefined,[]],[[],true,['run_command']],[[skill],false,['read_file']],[[skill],undefined,['read_file','run_command']]]){
+    config.resources.skill=skills
+    if(terminal===undefined)delete config.local_tools
+    else config.local_tools={terminal}
+    localDraft.hash=(await call('save',localDraft)).hash
+    const approvals=[]
+    adapter.prepareCall=async()=>({async *stream({tools,messages}){
+      assert.deepEqual(tools.map(t=>t.name),names)
+      if(!names.includes('run_command'))assert.doesNotMatch(JSON.stringify(messages),/Save only final deliverables/)
+      yield {type:'text-delta',text:'ready'}
+    }})
+    const preview=await readRun(localDraft,{'sys.query':'check'},undefined,{...options,approve:async label=>{approvals.push(label);return true}})
+    assert.equal(preview.result.state,'succeeded',preview.result.error)
+    assert.equal(approvals.length,names.length?1:0)
+  }
+  adapter.prepareCall=fileAdapter
   const completed=await readRun({...delivery,files},{'sys.query':'分析'},undefined,options)
   assert.equal(completed.result.state,'succeeded',completed.result.error)
   assert.match(completed.result.outputs.answer,/最终版/)

@@ -34,7 +34,7 @@ export interface WorkflowNodeDefinition {
   /**
    * Execution destination required by this configuration.
    * @param data - node configuration.
-   * @returns `local` for local code and local skill Agents, `platform` for sandboxed ones.
+   * @returns `local` for local code and Agents with workspace access, `platform` for sandboxed ones.
    */
   placement(data: WorkflowNodeData): WorkflowNodePlacement
 }
@@ -160,7 +160,9 @@ export const workflowNodes: Readonly<Record<string, WorkflowNodeDefinition>> = {
     } },
   'dsh-agent': { services: ['agent'], recoverable: true, outputs: fields(['text', 'files', 'images']), references: data => mappings(data.variables),
     placement: data => (data.execution as { environment?: string } | undefined)?.environment === 'sandbox'
-      ? 'platform' : z.object({ skill: z.array(z.string()) }).loose().parse(data.resources).skill.length ? environment(data) : 'any' },
+      ? 'platform' : z.object({ skill: z.array(z.string()) }).loose().parse(data.resources).skill.length
+        || z.object({ terminal: z.boolean().optional() }).optional().parse(data.local_tools)?.terminal
+        ? environment(data) : 'any' },
 }
 
 /**

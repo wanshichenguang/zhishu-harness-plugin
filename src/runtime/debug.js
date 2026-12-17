@@ -120,14 +120,15 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
       })
     }
     const local=node.execution.environment==='local'
+    const terminal=local ? (node.local_tools?.terminal ?? node.resources.skill.length>0) : node.sandbox_tools.terminal
     let skills=[],directory,runtime
     const visual=grant.catalog.find(row=>row.id===node.model.name)?.input?.includes('image')
     const useCommands=!visual && delivery.hasImages(inputs)
-    if (useCommands && !(local ? node.resources.skill.length : node.sandbox_tools.terminal)) {
+    if (useCommands && !terminal) {
       throw new Error('当前模型不支持图片，请选择视觉模型或启用命令处理图片')
     }
-    if(local && node.resources.skill.length) {
-      const selected=await localTools(node,available,signal,trace)
+    if(local && (terminal || node.resources.skill.length)) {
+      const selected=await localTools(node,available,signal,trace,terminal)
       skills=selected.skills
       runtime=localRuntimeInfo()
       directory=await delivery.agent(inputs,selected.host,null,signal)
@@ -144,7 +145,7 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
       }
     }
     const pictures=visual?delivery.images(inputs):[]
-    const writable=local || node.sandbox_tools.terminal || node.sandbox_tools.edit
+    const writable=terminal || (!local && node.sandbox_tools.edit)
     const environment=agentEnvironment({
       remote:!local,runtime,skills,hasFiles:delivery.hasFiles(inputs),imageFilesOnly:useCommands,
       approval:local,commands:available.has(local?'run_command':'exec_command'),reader:available.has('read_file'),
@@ -310,15 +311,14 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   }
   let workspaceReady
   const localHost = () => workspaceReady ??= options.workspace(signal)
-  async function localTools(node,available,abort,trace) {
+  async function localTools(node,available,abort,trace,terminal) {
     const host=await localHost()
     trace.cwd=host.cwd
     const records=node.resources.skill.map(options.localSkill)
-    const ok=await approve('允许本机技能读取工作区文件？命令执行将另行确认。',{
-      cwd:host.cwd,skills:records.map(row=>row.name),
-    },abort)
-    if(!ok)throw new Error('已拒绝本机技能访问')
-    return {host,skills:await localAgentTools({...host,approve,signal:abort,outputBytes},records,available)}
+    const reason=terminal?'允许 Agent 使用本机工作区并收集本次交付文件？命令执行将另行确认。':'允许本机技能读取工作区文件？'
+    const ok=await approve(reason,{cwd:host.cwd,skills:records.map(row=>row.name)},abort)
+    if(!ok)throw new Error('已拒绝本机工作区访问')
+    return {host,skills:await localAgentTools({...host,approve,signal:abort,outputBytes,terminal},records,available)}
   }
   let size = 0
   const event = (name, data) => {

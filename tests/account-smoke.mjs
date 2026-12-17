@@ -249,6 +249,8 @@ const server = createServer(async (req, res) => {
   chats++
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   if(body.tools?.some(t=>t.function.name==='run_command')&&JSON.stringify(body.messages).includes('Local agent test')){
+    const plain=JSON.stringify(body.messages).includes('without skill')
+    assert.equal(body.tools.some(t=>t.function.name==='read_file'),!plain)
     const output=body.messages.find(m=>m.role==='tool')
     const delta=output?{content:JSON.stringify(output).includes('zs_local_result')?'passed':String(output.content).slice(0,220)}:{
       tool_calls:[{index:0,id:'qa_local_command',type:'function',function:{name:'run_command',arguments:JSON.stringify({command:'echo zs_local_result'})}}]}
@@ -475,34 +477,37 @@ try {
     const skill=await post('localCreate',{name:'qa-skill',slug:'qa-skill',kind:'skill',description:'QA',zip,version:'1.0.0'})
     const row=await post('create',{template:'agentChat',name:'Local Agent QA'})
     const agent=row.document.workflow.graph.nodes.find(n=>n.data.type==='dsh-agent')
-    agent.data.resources.skill=[skill]
     agent.data.execution={environment:'local'}
     try {
-      row.hash=(await post('save',{id:row.id,hash:row.hash,document:row.document})).hash
-      const run=await post('debug',{id:row.id,hash:row.hash,inputs:{'sys.query':'Local agent test'}})
-      let done=false,buffer=''
-      const approvals=new Set()
-      for await(const data of (await post('stream',{run})).body.pipeThrough(new TextDecoderStream())){
-        const frames=(buffer+data).split('\n\n')
-        buffer=frames.pop()
-        for(const frame of frames){
-          const turn=JSON.parse(frame.slice(6))
-          for(const item of turn.approvals??[])if(!approvals.has(item.id)){
-            approvals.add(item.id)
-            await post('decide',{run,approval:item.id,allowed:true})
+      for (const withSkill of [true,false]) {
+        agent.data.resources.skill=withSkill?[skill]:[]
+        if(!withSkill)agent.data.local_tools={terminal:true}
+        row.hash=(await post('save',{id:row.id,hash:row.hash,document:row.document})).hash
+        const run=await post('debug',{id:row.id,hash:row.hash,inputs:{'sys.query':withSkill?'Local agent test':'Local agent test without skill'}})
+        let done=false,buffer=''
+        const approvals=new Set()
+        for await(const data of (await post('stream',{run})).body.pipeThrough(new TextDecoderStream())){
+          const frames=(buffer+data).split('\n\n')
+          buffer=frames.pop()
+          for(const frame of frames){
+            const turn=JSON.parse(frame.slice(6))
+            for(const item of turn.approvals??[])if(!approvals.has(item.id)){
+              approvals.add(item.id)
+              await post('decide',{run,approval:item.id,allowed:true})
+            }
+            if(turn.state==='running')continue
+            if(turn.state!=='succeeded'||turn.outputs.answer!=='passed'||approvals.size!==2)throw Error(turn.error||JSON.stringify(turn.outputs))
+            done=true
           }
-          if(turn.state==='running')continue
-          if(turn.state!=='succeeded'||turn.outputs.answer!=='passed'||approvals.size!==2)throw Error(turn.error||JSON.stringify(turn.outputs))
-          done=true
         }
+        if(!done)throw Error('Agent test ended early')
       }
-      if(!done)throw Error('Agent test ended early')
     }finally{
       await post('remove',{id:row.id,hash:row.hash})
       await post('uninstall',{id:skill})
     }
   },zip_base64)
-  console.log('Local Agent command with explicit workspace and command confirmation verified')
+  console.log('Local Agent command with and without skills, with workspace and per-command approval verified')
   page.on('pageerror', error => console.error(error.message))
   const tab = name => page.locator('.zs-main > nav').getByText(name, { exact: true }).click()
   await tab('工作流')

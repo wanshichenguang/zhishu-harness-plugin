@@ -466,6 +466,8 @@ function openStudio(ctx, grant, expire) {
           issue('模型不支持思考强度 '+level)
       }
       if(data.type!=='dsh-agent')continue
+      if(data.execution?.environment==='local' && (data.local_tools?.terminal ?? data.resources?.skill?.length))
+        unchecked.add('本机工作区与命令执行许可')
       for(const [kind,keys] of Object.entries(data.resources??{})){
         if(kind==='knowledge'||!Array.isArray(keys))continue
         for(const ref of keys){

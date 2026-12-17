@@ -1,4 +1,4 @@
-/** Only explicitly selected local skills receive access to the Harness workspace. */
+/** A local Agent can read selected skills and independently request authorized commands. */
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parse } from 'yaml'
 import { z } from 'zod'
@@ -24,9 +24,10 @@ export function localRuntimeInfo() {
   return {platform,shell:interpreter,architecture:process.arch,hostNode:process.versions.node}
 }
 
-/** Return selected skill metadata alongside the two tool definitions, scoped to this Agent invocation. */
-export async function localAgentTools({ctx,cwd,session,approve,signal,outputBytes}, records, available) {
-  if (!records.length) return []
+/** Older drafts without a terminal switch enable commands only when skills are selected. */
+export async function localAgentTools({ctx,cwd,session,approve,signal,outputBytes,terminal}, records, available) {
+  const commands = terminal ?? records.length>0
+  if (!records.length && !commands) return []
   signal.throwIfAborted()
   const skills = records.map(record => {
     const {kind,skillPath}=record
@@ -34,18 +35,20 @@ export async function localAgentTools({ctx,cwd,session,approve,signal,outputByte
       throw Error('请重新安装选中的本机技能')
     return skillInfo(record,dirname(skillPath))
   })
-  const fs = ctx.get('fs'), shell = ctx.get('shell'), policies = ctx.get('sandboxPolicy')
-  if (!cwd || !isAbsolute(cwd) || !approve)throw Error('本机技能需要工作目录与授权')
-  const subprocess=ctx.get('subprocess')
-  if(!fs?.readBytes || (!shell?.run&&!subprocess?.spawn) || !policies?.resolve)
-    throw Error('本机技能需要 Harness 文件、终端与沙盒服务')
+  const fs = ctx.get('fs'), policies = ctx.get('sandboxPolicy')
+  if (!cwd || !isAbsolute(cwd) || !approve)throw Error('本机工具需要工作目录与授权')
+  const shell=commands?ctx.get('shell'):undefined
+  const subprocess=commands?ctx.get('subprocess'):undefined
+  if(commands && !shell?.run && !subprocess?.spawn) throw Error('本机命令需要 Harness 终端服务')
+  if(!fs?.resolve || !fs.processPath || (session && !fs.contains) || (records.length && !fs.readBytes) || !policies?.resolve)
+    throw Error('本机工具需要 Harness 文件与沙盒服务')
   const root = await fs.resolve(cwd,{signal})
   const workdir = fs.processPath(root)
   const policy = () => {
     const selected = policies.resolve(session ? {session} : {})
     if (!['workspace-write','read-only','danger-full-access'].includes(selected.mode))
       throw Error('当前 Harness 未提供可用的沙盒策略')
-    if (shell?.sandboxMode === undefined && selected.mode !== 'danger-full-access' && !ctx.get('sandbox')?.confine)
+    if (commands && shell?.sandboxMode === undefined && selected.mode !== 'danger-full-access' && !ctx.get('sandbox')?.confine)
       throw Error('当前终端不支持 Harness 沙箱策略，无法执行本机命令')
     // A preview outside an active conversation has its own host-selected directory.
     return session ? selected : {...selected,workspaceRoot:workdir}
@@ -67,7 +70,7 @@ export async function localAgentTools({ctx,cwd,session,approve,signal,outputByte
     }})
   }
 
-  bind('read_file','Read a UTF-8 file in the workspace, or the absolute path of a selected skill’s SKILL.md or references/ document.','path',async path => {
+  if (records.length) bind('read_file','Read a UTF-8 file in the workspace, or the absolute path of a selected skill’s SKILL.md or references/ document.','path',async path => {
     if (isAbsolute(path)) {
       const target=resolve(path)
       const index=skills.findIndex(({directory})=>{
@@ -88,7 +91,7 @@ export async function localAgentTools({ctx,cwd,session,approve,signal,outputByte
     return {text}
   })
 
-  bind('run_command','Run one foreground '+interpreter+' command in the local workspace. Each command requires user approval.',
+  if (commands) bind('run_command','Run one foreground '+interpreter+' command in the local workspace. Each command requires user approval.',
     'command',async command => {
       const initial = policy()
       const allowed = await approve('在本机执行 '+interpreter+' 命令',{cwd:workdir,command,mode:initial.mode},signal)

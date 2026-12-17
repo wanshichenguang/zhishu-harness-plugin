@@ -730,6 +730,33 @@ function WorkflowCallPanel() {
   </>
 }
 
+function LocalTools() {
+  const { node, readonly, t, update } = usePanel()
+  const configured = record(node.data.local_tools).terminal
+  const followsSkills = typeof configured !== 'boolean'
+  const enabled = followsSkills ? list(record(node.data.resources).skill).length > 0 : configured
+  const setTerminal = (value?: boolean) => update(data => {
+    const next = { ...data }
+    const tools = { ...record(data.local_tools) }
+    if (value === undefined) delete tools.terminal
+    else tools.terminal = value
+    if (Object.keys(tools).length) next.local_tools = tools
+    else delete next.local_tools
+    return next
+  })
+  return <details className={css.sandboxTools} key={node.id}>
+    <summary>{t('localTools')}<span>{t(followsSkills ? 'followSkills' : 'manualTerminal')} · {t(enabled ? 'terminalOn' : 'terminalOff')}</span></summary>
+    <p className={css.hint}>{t('agentExecutionHint')}</p>
+    <label>
+      <span>{t('localTerminal')}<small>{t('localTerminalHint')}</small></span>
+      <input type="checkbox" role="switch" aria-label={t('localTerminal')} disabled={readonly}
+        checked={enabled} onChange={event => setTerminal(event.target.checked)}/>
+    </label>
+    {!readonly && !followsSkills && <button type="button" className={css.link}
+      onClick={() => setTerminal()}>{t('followSkills')}</button>}
+  </details>
+}
+
 function SandboxTools() {
   const { node, readonly, t, update } = usePanel()
   const configured = record(node.data.sandbox_tools)
@@ -827,7 +854,7 @@ function AgentPanel() {
         {t(place === 'local' ? 'executionLocal' : 'executionSandbox')}</button>)}</div>
       {record(node.data.execution).environment === 'sandbox'
         ? <SandboxTools/>
-        : <p className={css.hint}>{t('agentExecutionHint')}</p>}
+        : <LocalTools/>}
       {skillNeedsReader(node.data) && <p role="alert" className={css.issue}>{t('issue.sandbox-skill-reader-required')}</p>}
     </Section>
   </>
