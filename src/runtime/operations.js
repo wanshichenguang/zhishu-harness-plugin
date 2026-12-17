@@ -8,7 +8,7 @@ import {exportWorkflowDsl} from './workflow-dsl.ts'
 const runActions=['run','result','logs','trace','costs','cancel','evaluate']
 const actions=[
   'nodes','node_schema','workflow_guide','collections','wiki','search','models','workflows','hosted','interface','template','resources','read','create',
-  'draft','update','patch_node','validate','copy','versions','restore','delete','publish_plan','publish','host_history','host_read','host_restore','host_change',
+  'draft','update','patch_node','validate','copy','versions','version_delete','restore','delete','publish_plan','publish','host_history','host_read','host_restore','host_change',
   ...runActions,'knowledge_config','collection','collection_create','collection_update','collection_references','collection_share',
   'collection_unshare','collection_delete','wiki_configure','wiki_overview','documents','document','document_preview',
   'document_upload','document_update','document_action','segments','segment_add','segment_update','segment_delete',
@@ -24,7 +24,7 @@ export const parameters={type:'object',additionalProperties:false,required:['act
   request_key:string,conversation_id:string,run_id:string,previous_run_id:string,wait_ms:integer,checks:rows,
   files:{type:'array',items:{type:'object',properties:{variable:string,path:string},required:['variable','path']}},
   access:{type:'string',enum:['local','owner','signed-in','cloud','market']},share:{type:'boolean'},
-  operation:string,version_id:string,version:string,before:integer,revision:integer,kind:string,name:string,
+  operation:string,version_id:string,version:string,before:{anyOf:[integer,string]},revision:integer,kind:string,name:string,
   slug:string,description:string,path:string,content:string,options:object,status:string,offset:integer,limit:integer,
 }}
 
@@ -103,11 +103,20 @@ export async function operate(input,context,exec){
       node.data={...node.data,...changes}
       return edit({...input,source:exportWorkflowDsl(row.document)})
     }
-    case 'validate':
+    case 'validate':{
+      try{return edit(input)}
+      catch(error){return {valid:false,saveable:false,runnable:false,issues:[error.message],unchecked:[]}}
+    }
     case 'update':
     case 'restore':return edit(input)
     case 'copy':return summary(await invoke('copyDraft',{id}))
     case 'versions':return invoke('versions',{id})
+    case 'version_delete':{
+      const version=uuid.parse(input.version_id)
+      const row=await invoke('open',{id})
+      await approve('删除本地历史版本 · '+row.name+' · '+version+'。当前草稿与线上应用不受影响。')
+      return invoke('deleteVersion',{id,version})
+    }
     case 'delete':{
       const local=await invoke('open',{id})
       if(input.hash!==local.hash)throw Error('请核对最新草稿 hash')

@@ -24,7 +24,7 @@ const call=async(action,args={})=>{
   const text=await tool.execute({action,...args},{agent:{session:{header:{cwd}}},signal:AbortSignal.timeout(8000),callId:randomUUID()})
   return ['template','read'].includes(action)?text:JSON.parse(text)
 }
-const app=randomUUID(),version=randomUUID(),run=randomUUID()
+const app=randomUUID(),version=randomUUID(),run=randomUUID(),partial=randomUUID(),marked=randomUUID()
 const ok=data=>Response.json({code:0,data})
 globalThis.fetch=async(url,options)=>{
   const path=new URL(url).pathname
@@ -37,6 +37,13 @@ globalThis.fetch=async(url,options)=>{
     return ok({id:app,current_version_id:version,web_url:'https://example.test/chatbot/'+app})
   }
   if(path==='/workflow-apps/'+app+'/runs'){
+    if(options.method==='GET'){
+      const params=new URL(url).searchParams
+      assert.equal(params.get('limit'),'1')
+      assert.equal(params.get('before'),run)
+      assert.equal(params.get('conversation_id'),app)
+      return ok({items:[{id:partial,conversation_id:app,partial:true}],more:false,next:null})
+    }
     assert.equal(body.files[0].variable,'document')
     assert.equal(Buffer.from(body.files[0].data,'base64').toString(),'hello attachment')
     submitted++
@@ -47,6 +54,8 @@ globalThis.fetch=async(url,options)=>{
     return new Response(frame('workflow',{seq:1,data:{event:{index:0,node:{id:'abc',outputs:{answer:'OK'}}}}})+
       frame('status',{id:run,state:'succeeded',outputs:{answer:'OK'}}))
   }
+  if(path.endsWith('/'+marked))return ok({id:marked,state:'succeeded',outputs:{answer:'unfinished',__zhishu_partial:true}})
+  if(path.endsWith('/'+partial))return ok({id:partial,state:'succeeded',outputs:{answer:'unfinished'},partial:true})
   if(path.endsWith('/'+run))return ok({id:run,state:'succeeded',outputs:{answer:'OK'}})
   if(path==='/knowledge/collections/12/documents'){
     assert.equal(body.name,'notes.md')
@@ -102,6 +111,13 @@ try{
   assert((await call('trace',args)).steps.length>=2)
   doc.app.name='Revised'
   const changes={id,hash,source:stringify(doc)}
+  const invalidInput=structuredClone(doc)
+  invalidInput.workflow.graph.nodes[0].data.variables=[{variable:'amount',type:'number',required:true}]
+  const invalidReport=await call('validate',{source:stringify(invalidInput)})
+  assert.equal(invalidReport.saveable,true)
+  assert.equal(invalidReport.runnable,false)
+  assert(invalidReport.issues.length)
+  assert.equal((await call('validate',{source:stringify(invalidInput),inputs:{amount:12}})).runnable,true)
   assert.equal((await call('validate',changes)).valid,true)
   const edit=await call('update',changes)
   await assert.rejects(call('update',changes),/hash/)
@@ -115,6 +131,13 @@ try{
   await call('publish_plan',publish)
   await assert.rejects(call('publish',publish),/未获用户确认/)
   await assert.rejects(call('delete',{id,hash}),/未获用户确认/)
+  const first=await call('logs',{id,limit:1})
+  assert.equal(first.more,true)
+  const second=await call('logs',{id,limit:1,before:first.next})
+  assert.equal(second.items[0].id,sample.run_id)
+  assert.equal(second.more,false)
+  assert.equal((await call('logs',{id,limit:1,conversation_id:sample.conversation_id})).items[0].id,sample.run_id)
+  await assert.rejects(call('version_delete',{id,version_id:edit.backup_version_id}),/未获用户确认/)
   assert.equal(publications,0)
   const file={collection_id:'12',path:'notes.md'}
   await assert.rejects(call('document_upload',file),/未获用户确认/)
@@ -129,8 +152,24 @@ try{
   assert.equal((await call('run',{...target,files:[{variable:'document',path:'notes.md'}]})).outputs.answer,'OK')
   assert.equal((await call('trace',{...target,run_id:run})).steps[0].outputs.answer,'OK')
   assert.equal(submitted,1)
+  const earlier=await call('logs',{...target,limit:1,before:run,conversation_id:app})
+  assert.equal(earlier.items[0].partial,true)
+  for(const run_id of [partial,marked]){
+    const evaluation=await call('evaluate',{...target,run_id,checks:[{path:['outputs','answer'],op:'exists'}]})
+    assert.equal(evaluation.results[0].passed,true)
+    assert.equal(evaluation.passed,false)
+    assert.equal(evaluation.partial,true)
+    assert.equal(evaluation.outputs.answer,'unfinished')
+  }
+  await call('version_delete',{id,version_id:edit.backup_version_id})
+  assert(!(await call('versions',{id})).some(ver=>ver.id===edit.backup_version_id))
   const local=await call('resource_create',{kind:'prompt',name:'QA',slug:'qa',content:'test'})
   assert.equal((await call('resource_detail',local)).content,'test')
+  const resources=await call('resources',{query:'qa',page:1,limit:2})
+  assert.equal(resources.items[0].id,local.id)
+  assert.equal(resources.total,1)
+  assert.equal(resources.more,false)
+  assert.equal((await call('resources',{page:2,limit:1})).items.length,0)
   const fileDraft=await grant.studio.invoke({action:'create',template:'docChat',name:'File'})
   const g=fileDraft.document.workflow.graph
   g.nodes=g.nodes.filter(n=>n.id!=='llm')

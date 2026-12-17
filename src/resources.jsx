@@ -57,7 +57,7 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
   const others=kind==='skill'&&['all','harness','directory'].includes(mode)?native.filter(r=>!managed.has(r.name)&&
     (mode==='all'||(mode==='directory')===!!r.discoveredOnly)&&
     [r.name,r.description,r.source].join(' ').toLowerCase().includes(query.toLowerCase())):[]
-  const rows=data?.installed.filter(r=>r.kind===kind && !r.workflowOnly && (mode==='all'||mode===(r.own?'own':'downloaded')||mode==='harness'&&available.has('zs-'+r.slug.replaceAll('_','-'))) && (kind!=='workflow'||r.own||!r.draftId) && [r.slug,r.name,r.description].join(' ').toLowerCase().includes(query.toLowerCase()))
+  const rows=data?.installed.filter(r=>r.kind===kind && !r.workflowOnly && (mode==='all'||mode===(r.own?'own':'downloaded')||mode==='harness'&&available.has('zs-'+r.slug.replaceAll('_','-'))) && [r.slug,r.name,r.description].join(' ').toLowerCase().includes(query.toLowerCase()))
   const {visible,pager}=useResourcePage([...(rows??[]),...others],query,mode)
   if(kind==='workflow'&&!rows?.length&&!error)return null
   return <div className={kind==='workflow'?'zs-page zs-versions':'zs-resource-list'}>
@@ -276,6 +276,9 @@ function Connection({row,t,config,setConfig,headers,setHeaders,content,tools,set
   </section>
 }
 
+Object.assign(resourceZh,{clearLocalVersion:'删除本地版本',clearVersionConfirm:'永久删除这个本地历史版本？当前版本和云端资源会保留。'})
+Object.assign(resourceEn,{clearLocalVersion:'Delete local version',clearVersionConfirm:'Delete this local version permanently? The current version and cloud copies will be kept.'})
+
 function ResourceDetail({row,t,close,next,share}){
   const [data,set]=useState(null),[error,report]=useState(''),[busy,wait]=useState(false)
   const [headers,setHeaders]=useState([]),[tools,setTools]=useState(null)
@@ -287,9 +290,15 @@ function ResourceDetail({row,t,close,next,share}){
     }).catch(e=>report(e.message))
   },[row.local])
   async function act(action,version){
-    if(action!=='reviewStatus'&&!window.confirm(t(version?'confirmSwitch':'withdrawHint')))return
+    const deleting=action==='deleteResourceVersion'
+    const message=deleting?'clearVersionConfirm':version?'confirmSwitch':'withdrawHint'
+    if(action!=='reviewStatus'&&!window.confirm(t(message)+(version?' · v'+version:'')))return
     wait(true);report('')
-    try{await studio(action,{id:row.local,version});close()}catch(e){report(e.message)}finally{wait(false)}
+    try{
+      await studio(action,{id:row.local,version})
+      if(deleting)set(old=>({...old,history:old.history.filter(v=>v.version!==version)}))
+      else close()
+    }catch(e){report(e.message)}finally{wait(false)}
   }
   return <Modal open title={resourceTitle(row)} closeLabel={t('close')} onClose={close} className={row.kind==='skill'?'zs-resource-modal zs-skill-modal':'zs-resource-modal'}>
     <div className="zs-fields">
@@ -309,7 +318,8 @@ function ResourceDetail({row,t,close,next,share}){
           {row.own&&['pending','published'].includes(row.state)&&<button disabled={busy} onClick={()=>act('withdrawResource')}>{t('withdrawResource')}</button>}</div>
         {!data.history.length&&<small>{t('noVersion')}</small>}
         {data.history.map(v=><div className="zs-row" key={v.version}><strong>v{v.version}</strong><small>{new Date(v.created).toLocaleString()}</small>
-          <button disabled={busy} onClick={()=>act('resourceRestore',v.version)}>{t('restoreResource')}</button></div>)}
+          <button disabled={busy} onClick={()=>act('resourceRestore',v.version)}>{t('restoreResource')}</button>
+          <button disabled={busy} onClick={()=>act('deleteResourceVersion',v.version)}>{t('clearLocalVersion')}</button></div>)}
       </>}
     </div>
   </Modal>

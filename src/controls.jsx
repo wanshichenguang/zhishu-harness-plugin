@@ -1,6 +1,6 @@
-import { useRef, useEffect, useLayoutEffect, useMemo } from 'react'
+import { useRef, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, X, Plus } from 'lucide-react'
+import { ArrowLeft, X, Plus, Ellipsis } from 'lucide-react'
 import MarkdownIt from 'markdown-it'
 
 export { Plus as IconPlusOutlineRegular }
@@ -37,21 +37,56 @@ export function Modal({ open, title, closeLabel, onClose, children, className })
 }
 export function Menu({ anchor, open, onClose, children }) {
   const trigger = useRef(null), menu = useRef(null)
+  const close = useRef(onClose)
+  close.current = onClose
   useLayoutEffect(() => {
     if (!open) return
     const rect = trigger.current.getBoundingClientRect()
     const el = menu.current
-    el.style.left = Math.max(8, rect.right - el.offsetWidth) + 'px'
-    el.style.top = Math.max(8, rect.bottom + el.offsetHeight < innerHeight ? rect.bottom : rect.top - el.offsetHeight) + 'px'
+    const width = document.documentElement.clientWidth, height = document.documentElement.clientHeight
+    const below = height - rect.bottom - 12, above = rect.top - 12
+    const up = below < el.offsetHeight && above > below
+    const clamp = (value, max) => Math.max(8, Math.min(value, max - 8))
+    el.style.maxHeight = Math.min(height - 16, Math.max(96, up ? above : below)) + 'px'
+    el.style.left = clamp(rect.right - el.offsetWidth, width - el.offsetWidth) + 'px'
+    el.style.top = clamp(up ? rect.top - el.offsetHeight - 4 : rect.bottom + 4, height - el.offsetHeight) + 'px'
+    const items = () => Array.from(el.querySelectorAll('[role=menuitem]:enabled'))
+    items()[0]?.focus({preventScroll:true})
     const dismiss = e => {
-      if (e.type === 'keydown' ? e.key === 'Escape' : !el.contains(e.target) && !trigger.current.contains(e.target)) onClose()
+      if (e.type === 'keydown') {
+        if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+          e.preventDefault()
+          const all = items(), index = all.indexOf(document.activeElement)
+          const next = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : index + (e.key === 'ArrowDown' ? 1 : -1)
+          all[(next + all.length) % all.length]?.focus()
+          return
+        }
+        if (e.key !== 'Escape' && e.key !== 'Tab') return
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation() }
+        trigger.current.querySelector('button')?.focus({preventScroll:true})
+      } else if (e.target instanceof Node && (el.contains(e.target) || trigger.current.contains(e.target))) return
+      close.current()
     }
     const events = ['pointerdown', 'keydown', 'scroll', 'resize']
     for (const event of events) window.addEventListener(event, dismiss, true)
     return () => { for (const event of events) window.removeEventListener(event, dismiss, true) }
-  }, [open, onClose])
+  }, [open])
   return <><span ref={trigger}>{anchor}</span>{open && createPortal(
-    <div className="zs-menu" ref={menu} role="menu">{children}</div>, document.body)}</>
+    <div className="zs-menu" ref={menu} role="menu" onClick={e=>{
+      if (!e.target.closest('[role=menuitem]')) return
+      trigger.current.querySelector('button')?.focus({preventScroll:true})
+      onClose()
+    }}>{children}</div>, document.body)}</>
+}
+
+export function CardMenu({label, disabled, children}) {
+  const [open,toggle] = useState(false)
+  return <div className="zs-card-menu"><Menu open={open} onClose={()=>toggle(false)} anchor={
+    <button type="button" disabled={disabled} title={label} aria-label={label} aria-haspopup="menu" aria-expanded={open}
+      onClick={()=>toggle(!open)} onKeyDown={event=>{
+        if(event.key==='ArrowDown'){event.preventDefault();toggle(true)}
+      }}><Ellipsis size={18}/></button>
+  }>{children}</Menu></div>
 }
 export const MenuItemButton = ({ danger, disabled, onSelect, children }) =>
   <button type="button" role="menuitem" disabled={disabled} data-danger={danger} onClick={onSelect}>{children}</button>

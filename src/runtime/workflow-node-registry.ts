@@ -94,6 +94,7 @@ export function workflowVision(data: WorkflowNodeData): string[] | undefined {
 /** Every node type the runner accepts, keyed by Dify `data.type`. */
 export const workflowNodes: Readonly<Record<string, WorkflowNodeDefinition>> = {
   'start': native(declaredWorkflowOutputs),
+  'dsh-inputs': native(declaredWorkflowOutputs),
   'end': native(none, data => mappings(data.outputs)),
   // Dify's Answer node of chatflows: a template whose text is the reply.
   'answer': native(fields(['answer', 'files']), data => workflowTextReferences(data.answer)),

@@ -1,13 +1,48 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {ArrowLeft,ArrowUpRight,FileText,Maximize2,Minimize2,Minus,Plus,Scan,Search} from 'lucide-react'
-import {indexAtlas,layoutAtlas,type Point} from './atlas.ts'
+import {indexAtlas,layoutAtlas,MAX_DRAWN,type Point} from './atlas.ts'
 import type {Translate} from './KnowledgeForms.tsx'
 import type {KnowledgeApi,WikiMembership} from './knowledge-api.ts'
 import css from './WikiAtlas.module.css'
 
-type Props={id:string;api:KnowledgeApi;revision:number;ready:number;initialDoc:string;t:Translate;open:(name:string,doc:string)=>void}
+declare const __ZHISHU_ATLAS_WORKER__: string
+type Layout = ReturnType<typeof layoutAtlas>
+type Props={id:string;api:KnowledgeApi;revision:number;pending:boolean;initialDoc:string;t:Translate;open:(name:string,doc:string)=>void}
 
-export function WikiAtlas({id,api,revision,ready,initialDoc,t,open}:Props){
+/** Keep small graphs instantaneous. A superseded search cancels its worker and cannot replace newer results. */
+function useAtlasLayout(points:Point[]) {
+  const direct=useMemo(()=>points.length<=40 ? layoutAtlas(points) : undefined,[points])
+  const [done,complete]=useState<{ points:Point[]; layout:Layout }>()
+  useEffect(()=>{
+    if (direct) return
+    const visible=points.slice(0,MAX_DRAWN)
+    const ids=new Set(visible.map(p=>p.id))
+    const url=URL.createObjectURL(new Blob([__ZHISHU_ATLAS_WORKER__],{type:'text/javascript'}))
+    let worker:Worker | undefined
+    const fallback=()=>complete({points,layout:layoutAtlas(visible)})
+    try {
+      worker=new Worker(url)
+      worker.onmessage=(event:MessageEvent<Layout>)=>{
+        worker?.terminate()
+        complete({points,layout:event.data})
+      }
+      worker.onerror=event=>{
+        event.preventDefault()
+        worker?.terminate()
+        fallback()
+      }
+      worker.postMessage(visible.map(point=>({...point,links:new Map([...point.links].filter(([id])=>ids.has(id)))})))
+    } catch {
+      // Some hosts disallow workers created from a blob URL.
+      worker?.terminate()
+      fallback()
+    }
+    return ()=>{worker?.terminate();URL.revokeObjectURL(url)}
+  },[direct,points])
+  return direct ?? (done?.points===points ? done.layout : undefined)
+}
+
+export function WikiAtlas({id,api,revision,pending,initialDoc,t,open}:Props){
   const [rows,load]=useState<WikiMembership[]>()
   const [error,fail]=useState('')
   const [doc,filter]=useState(initialDoc)
@@ -34,7 +69,8 @@ export function WikiAtlas({id,api,revision,ready,initialDoc,t,open}:Props){
     }
     void fetchGraph().catch(e=>{if(active)fail(e.message)})
     return ()=>{active=false}
-  },[id,api,revision,ready,t])
+  // Summaries can finish out of chunk order. Refresh the whole graph at batch completion, not on every progress poll.
+  },[id,api,revision,pending,t])
   useEffect(()=>{
     if(!full)return
     function close(e:KeyboardEvent){if(e.key==='Escape')expand(false)}
@@ -44,20 +80,21 @@ export function WikiAtlas({id,api,revision,ready,initialDoc,t,open}:Props){
   const docs=useMemo(()=>new Map(rows?.map(r=>[r.document_id,r.name])),[rows])
   const index=useMemo(()=>indexAtlas(rows??[],doc),[rows,doc])
   const current=index.byId.get(selected)
-  const matches=useMemo(()=>index.ranked.filter(n=>n.title.toLowerCase().includes(query.trim().toLowerCase())),[index,query])
+  const term=query.trim().toLowerCase()
+  const matches=useMemo(()=>term?index.ranked.filter(n=>n.title.toLowerCase().includes(term)):index.ranked,[index,term])
   const shown=useMemo(()=>{
     if(local&&current)return [current,...index.ranked.filter(n=>current.links.has(n.id))]
-    if(!query.trim())return index.ranked
-    const nearby=new Set(matches.slice(0,240).flatMap(n=>[...n.links.keys()]))
+    if(!term)return index.ranked
+    const nearby=new Set(matches.slice(0,MAX_DRAWN).flatMap(n=>[...n.links.keys()]))
     return [...new Set([...matches,...index.ranked.filter(n=>nearby.has(n.id))])]
-  },[index,matches,current,local,query])
-  const layout=useMemo(()=>layoutAtlas(shown),[shown])
+  },[index,matches,current,local,term])
+  const layout=useAtlasLayout(shown)
   const links=useMemo(()=>current?index.ranked.filter(n=>current.links.has(n.id)).sort((a,b)=>
     current.links.get(b.id)!-current.links.get(a.id)!):matches,[index,current,matches])
   const reset=()=>{select('');focus(false);search('')}
   function pick(n:Point){
     select(n.id)
-    if(!layout.nodes.some(p=>p.id===n.id))focus(true)
+    if(!shown.slice(0,MAX_DRAWN).some(p=>p.id===n.id))focus(true)
   }
   if(error)return <p role="alert">{t('graphFailed')} · {error}</p>
   if(!rows)return <p>{t('graphLoading')}</p>
@@ -75,7 +112,7 @@ export function WikiAtlas({id,api,revision,ready,initialDoc,t,open}:Props){
       </button>
     </header>
     <div className={css.body}>
-      <NetworkView {...{layout,current,pick,t}} clear={reset}/>
+      {layout?<NetworkView {...{layout,current,pick,t}} clear={reset}/>:<div className={css.map}><p role="status">{t('graphLoading')}</p></div>}
       <aside>
         {current?<div className={css.selection}>
           <button onClick={reset}><ArrowLeft size={14}/>{t('graphReturn')}</button>
@@ -92,7 +129,7 @@ export function WikiAtlas({id,api,revision,ready,initialDoc,t,open}:Props){
             const items=links.filter(n=>n.doc===isDoc)
             return items.length>0&&<section key={String(isDoc)}>
               <h4>{t(isDoc?'docNodes':current&&!current.doc?'linked':'topicIndex')} · {items.length}<small>{t(current?'graphEdges':'wikiCount')}</small></h4>
-              {items.slice(0,240).map(n=><button key={n.id} title={n.title} onClick={()=>pick(n)}>
+              {items.slice(0,MAX_DRAWN).map(n=><button key={n.id} title={n.title} onClick={()=>pick(n)}>
                 {isDoc?<FileText size={14}/>:<i/>}<span>{n.title}</span>{isDoc&&<small>#{n.id.slice(2)}</small>}
                 <small>{current?.links.get(n.id)??n.count}</small></button>)}
             </section>
@@ -101,11 +138,11 @@ export function WikiAtlas({id,api,revision,ready,initialDoc,t,open}:Props){
       </aside>
     </div>
     <footer><i/>{t('topicIndex')} {index.ranked.filter(n=>!n.doc).length}<FileText size={14}/>{t('docNodes')} {doc?1:docs.size}
-      <small>{t('graphHint')} {shown.length>240&&t('graphLimited')+' 240 / '+shown.length}</small></footer>
+      <small>{t('graphHint')} {shown.length>MAX_DRAWN&&t('graphLimited')+' '+MAX_DRAWN+' / '+shown.length}</small></footer>
   </section>
 }
 
-function NetworkView({layout,current,pick,t,clear}:{layout:ReturnType<typeof layoutAtlas>;current?:Point;pick:(p:Point)=>void;t:Translate;clear:()=>void}){
+function NetworkView({layout,current,pick,t,clear}:{layout:Layout;current?:Point;pick:(p:Point)=>void;t:Translate;clear:()=>void}){
   const canvas=useRef<SVGSVGElement>(null)
   const [hover,mark]=useState('')
   const [view,move]=useState({x:0,y:0,k:1})

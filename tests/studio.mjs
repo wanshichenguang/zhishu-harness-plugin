@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -46,6 +47,66 @@ async function readRun(run){
   throw Error('stream closed before completion')
 }
 try {
+  {
+    const base='http://legacy.example.test'
+    const location=join(folder,'zhishu',createHash('sha256').update(base+':'+grant.user.id).digest('hex'))
+    mkdirSync(location,{recursive:true})
+    const path=join(location,'studio.sqlite')
+    const db=new DatabaseSync(path)
+    db.exec(`CREATE TABLE installed(id TEXT PRIMARY KEY,family TEXT UNIQUE,info TEXT,content TEXT);
+      CREATE TABLE resource_versions(local TEXT,version TEXT,info TEXT,content TEXT,created INTEGER,PRIMARY KEY(local,version));
+      CREATE TABLE previews(id TEXT PRIMARY KEY,draft TEXT,started INTEGER,body TEXT);
+      CREATE TABLE drafts(id TEXT PRIMARY KEY,name TEXT,hash TEXT,doc TEXT,updated INTEGER)`)
+    const key=randomUUID(), resourceId=randomUUID(), draft=randomUUID(), conversation=randomUUID()
+    for(const version of ['1.0.0','2.0.0']){
+      const content='---\nname: migrated\ndescription: Test\n---\nSkill '+version
+      const zip=Buffer.from(zipSync({'SKILL.md':strToU8(content)})).toString('base64')
+      const info=JSON.stringify({kind:'skill',slug:'migrated',name:'Migrated',version,zip})
+      if(version==='1.0.0')db.prepare('INSERT INTO resource_versions VALUES(?,?,?,?,?)').run(key,version,info,content,1)
+      else db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(key,'local:migrated',info,content)
+    }
+    db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(resourceId,'local:legacy',JSON.stringify({
+      kind:'mcp',name:'Existing',tools:[{name:'echo',inputSchema:{type:'object'}}]}),'{}')
+    for(let n=0;n<103;n++){
+      db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)').run(randomUUID(),'draft '+n,'hash','{"app":{}}',n)
+      db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(randomUUID(),draft,1,JSON.stringify({
+        conversation_id:conversation,inputs:{query:'message '+n},outputs:{answer:'partial answer',__zhishu_partial:true}}))
+    }
+    db.close()
+    const migrated=factory.open({...grant,base})
+    try{
+      const info=(await migrated.invoke({action:'list'})).installed.find(r=>r.local===key)
+      assert(!info.issue&&!info.zip)
+      assert.equal((await migrated.invoke({action:'resourceTools',id:resourceId}))[0].name,'echo')
+      await migrated.invoke({action:'resourceRestore',id:key,version:'1.0.0'})
+      assert.match(await migrated.invoke({action:'resourceSource',id:key}),/Skill 1\.0\.0/)
+      assert.deepEqual((await migrated.invoke({action:'resourceHistory',id:key})).map(v=>v.version),['2.0.0'])
+      await assert.rejects(migrated.invoke({action:'deleteResourceVersion',id:key,version:'1.0.0'}),/非当前版本/)
+      assert(await migrated.invoke({action:'deleteResourceVersion',id:key,version:'2.0.0'}))
+      assert.deepEqual(await migrated.invoke({action:'resourceHistory',id:key}),[])
+      const page=await migrated.operate({action:'workflows',query:'DRAFT',page:2,limit:100})
+      assert.equal(page.total,103)
+      assert.equal(page.items.length,3)
+      assert.equal(page.more,false)
+      const rows=[]
+      let before
+      do{
+        const part=await migrated.invoke({action:'logs',id:draft,limit:50,before,conversation_id:conversation})
+        rows.push(...part.items)
+        before=part.next
+      }while(before)
+      assert.equal(new Set(rows.map(r=>r.id)).size,103)
+      assert.equal(rows.length,103)
+      assert(rows.every(row=>row.partial))
+      await migrated.invoke({action:'deletePreview',id:draft,run:rows[0].id})
+      await assert.rejects(migrated.invoke({action:'trace',id:draft,run:rows[0].id}))
+    }finally{migrated.close()}
+    const reopened=factory.open({...grant,base})
+    try{
+      assert.match(await reopened.invoke({action:'resource',id:key}),/Skill 1\.0\.0/)
+    }finally{reopened.close()}
+    console.log('Migrated ZIP, MCP, 103 drafts and equal-timestamp previews without truncation')
+  }
   const previous = factory.open({ ...grant, base: 'https://103.47.80.86:18080/api/v1/client' })
   const oldDraft = await previous.invoke({ action: 'create', name: 'Migration' })
   previous.close()
@@ -575,6 +636,11 @@ try {
   assert.deepEqual(again.items.map(row=>row.kind),['prompt'])
   const linkedPrompt=(await call('open',{id:copy.draftId})).document.workflow.graph.nodes[1].data.resources.prompt[0]
   assert.equal(await call('resource',{id:linkedPrompt}),'private user example')
+  await call('localCreate',{kind:'prompt',name:'Private',slug:'private-prompt',version:'1.0.1',local:library,
+    description:'',content:'A newer version'})
+  assert.equal(await call('cloudRestore',{id:'37'}),library)
+  assert.equal(await call('resource',{id:library}),'private user example')
+  assert.equal((await call('resourceHistory',{id:library}))[0].version,'1.0.1')
   assert.equal((await call('open',{id:backup.id})).hash,cloudArgs.hash)
   const localOnly=await makeResource('mcp','private-transport',{content:JSON.stringify({mcpServers:{test:{url:'https://example.test/mcp',transport:'sse'}}})})
   mainAgent.resources.mcp=[localOnly]
@@ -589,6 +655,48 @@ try {
     assert.equal(edges.length,nodes.length-1)
     assert.equal(nodes.at(-1).data.type,expected?'answer':'start')
     if(expected) assert.equal(nodes.at(-2).data.memory.window.size,10)
+  }
+  {
+    // Nested drafts restore in dependency order even with arbitrary snapshot ordering.
+    const root=await call('create',{name:'Recovery root'}), parent=await call('create',{name:'Recovery parent'})
+    const leaf=await call('create',{name:'Recovery leaf'})
+    const standalone=structuredClone(root.document)
+    for(const [item,next] of [[parent,leaf],[root,parent]]){
+      item.document.workflow.graph.nodes[1].data=await studio.operate({action:'interface',id:next.id})
+      item.document.workflow.graph.nodes.at(-1).data.answer='{{#llm.answer#}}'
+      Object.assign(item,await call('save',item))
+    }
+    const sources=new Map()
+    for(const item of [root,parent,leaf])sources.set(item.id,await call('export',{id:item.id}))
+    const revision=randomUUID(), application=randomUUID()
+    let order=[root,parent,leaf], previous
+    globalThis.fetch=async()=>Response.json({code:0,data:{id:revision,workflow_id:root.id,current_version_id:revision,
+      snapshot:{workflow_id:root.id,resources:[],skills:[],source:sources.get(root.id),
+        editor_sources:Object.fromEntries(order.map(r=>[r.id,sources.get(r.id)]))}}})
+    for(const keys of [[root,parent,leaf],[root,leaf,parent],[leaf,parent,root]]){
+      order=keys
+      const restored=await call('hostRestore',{app:application,workflow:root.id,current:revision,version:revision,mode:'pull',hash:root.hash})
+      root.hash=restored.hash
+      const child=await call('open',{id:restored.document.workflow.graph.nodes[1].data.workflow_id})
+      const end=await call('open',{id:child.document.workflow.graph.nodes[1].data.workflow_id})
+      assert.equal(end.name,leaf.name)
+      assert.notEqual(leaf.id,end.id)
+      if(previous)assert.deepEqual([child.id,end.id],previous)
+      previous=[child.id,end.id]
+    }
+    const versions=await call('versions',root)
+    assert.equal(versions.length,1)
+    await assert.rejects(call('remove',parent),/历史版本/)
+    await assert.rejects(call('deleteVersion',{id:leaf.id,version:versions[0].id}))
+    await call('deleteVersion',{id:root.id,version:versions[0].id})
+    await call('remove',parent)
+    assert.equal((await call('open',root)).hash,root.hash)
+    assert.equal((await call('versions',root)).length,0)
+    const published=await call('publish',{id:root.id,hash:root.hash,access:'local'})
+    Object.assign(root,await call('save',{...root,document:standalone}))
+    const historical=await call('version',{id:root.id,version:published.version})
+    assert.equal(historical.workflow.graph.nodes[1].data.workflow_id,previous[0])
+    console.log('Repeated three-level restoration, immutable history and single version removal verified')
   }
 } finally {
   studio.close()

@@ -4,6 +4,8 @@
 
 ## 从当前安装版取配置
 
+预检请看 validate 的 saveable、runnable、issues 和 unchecked。用真实样本测试模型、技能、检索权限和外部服务。运行时若已生成正文后达到长度上限，保留部分结果供诊断，调整输出长度或拆分任务后重新验收。切勿以命中某个关键词代替完整性检查。
+
 以下 JSON 传给 zhishu_platform。nodes 返回节点目录。node_schema 的 defaults 是新节点默认值，issues 表示还需补充的配置。options 可试算动态输出。传草稿 id 时以实际图为准，加 node 查看可用变量和引用类型，用 draft 查看保存值。不要把默认参数当成账号拥有的模型或资源。
 
 ```json

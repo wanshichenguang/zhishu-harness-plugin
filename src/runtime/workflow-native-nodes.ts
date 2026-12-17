@@ -85,9 +85,16 @@ export async function executeNativeNode(node: WorkflowGraph['nodes'][number], ct
   ctx.signal.throwIfAborted()
   const d = node.data, read = ctx.read
   switch (d.type) {
-    case 'start': {
-      const defaults = nodeRecords(d.variables).map(f => [String(f.variable), f.type === 'array' || f.type === 'file-list' ? [] : f.type === 'number' || f.type === 'file' ? null : ''])
-      return { outputs: { ...Object.fromEntries(defaults), ...ctx.inputs } }
+    case 'start': case 'dsh-inputs': {
+      // An expanded child has its own unbound fields, even when the parent uses the same names.
+      const supplied = d.type === 'start' ? ctx.inputs : {}
+      const values = nodeRecords(d.variables).map(field => {
+        const name = String(field.variable)
+        const empty = field.type === 'array' || field.type === 'file-list' ? [] : field.type === 'checkbox' ? false
+          : field.type === 'number' || field.type === 'file' || field.type === 'json_object' ? null : ''
+        return [name, (Object.hasOwn(supplied, name) ? supplied[name] : undefined) ?? field.default ?? empty]
+      })
+      return { outputs: { ...supplied, ...Object.fromEntries(values) } }
     }
     case 'loop-start': case 'iteration-start': case 'loop-end': return { outputs: {} }
     case 'end': return { outputs: mapped(d.outputs, read) }
@@ -157,7 +164,11 @@ export async function executeNativeNode(node: WorkflowGraph['nodes'][number], ct
         metadata_filtering_conditions: { logical_operator: filter.logical_operator ?? 'and', conditions: nodeRecords(filter.conditions).map(i => ({ ...i, value: dynamic(i.value ?? null, read) })) },
         metadata_model: nodeRecord(d.metadata_model_config ?? {}).name ?? null }))
       const hits = Array.isArray(result.result) ? result.result : []
-      return { inputs: { query }, outputs: { result: hits, ...knowledgeFields(hits) } }
+      const fields = ctx.citationNumbers ? knowledgeFields(hits) : {
+        context: hits.map(hit => hit && typeof hit === 'object' && !Array.isArray(hit) ? display(hit.content) : '').join('\n\n'),
+        sources: [], diagnostics: [],
+      }
+      return { inputs: { query }, outputs: { result: hits, ...fields } }
     }
     default: throw new Error(`Unsupported workflow node: ${d.type}`)
   }

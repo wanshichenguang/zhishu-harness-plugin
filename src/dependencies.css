@@ -13,3 +13,7 @@
 .zs-main dialog:modal .zs-fields .zs-share-choice label {display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer}
 .zs-main dialog:modal .zs-fields .zs-share-choice input {width:16px;height:16px;accent-color:var(--zs-accent)}
 .zs-share-choice small {display:block;margin:6px 0 0 26px;line-height:1.6}
+.zs-main .zs-publish-dialog {width:min(520px,calc(100% - 32px))}
+.zs-publish-dialog .zs-upload-set ul {margin:0;max-height:26vh}
+.zs-main .zs-publish-dialog .zs-upload-set li {gap:8px;padding:10px 12px}
+.zs-publish-dialog .zs-upload-set p {margin:8px 0 0}

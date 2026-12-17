@@ -1,7 +1,7 @@
 import {nodeHelp} from './node-help.js'
 /** Account-scoped workflow drafts, immutable versions and resource installations. */
 import {operate as agentOperation,parameters,toolResult} from './operations.js'
-import { DatabaseSync } from 'node:sqlite'
+import { catalog, openStudioDatabase, previewPage, putResource } from './studio-db.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -89,15 +89,7 @@ function openStudio(ctx, grant, expire) {
     if (existsSync(join(previous, 'studio.sqlite'))) renameSync(previous, location)
   }
   mkdirSync(location, { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(join(location, 'studio.sqlite'))
-  db.exec(`PRAGMA busy_timeout=3000;
-    CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, name TEXT, hash TEXT, doc TEXT, updated INTEGER);
-    CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, draft TEXT, hash TEXT, doc TEXT, created INTEGER, url TEXT);
-    CREATE TABLE IF NOT EXISTS installed(id TEXT PRIMARY KEY, family TEXT UNIQUE, info TEXT, content TEXT);
-    CREATE TABLE IF NOT EXISTS resource_versions(local TEXT,version TEXT,info TEXT,content TEXT,created INTEGER,PRIMARY KEY(local,version));
-    CREATE TABLE IF NOT EXISTS previews(id TEXT PRIMARY KEY, draft TEXT, started INTEGER, body TEXT);
-    CREATE INDEX IF NOT EXISTS preview_history ON previews(draft, started DESC);
-  `)
+  const db = openStudioDatabase(join(location,'studio.sqlite'))
   const runs = new Map(), skills = new Map()
   const check = () => grant.controller.signal.throwIfAborted()
   function draft(key) {
@@ -108,7 +100,6 @@ function openStudio(ctx, grant, expire) {
   function record(key, run, started, body) {
     if (grant.controller.signal.aborted || !db.prepare('SELECT 1 FROM drafts WHERE id=?').get(key)) return
     db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(run,key,started,body)
-    db.prepare('DELETE FROM previews WHERE id IN (SELECT id FROM previews WHERE draft=? ORDER BY started DESC LIMIT -1 OFFSET 50)').run(key)
   }
   function create(document,key=randomUUID()) {
     db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)').run(key, title.parse(document.app.name),
@@ -126,7 +117,7 @@ function openStudio(ctx, grant, expire) {
   function resource(key) {
     const child = db.prepare('SELECT name,doc FROM drafts WHERE id=?').get(id.parse(key))
     if (child) return {id:key,kind:'workflow',name:child.name,content:exportWorkflowDsl(executable({id:key,document:JSON.parse(child.doc)})),studio:true}
-    const row = db.prepare('SELECT * FROM installed WHERE id=?').get(id.parse(key))
+    const row = db.prepare('SELECT id,content,json_patch(info,extra) AS info FROM installed WHERE id=?').get(id.parse(key))
     if (!row) fail('资源尚未安装')
     const info = JSON.parse(row.info)
     return { id: row.id, kind: info.kind, name: info.name, resource: info, content: row.content,
@@ -148,7 +139,8 @@ function openStudio(ctx, grant, expire) {
     } catch (error) { files.dispose(); throw error }
   }
   const loadIssues = new Map()
-  for (const row of db.prepare('SELECT * FROM installed').all()) {
+  for (const row of db.prepare(`SELECT id,content,json_patch(info,extra) AS info FROM installed
+    WHERE json_extract(info,'$.kind')='skill' AND NOT coalesce(json_extract(info,'$.workflowOnly'),0)`).iterate()) {
     try { bindSkill(row.id, JSON.parse(row.info), row.content) }
     catch (error) { loadIssues.set(row.id, error.message) }
   }
@@ -204,8 +196,18 @@ function openStudio(ctx, grant, expire) {
       if(active.kind!==info.kind || (active.version===info.version && active.sha256!==info.sha256))
         fail('本地已有同名版本且内容不同，请先另存版本')
       if(active.id===key && !dependencies)return local
-      if(localStore.history(local).some(v=>v.version===info.version)&&!dependencies)
-        return localStore.restore(local,info.version)
+      if(!dependencies){
+        const archived=db.prepare('SELECT info FROM resource_versions WHERE local=? AND version=?').get(local,info.version)
+        if(archived){
+          const saved=JSON.parse(archived.info)
+          if(saved.sha256!==info.sha256)fail('本地历史中已有同名版本且内容不同，请先另存版本')
+          if(saved.id===key){
+            localStore.restore(local,info.version)
+            loadIssues.delete(local)
+            return local
+          }
+        }
+      }
     }
     if(localStore.busy.has(local))fail('资源正在更新')
     const doc=dependencies && cleanDocument(readWorkflowDsl(dependencies.source).raw)
@@ -213,12 +215,12 @@ function openStudio(ctx, grant, expire) {
     try {
       if (dependencies) {
         for (const row of dependencies.rows)
-          db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(row.id,row.family,row.info,row.content)
+          putResource(db,row.id,row.family,row.info,row.content)
         info.draftId = create(doc).id
       }
       localStore.archive(local)
       bindSkill(local, info, content)
-      db.prepare('INSERT OR REPLACE INTO installed VALUES(?,?,?,?)').run(local, family, JSON.stringify(info), dependencies?.source??content)
+      putResource(db,local,family,info,dependencies?.source??content)
       db.exec('COMMIT')
       loadIssues.delete(local)
     } catch(error) {
@@ -236,12 +238,16 @@ function openStudio(ctx, grant, expire) {
         if(refs.includes(key))names.add(name)
       }
     }
-    for(const row of db.prepare('SELECT name,doc FROM drafts').all())scan(JSON.parse(row.doc),row.name)
-    for(const row of db.prepare("SELECT DISTINCT d.name,v.doc FROM versions v JOIN drafts d ON d.id=v.draft").all())
-      scan(JSON.parse(row.doc),row.name+'（历史版本）')
-    for(const row of db.prepare("SELECT info,content FROM installed WHERE json_extract(info,'$.kind')='workflow'").all()){
+    for(const row of db.prepare('SELECT name,doc FROM drafts WHERE instr(doc,?)>0').iterate(key))scan(JSON.parse(row.doc),row.name)
+    for(const row of db.prepare("SELECT d.name,v.id,v.doc FROM versions v JOIN drafts d ON d.id=v.draft WHERE instr(v.doc,?)>0").iterate(key))
+      scan(JSON.parse(row.doc),row.name+'（历史版本 '+row.id.slice(0,8)+'）')
+    for(const row of db.prepare(`SELECT info,content,0 AS archived FROM installed
+        WHERE json_extract(info,'$.kind')='workflow' AND instr(content,?)>0
+      UNION ALL SELECT v.info,v.content,1 FROM resource_versions v JOIN installed i ON i.id=v.local
+        WHERE json_extract(v.info,'$.kind')='workflow' AND instr(v.content,?)>0
+          AND v.version<>json_extract(i.info,'$.version')`).iterate(key,key)){
       const info=JSON.parse(row.info)
-      scan(readWorkflowDsl(row.content).raw,info.name+'（模板）')
+      scan(readWorkflowDsl(row.content).raw,info.name+(row.archived?'（历史模板 v'+info.version+'）':'（模板）'))
     }
     return [...names]
   }
@@ -352,7 +358,7 @@ function openStudio(ctx, grant, expire) {
     const appId=existing?.id??published.id
     const current=existing?published.id:published.current_version_id??published.version?.id
     saveVersion(url)
-    if(appId&&current)hosted.bind(local.id,appId,current,local.hash)
+    if(appId&&current)hosted.bind(local.id,appId,current,local)
     const result = { version, url, state: published.review_state, app_id:appId, current, access:existing?.access??access }
     if (plan.preview.share) result.template = await plan.publishTemplate()
     return result
@@ -403,6 +409,48 @@ function openStudio(ctx, grant, expire) {
     })
     return doc
   }
+  function preflight(compiled,source,inputs){
+    const issues=new Set(), unchecked=new Set()
+    let nodes
+    try{nodes=workflowGraph(source,inputs,false,'preflight').nodes}
+    catch(error){
+      issues.add(error.message)
+      nodes=compiled.workflow.graph.nodes
+    }
+    const installed=db.prepare('SELECT info FROM installed WHERE id=?')
+    const child=db.prepare('SELECT 1 FROM drafts WHERE id=?')
+    for(const {data,id:key} of nodes){
+      const issue=message=>issues.add((data.title||key)+' · '+message)
+      if(data.type==='knowledge-retrieval'||data.resources?.knowledge?.length)unchecked.add('知识库读取权限与召回结果')
+      if(data.type==='http-request'||data.type==='code')unchecked.add('外部服务与沙箱执行')
+      if(data.type!=='llm'&&data.type!=='dsh-agent')continue
+      const model=grant.catalog.find(row=>row.id===data.model?.name)
+      unchecked.add('模型调用与额度')
+      if(!model)issue('当前账号不可用的模型 '+data.model?.name)
+      else{
+        const params=data.model.completion_params
+        if(model.maxTokens&&params?.max_tokens>model.maxTokens)issue('最大输出 token 超过模型限制 '+model.maxTokens)
+        const level=params?.reasoning_effort
+        if(level&&model.reasoning?.efforts&&!model.reasoning.efforts.includes(model.reasoningAliases?.[level]??level))
+          issue('模型不支持思考强度 '+level)
+      }
+      if(data.type!=='dsh-agent')continue
+      for(const [kind,keys] of Object.entries(data.resources??{})){
+        if(kind==='knowledge'||!Array.isArray(keys))continue
+        for(const ref of keys){
+          if(typeof ref!=='string')continue
+          if(kind==='workflow'&&child.get(ref)){unchecked.add('Agent 按需调用的子工作流');continue}
+          const row=installed.get(ref), info=row&&JSON.parse(row.info)
+          if(info?.kind!==kind)issue('未找到 '+kind+' 资源 '+ref)
+          else if(kind==='skill'){
+            if(!info.id)issue('技能 '+info.name+' 尚未上传到云端')
+            else unchecked.add('技能上传与沙箱绑定')
+          }else unchecked.add('Agent 工具访问权限与实际调用')
+        }
+      }
+    }
+    return {runnable:!issues.size,issues:[...issues],unchecked:[...unchecked]}
+  }
   function edit(input){
     const row=input.id?draft(input.id):null
     const source=input.action==='restore'?db.prepare('SELECT doc FROM versions WHERE draft=? AND id=?').get(id.parse(input.id),id.parse(input.version_id))?.doc:input.source
@@ -410,9 +458,11 @@ function openStudio(ctx, grant, expire) {
     const document=source!==undefined?cleanDocument(readWorkflowDsl(z.string().min(1).max(200000).parse(source)).raw):row?.document
     if(!document)fail('请提供工作流 YAML 或草稿 ID')
     const compiled=expandCalls(structuredClone(document),key=>draft(key).document,row?[row.id]:[])
-    workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)),{},false,'save')
+    const execution=platformWorkflowSource(workflowEngineSource(compiled))
+    workflowGraph(execution,{},false,'save')
     const hash=workflowDocumentHash(document)
-    if(input.action==='validate')return {valid:true,hash,nodes:compiled.workflow.graph.nodes.length}
+    if(input.action==='validate')return {valid:true,saveable:true,hash,nodes:compiled.workflow.graph.nodes.length,
+      ...preflight(compiled,execution,z.record(z.string(),z.json()).parse(input.inputs??{}))}
     if(!row||!source||row.hash!==input.hash)fail('请提供完整 source 并核对草稿 hash')
     if(hash===row.hash)return {id:row.id,hash,changed:false}
     const backup=randomUUID(),name=title.parse(document.app.name)
@@ -451,7 +501,8 @@ function openStudio(ctx, grant, expire) {
         }
         case 'search': return searchKnowledge({ query:input.query, source:'agent', scope:input.scope,
           dataset_ids:z.array(decimal).min(1).max(10).parse(input.collection_ids) }, request, 200000, signal)
-        case 'workflows': return db.prepare('SELECT id,name,hash FROM drafts ORDER BY updated DESC LIMIT 100').all()
+        case 'workflows':
+        case 'resources': return catalog(db,input)
         case 'read': return exportWorkflowDsl(draft(input.id).document)
         case 'template': return exportWorkflowDsl(templateDocument({name:input.name||'Chatbot',template:input.kind}))
         case 'models': return grant.catalog.map(({id,name,reasoning,reasoningAliases,maxTokens}) =>
@@ -462,10 +513,6 @@ function openStudio(ctx, grant, expire) {
           return {type:'workflow-call',title:child.name,workflow_id:child.id,outputs,
             inputs:inputs.map(field=>({...field,value_selector:field.name.startsWith('sys.')?field.name.split('.'):[]}))}
         }
-        case 'resources': return db.prepare('SELECT id,info FROM installed ORDER BY rowid DESC LIMIT 100').all().map(row=>{
-          const {name,kind,version,state,draftId,own}=JSON.parse(row.info)
-          return {id:row.id,name,kind,version,state,draftId,source:own?'local':'market'}
-        })
         case 'create': {
           const doc = cleanDocument(readWorkflowDsl(z.string().min(1).max(200000).parse(input.source)).raw)
           const compiled=expandCalls(doc,key=>draft(key).document,[])
@@ -491,14 +538,15 @@ function openStudio(ctx, grant, expire) {
             catch(error){return [{id,name,issue:error.message}]}
           })
         case 'list': return {
-          drafts: db.prepare("SELECT d.id,d.name,d.updated,d.hash,h.hash AS hostedHash,h.version AS hostedVersion,json_extract(d.doc,'$.app') AS app FROM drafts d LEFT JOIN hosted_links h ON h.draft=d.id ORDER BY d.updated DESC")
-            .all().map(({app,...row})=>({ ...row, icon:appIcon(JSON.parse(app)) })),
+          drafts: hosted.list().map(({app,...row})=>({ ...row, icon:appIcon(app) })),
           models: grant.catalog.map(({ id, name, maxTokens, reasoning, reasoningAliases }) =>
             ({ id, name, maxTokens, reasoning, reasoningAliases })),
-          installed: db.prepare('SELECT id,info FROM installed').all().map(row => {
-            const { zip, schema, tools, ...info } = JSON.parse(row.info)
-            return { ...info, local: row.id, issue: loadIssues.get(row.id) }
-          }),
+          installed: db.prepare('SELECT id,info FROM installed').all().map(row =>
+            ({...JSON.parse(row.info), local:row.id, issue:loadIssues.get(row.id)})),
+        }
+        case 'resourceSummary': {
+          const row=db.prepare('SELECT id,info FROM installed WHERE id=?').get(id.parse(args.id))
+          return row&&{...JSON.parse(row.info),local:row.id,issue:loadIssues.get(row.id)}
         }
         case 'create': return create(templateDocument(args))
         case 'import': return create(cleanDocument(readWorkflowDsl(z.string().max(8000000).parse(args.source)).raw))
@@ -534,6 +582,11 @@ function openStudio(ctx, grant, expire) {
         case 'versions': return db.prepare('SELECT id,created,url FROM versions WHERE draft=? ORDER BY created DESC').all(id.parse(args.id))
           .map(row => moved && row.url?.startsWith('https://103.47.80.86:18080/')
             ? { ...row, url: row.url.replace('https://103.47.80.86:18080/', 'https://175.178.235.165:18080/') } : row)
+        case 'deleteVersion': {
+          const removed=db.prepare('DELETE FROM versions WHERE draft=? AND id=?').run(id.parse(args.id),id.parse(args.version))
+          if(!removed.changes)fail('版本不存在')
+          return true
+        }
         case 'version': {
           const row = db.prepare('SELECT doc FROM versions WHERE draft=? AND id=?').get(id.parse(args.id), id.parse(args.version))
           if (!row) fail('版本不存在')
@@ -552,22 +605,46 @@ function openStudio(ctx, grant, expire) {
           const tools=await discover({...item,tested:true},grant,request,AbortSignal.any([signal??grant.controller.signal,grant.controller.signal]))
           if(args.id){
             const key=item.id
-            if(resource(key).content!==item.content||resource(key).resource.version!==item.resource.version)fail('资源已更改')
+            const current=db.prepare('SELECT content,info FROM installed WHERE id=?').get(key)
+            if(current?.content!==item.content||JSON.parse(current.info).version!==item.resource.version)fail('资源已更改')
             const names=args.headers?await storeHeaders(key,item.content,args.headers,item.resource.version):item.resource.headerNames??[]
-            db.prepare("UPDATE installed SET info=json_set(info,'$.headerNames',json(?),'$.localApproved',json('true'),'$.toolCount',?,'$.tools',json(?)) WHERE id=? AND content=?")
+            db.prepare("UPDATE installed SET info=json_set(info,'$.headerNames',json(?),'$.localApproved',json('true'),'$.toolCount',?),extra=json_set(extra,'$.tools',json(?)) WHERE id=? AND content=?")
               .run(JSON.stringify(names),tools.length,JSON.stringify(tools),key,item.content)
           }
           return tools
         }
         case 'globalSkills': return globalSkills(ctx, args, signal ?? grant.controller.signal)
         case 'skillPreview': return skillPreview(ctx, skills, args, signal ?? grant.controller.signal)
-        case 'resourceTools': return resource(id.parse(args.id)).resource?.tools??null
+        case 'resourceTools': {
+          const row=db.prepare("SELECT json_extract(extra,'$.tools') AS tools FROM installed WHERE id=? AND json_extract(info,'$.kind')='mcp'").get(id.parse(args.id))
+          return row?.tools?JSON.parse(row.tools):null
+        }
         case 'resourceSource': {
-          const item=resource(id.parse(args.id))
-          return item.resource?.schema??item.content
+          const row=db.prepare(`SELECT CASE WHEN json_extract(info,'$.kind')='tool' THEN coalesce(json_extract(extra,'$.schema'),content)
+            ELSE content END AS source FROM installed WHERE id=?`).get(id.parse(args.id))
+          return row?.source??resource(args.id).content
         }
         case 'resourceHistory': return localStore.history(id.parse(args.id))
         case 'resourceRestore': return localStore.restore(id.parse(args.id),args.version)
+        case 'deleteResourceVersion': {
+          const key=id.parse(args.id),version=z.string().min(1).parse(args.version)
+          if(localStore.busy.has(key))fail('资源正在更新')
+          const saved=db.prepare(`SELECT v.content,v.info FROM resource_versions v JOIN installed i ON i.id=v.local
+            WHERE v.local=? AND v.version=? AND v.version<>json_extract(i.info,'$.version')`).get(key,version)
+          if(!saved)fail('请选择非当前版本')
+          const info=JSON.parse(saved.info)
+          localStore.busy.add(key)
+          try{
+            if(info.headerNames?.length)await ctx.credentials.deleteRecord(credentialKey(key,saved.content,version))
+            check()
+            if(info.kind==='workflow'&&info.own&&info.draftId&&/^1\.0\.\d+$/.test(version)){
+              const floor=Number(version.split('.')[2])+1
+              db.prepare(`INSERT INTO template_numbers VALUES(?,?)
+                ON CONFLICT(draft) DO UPDATE SET next_patch=max(next_patch,excluded.next_patch)`).run(info.draftId,floor)
+            }
+            return !!db.prepare('DELETE FROM resource_versions WHERE local=? AND version=?').run(key,version).changes
+          }finally{localStore.busy.delete(key)}
+        }
         case 'withdrawResource': return localStore.withdraw(id.parse(args.id))
         case 'localCreate': return localStore.create(args)
         case 'skillInfo': return localStore.inspect(args.zip)
@@ -628,7 +705,7 @@ function openStudio(ctx, grant, expire) {
           return request(path+'/availability','POST',{revision,enabled:operation==='enable'})
         }
         case 'install': return install(args.id)
-        case 'resource': return resource(args.id).content
+        case 'resource': return db.prepare('SELECT content FROM installed WHERE id=?').get(id.parse(args.id))?.content??resource(args.id).content
         case 'uninstall': {
           const key = id.parse(args.id)
           checkUnused(key)
@@ -642,15 +719,8 @@ function openStudio(ctx, grant, expire) {
           db.prepare('DELETE FROM installed WHERE id=?').run(key)
           return true
         }
-        case 'logs': return db.prepare(`SELECT id, started AS created_at,
-          json_extract(body,'$.conversation_id') AS conversation_id, json_extract(body,'$.state') AS state,
-          json_extract(body,'$.version_id') AS version_id,
-          json_extract(body,'$.finished_at') AS finished_at, json_extract(body,'$.node') AS node,
-          substr(json_extract(body,'$.error'),1,1200) AS error,
-          substr(coalesce(json_extract(body,'$.inputs."sys.query"'), json_extract(body,'$.inputs.query'),
-            json_extract(body,'$.inputs')),1,1200) AS question,
-          substr(coalesce(json_extract(body,'$.outputs.answer'), json_extract(body,'$.outputs')),1,1200) AS answer
-          FROM previews WHERE draft=? ORDER BY started DESC`).all(id.parse(args.id))
+        case 'logs': return previewPage(db,args)
+        case 'deletePreview': return !!db.prepare('DELETE FROM previews WHERE draft=? AND id=?').run(id.parse(args.id),id.parse(args.run)).changes
         case 'trace': {
           const row=db.prepare('SELECT body FROM previews WHERE draft=? AND id=?').get(id.parse(args.id),id.parse(args.run))
           if(!row)fail('运行日志已过期')

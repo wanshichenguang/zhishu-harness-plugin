@@ -17,17 +17,24 @@ export const dependencyEn = {
   dependencySubmit:'Submit and continue',dependencyCancel:'Cancel',dependencySubmitting:'Submitting…',
 }
 
-/** Only display the names and versions from the runtime's confirmed upload set. */
-export function DependencyDialog({ plan, t, busy, close, confirm }) {
-  if (!plan) return null
-  return <Modal open title={t(plan.cloud?'publishPrivate':plan.template?'shareWorkflow':'dependencyTitle')} closeLabel={t('close')} onClose={()=>{if(!busy)close()}} className="zs-dependency-dialog">
-    {!plan.template&&<strong>{plan.name}</strong>}{plan.standalone&&<p>{t('marketOnly')}</p>}
-    <p>{t(plan.market?'dependencyMarket':'dependencyHosted')}</p>
+/** Render exactly the versions covered by the runtime confirmation digest. */
+export function PublicationItems({plan,t}) {
+  if (!plan || (!plan.template&&!plan.items.length)) return null
+  return <div className="zs-upload-set">
     <ul>{(plan.template?[plan.template,...plan.items]:plan.items).map(item=><li key={item.id}>
       <span>{t(item.kind==='prompt'?'promptType':item.kind)}</span>
       <div><strong>{item.name}</strong><small>{item.slug} · v{item.version}</small></div>
     </li>)}</ul>
     {plan.market&&!!plan.items.length&&<p>{t('dependencyNotice')}</p>}
+  </div>
+}
+
+export function DependencyDialog({ plan, t, busy, close, confirm }) {
+  if (!plan) return null
+  return <Modal open title={t(plan.cloud?'publishPrivate':plan.template?'shareWorkflow':'dependencyTitle')} closeLabel={t('close')} onClose={()=>{if(!busy)close()}} className="zs-dependency-dialog">
+    {!plan.template&&<strong>{plan.name}</strong>}{plan.standalone&&<p>{t('marketOnly')}</p>}
+    <p>{t(plan.market?'dependencyMarket':'dependencyHosted')}</p>
+    <PublicationItems plan={plan} t={t}/>
     <div className="zs-row"><button disabled={busy} onClick={close}>{t('dependencyCancel')}</button>
       <button className="zs-primary" disabled={busy} onClick={confirm}><CloudUpload size={15}/>{t(busy?'dependencySubmitting':!plan.market?(plan.cloud?'cloudSave':'confirm'):plan.template?'shareMarket':'dependencySubmit')}</button></div>
   </Modal>

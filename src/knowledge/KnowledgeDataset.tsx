@@ -157,7 +157,7 @@ function Wiki({ api, dataset, editable, t, image }: Props) {
         {!topic && !atlas && <input type="search" maxLength={80} value={q} placeholder={t('search')} onChange={event => { setQ(event.target.value); setOffset(0) }} />}
         {topic&&scope&&<button onClick={()=>{setData(undefined);scopeTo('');setOffset(0)}}>{t('allSources')}</button>}
       </div>
-      {!topic&&atlas&&<WikiAtlas api={api} id={dataset.id} t={t} revision={revision} ready={data.ready} initialDoc={scope}
+      {!topic&&atlas&&<WikiAtlas key={dataset.id} api={api} id={dataset.id} t={t} revision={revision} pending={data.pending>0} initialDoc={scope}
         open={(name,doc)=>{scopeTo(doc);open(name)}}/>}
       {!atlas&&data.topics && data.topics.length > 0 && <div className={css.tableWrap}><table>
         <thead><tr><th>{t('name')}</th><th>{t('wikiDocs')}</th><th>{t('wikiCount')}</th></tr></thead>

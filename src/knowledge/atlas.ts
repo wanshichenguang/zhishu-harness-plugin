@@ -4,6 +4,7 @@ import type {WikiMembership} from './knowledge-api.ts'
 export type Point = {
   id:string; doc:boolean; title:string; count:number; links:Map<string,number>; x:number;y:number;r:number
 }
+export const MAX_DRAWN = 240
 export function indexAtlas(rows:WikiMembership[], documentId:string){
   const byId=new Map<string,Point>()
   function point(id:string,title:string,doc:boolean){
@@ -28,12 +29,14 @@ export function indexAtlas(rows:WikiMembership[], documentId:string){
 
 /** Bound drawing cost while keeping all matching topics searchable. */
 export function layoutAtlas(points:Point[]){
-  const selected=points.slice(0,240)
-  const ids=new Set(selected.map(p=>p.id))
+  const selected=points.slice(0,MAX_DRAWN)
   const nodes=selected.map(p=>({...p,x:NaN,y:NaN,r:Math.min(20,6+Math.sqrt(p.count)*3)}))
   const positions=new Map(nodes.map(n=>[n.id,n]))
-  const edges=selected.flatMap(p=>Array.from(p.links).flatMap(([id,weight])=>
-    ids.has(id)&&id>p.id?[{source:positions.get(p.id)!,target:positions.get(id)!,weight,doc:p.doc}]:[]))
+  const edges=[]
+  for (const source of nodes) for (const [id,weight] of source.links) {
+    const target=positions.get(id)
+    if (target && id>source.id) edges.push({source,target,weight,doc:source.doc})
+  }
   const simulation=forceSimulation<Point>(nodes)
     .force('links',forceLink<Point,typeof edges[number]>(edges).id(d=>d.id)
       .distance(e=>e.doc?145:93).strength(e=>e.doc?0.065:0.35))

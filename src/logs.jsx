@@ -1,6 +1,6 @@
 import {useEffect,useState,useMemo} from 'react'
 import {createParser} from 'eventsource-parser'
-import {History,ChevronRight,ArrowLeft,MessageSquare,RefreshCw,Clock3,Search} from 'lucide-react'
+import {History,Trash2,ChevronRight,ArrowLeft,MessageSquare,RefreshCw,Clock3,Search} from 'lucide-react'
 import {Modal,MarkdownText} from './controls.jsx'
 import {studio,call} from './requests.js'
 import './logs.css'
@@ -9,34 +9,55 @@ export function RunLogs({row,hosted=false,t}){
   const [open,toggle]=useState(false)
   return <>
     <button className="zs-log-trigger" title={t('logs')} onClick={()=>toggle(true)}><History size={14}/>{t('logs')}</button>
-    {open&&<Modal open className="zs-logs" title={row.name+' · '+t('logs')} closeLabel={t('close')} onClose={()=>toggle(false)}>
-      <Viewer app={{id:row.id,hosted}} t={t}/>
-    </Modal>}
+    {open&&<RunLogDialog row={row} hosted={hosted} t={t} close={()=>toggle(false)}/>}
   </>
 }
+
+export function RunLogDialog({row,hosted=false,t,close}){
+  return <Modal open className="zs-logs" title={row.name+' · '+t('logs')} closeLabel={t('close')} onClose={close}>
+    <Viewer app={{id:row.id,hosted}} t={t}/>
+  </Modal>
+}
 function Viewer({app,t}){
-  const [groups,load]=useState(null),[error,report]=useState(''),[revision,refresh]=useState(0)
+  const [page,load]=useState(null),[error,report]=useState(''),[revision,refresh]=useState(0)
+  const [before,seek]=useState(null),[loading,wait]=useState(true)
+  function reset(){seek(null);load(null);go(0);refresh(n=>n+1)}
   const [selected,choose]=useState(''),[query,search]=useState(''),[stage,go]=useState(0)
   useEffect(()=>{
     const ctrl=new AbortController()
-    report('');load(null)
-    const request=app.hosted?call('GET','/workflow-apps/'+app.id+'/runs?steps=1',null,ctrl.signal).then(r=>r.items):studio('logs',{id:app.id})
-    request.then(rows=>{if(!ctrl.signal.aborted)load(group(rows))},e=>{if(!ctrl.signal.aborted)report(e.message)})
+    const params={limit:50,...(before&&{before})}
+    report('');wait(true)
+    const request=app.hosted?call('GET','/workflow-apps/'+app.id+'/runs?steps=1&'+new URLSearchParams(params),null,ctrl.signal)
+      :studio('logs',{id:app.id,...params},ctrl.signal)
+    request.then(({items,more,next})=>{
+      if(ctrl.signal.aborted)return
+      load(old=>{
+        const rows=new Map(before&&old?old.rows:[])
+        for(const item of items)rows.set(item.id,item)
+        return {rows,groups:group(rows.values()),next:more?next:null}
+      })
+    },e=>{if(!ctrl.signal.aborted)report(e.message)}).finally(()=>{if(!ctrl.signal.aborted)wait(false)})
     return ()=>ctrl.abort()
-  },[app.id,app.hosted,revision])
+  },[app.id,app.hosted,before,revision])
+  const groups=page?.groups
   const visible=useMemo(()=>groups?.filter(g=>g.turns.some(row=>[row.id,g.id,row.question,row.answer].join(' ').toLowerCase().includes(query.trim().toLowerCase())))??[],[groups,query])
   const current=visible.find(g=>g.turns.some(r=>r.id===selected))??visible[0]
   const turn=current?.turns.find(r=>r.id===selected)??current?.latest
   return <div className="zl-layout" data-stage={stage}>
     <section className="zl-list">
       <div className="zl-top"><strong>{t(app.hosted?'logHosted':'logLocal')} · {visible.length}</strong>
-        <button aria-label={t('retry')} onClick={()=>refresh(n=>n+1)}><RefreshCw size={14}/></button></div>
+        <button aria-label={t('retry')} onClick={reset}><RefreshCw size={14}/></button></div>
       <label><Search size={15}/><input type="search" placeholder={t('logSearch')} value={query} onChange={e=>search(e.target.value)}/></label>
       {error?<p role="alert">{error}</p>:!current&&<p>{t(groups?'empty':'loadingData')}</p>}
       <nav>{visible.map(g=><button key={g.id} aria-pressed={current===g} title={g.id} onClick={()=>{choose(g.turns[0].id);go(1)}}>
         <span><MessageSquare size={14}/><strong>{g.turns[0].question||g.id}</strong></span>
         <small>{date(g.latest.created_at)} · {g.turns.length} {t('turnCount')}</small>
-      </button>)}</nav>
+      </button>)}
+        {page?.next&&<button className="zl-more" disabled={loading} onClick={()=>{
+          if(before===page.next)refresh(n=>n+1)
+          else seek(page.next)
+        }}>{t(loading?'loadingData':'logOlder')}</button>}
+      </nav>
     </section>
     {current&&<section className="zl-turns">
       <div className="zl-top"><button className="zl-back" onClick={()=>go(0)} aria-label={t('back')}><ArrowLeft size={15}/></button>
@@ -45,18 +66,20 @@ function Viewer({app,t}){
         <button key={item.id} className="zl-message" aria-pressed={item===turn} onClick={()=>{choose(item.id);go(2)}}>
           <small>{date(item.created_at)} {!item.conversation_id?t('logOld'):item.node?t('logSingle'):''}</small>
           <span>{item.question||t('logIn')}</span>{item.answer?<MarkdownText text={item.answer}/>:<div>{pretty(item.error)||t(item.state)}</div>}
-          <footer><State state={item.state} t={t}/>{elapsed(duration(item.started_at??item.created_at,item.finished_at))}
+          <footer><State state={item.partial||item.outputs?.__zhishu_partial?'logPartial':item.state} t={t}/>{elapsed(duration(item.started_at??item.created_at,item.finished_at))}
             <small>{t('traceTab')} <ChevronRight size={13}/></small></footer>
         </button>)}</div>
     </section>}
-    {turn&&<Details app={app} turn={turn} t={t} key={turn.id} back={()=>go(1)}/>}
+    {turn&&<Details app={app} turn={turn} t={t} key={turn.id} back={()=>go(1)} reset={reset}/>}
   </div>
 }
 
-export const logZh={sessions:'会话',turnCount:'轮',logSearch:'搜索问题、回答或 ID',runInfo:'运行详情',traceTab:'执行追踪',rawLog:'原始记录',
+export const logZh={logPartial:'部分输出',logDelete:'删除预览日志',logDeleteConfirm:'永久删除这次本地预览的运行记录？',logOlder:'加载更早的记录',
+  sessions:'会话',turnCount:'轮',logSearch:'搜索问题、回答或 ID',runInfo:'运行详情',traceTab:'执行追踪',rawLog:'原始记录',
   traceEmpty:'这次运行没有保留节点详情',sessionId:'对话 ID',runId:'运行 ID',logVersion:'运行版本',traceProcess:'处理过程',traceError:'错误',
   exception:'异常',cancelling:'停止中',logElapsed:'耗时',logExpired:'运行内容已清理',logSingle:'单节点调试',logOld:'历史摘要',logLocal:'本地预览',logHosted:'托管运行'}
-export const logEn={sessions:'Conversations',turnCount:'turns',logSearch:'Search messages or IDs',runInfo:'Run details',traceTab:'Tracing',rawLog:'Raw record',
+export const logEn={logPartial:'Partial output',logDelete:'Delete preview log',logDeleteConfirm:'Permanently delete this local preview log?',logOlder:'Load earlier runs',
+  sessions:'Conversations',turnCount:'turns',logSearch:'Search messages or IDs',runInfo:'Run details',traceTab:'Tracing',rawLog:'Raw record',
   traceEmpty:'No node details retained',sessionId:'Conversation ID',runId:'Run ID',logVersion:'Version',traceProcess:'Process',traceError:'Error',
   exception:'Exception',cancelling:'Stopping',logElapsed:'Duration',logExpired:'Run data expired',logSingle:'Single node',logOld:'Legacy summary',logLocal:'Local previews',logHosted:'Hosted runs'}
 
@@ -158,7 +181,7 @@ async function loadCosts(app,id,signal){
     if(result.items.length<20||rows.length>=result.summary.requests)return rows
   }
 }
-function Details({app,turn,t,back}){
+function Details({app,turn,t,back,reset}){
   const [costs,bill]=useState([])
   const [detail,set]=useState(null),[issue,report]=useState(''),[tab,select]=useState('traceTab')
   useEffect(()=>{
@@ -177,14 +200,19 @@ function Details({app,turn,t,back}){
   const steps=run.steps??[]
   return <section className="zl-detail">
     <div className="zl-top"><button className="zl-back" onClick={back} aria-label={t('back')}><ArrowLeft size={15}/></button>
-      <State state={run.state} t={t}/><Clock3 size={14}/>{elapsed(duration(run.started_at??run.created_at,run.finished_at))}
-      <small>{date(run.created_at)}</small></div>
+      <State state={run.partial||run.outputs?.__zhishu_partial?'logPartial':run.state} t={t}/><Clock3 size={14}/>{elapsed(duration(run.started_at??run.created_at,run.finished_at))}
+      <small>{date(run.created_at)}</small>
+      {!app.hosted&&<button aria-label={t('logDelete')} title={t('logDelete')} onClick={async()=>{
+        if(!window.confirm(t('logDeleteConfirm')+' · '+date(run.created_at)))return
+        try{await studio('deletePreview',{id:app.id,run:turn.id});reset()}catch(e){report(e.message)}
+      }}><Trash2 size={14}/></button>}</div>
     <div className="zl-tabs">{['traceTab','runInfo','rawLog'].map(key=><button key={key} aria-pressed={tab===key} onClick={()=>select(key)}>
       {t(key)} {key==='traceTab'&&steps.length>0&&steps.length}</button>)}</div>
     <div className="zl-content">
       {issue&&<p role="alert">{issue}</p>}
       {run.payload_deleted_at?<p>{t('logExpired')}</p>:!detail&&!issue&&<p>{t('loadingData')}</p>}
       {run.error&&<p role="alert">{pretty(run.error)}</p>}
+      {run.warning&&<p role="status">{pretty(run.warning)}</p>}
       {tab==='rawLog'?<pre>{pretty(run)}</pre>:tab==='runInfo'?<>
         <Data title={t('sessionId')} value={run.conversation_id}/><Data title={t('runId')} value={run.id}/>
         <Data title={t('logVersion')} value={run.version_id}/><Data title={t('logIn')} value={run.inputs}/>

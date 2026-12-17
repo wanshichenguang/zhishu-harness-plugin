@@ -126,11 +126,11 @@ export function workflowFileInputs(content: string): Map<string, 'file' | 'file-
  * @param content - captured YAML source.
  * @param inputs - user-supplied start values.
  * @param allowLocal - explicit approval for this captured source's local code nodes.
- * @param purpose - save validates configuration; run also checks executable support, consent and supplied inputs.
+ * @param purpose - save validates configuration. Preflight checks support, consent and inputs before skill upload. Run also requires uploaded skill bindings.
  * @param limits - admission limits for iteration items and loop rounds, container nesting, and parallel branches.
  * @returns the executable graph reachable from Start; disconnected canvas nodes remain only in the source.
  */
-export function workflowGraph(content: string, inputs: Record<string, unknown>, allowLocal: boolean, purpose: 'save' | 'run' = 'run',
+export function workflowGraph(content: string, inputs: Record<string, unknown>, allowLocal: boolean, purpose: 'save' | 'preflight' | 'run' = 'run',
   limits: { iterationItems: number; iterationDepth: number; parallelism: number } =
     { iterationItems: 1000, iterationDepth: 3, parallelism: 4 },
 ): WorkflowGraph {
@@ -313,7 +313,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
     try {
       const data = item.data
       const definition = workflowNode(data.type)
-      if (purpose === 'run' && !definition) throw new Error(`Unsupported node type: ${data.type}`)
+      if (purpose !== 'save' && !definition) throw new Error(`Unsupported node type: ${data.type}`)
       if (data.retry_config !== undefined) workflowRetrySchema.parse(data.retry_config)
       const strategy = data.error_strategy === 'none' ? undefined : data.error_strategy ?? undefined
       if (strategy !== undefined) {
@@ -325,16 +325,18 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
         throw new Error('Select a model for this node before saving or running')
       }
       switch (data.type) {
-        case 'start': {
+        case 'start': case 'dsh-inputs': {
           const fields = z.array(z.object({ variable: z.string().min(1),
             type: z.enum(['text-input', 'paragraph', 'select', 'number', 'checkbox', 'array', 'file', 'file-list', 'json_object']),
             required: z.boolean().optional(), document_parser: z.never().optional(), dsh: z.object({ document_parser: z.enum(['anydoc', 'mineru', 'none']).optional() }).loose().optional() }).loose()).parse(data.variables)
           if (new Set(fields.map(field => field.variable)).size !== fields.length) throw new Error('Duplicate input names')
           for (const field of fields) {
             if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(field.variable)) throw new Error('Invalid input name')
-            if (purpose === 'save') continue
-            const value = inputs[field.variable]
-            if ((value === undefined || value === null) && !field.required) continue
+            const uploaded = field.type === 'file-list' || field.type === 'file'
+            if (uploaded && field.default != null) throw new Error(`File inputs cannot have a default: ${field.variable}`)
+            const supplied = data.type === 'start' && purpose !== 'save' && Object.hasOwn(inputs, field.variable)
+            const value = (supplied ? inputs[field.variable] : undefined) ?? field.default
+            if (value == null && (!field.required || purpose === 'save')) continue
             if (field.type === 'file-list' || field.type === 'file') {
               const file = z.object({ name: z.string(), size: z.number().int().min(0), path: z.string().startsWith('attachments/') }).loose()
               const files = field.type === 'file' ? value === undefined || value === null ? [] : [file.parse(value)] : z.array(file).parse(value ?? [])
@@ -431,7 +433,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
           z.enum(['python3', 'javascript']).parse(data.code_language); const code = z.string().min(1).parse(data.code)
           if (data.code_language === 'javascript') new Script(code)
           namedMappings(data.variables)
-          if (workflowCodeEnvironment(data) === 'local' && purpose === 'run' && !allowLocal) throw new Error('Local code requires explicit confirmation')
+          if (workflowCodeEnvironment(data) === 'local' && purpose !== 'save' && !allowLocal) throw new Error('Local code requires explicit confirmation')
           if (!Object.keys(z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.unknown()).parse(data.outputs)).length) throw new Error('Declare at least one code output')
           z.record(z.string(), z.object({ type: z.enum(VALUE_TYPES) }).loose()).parse(data.outputs)
           break
@@ -469,7 +471,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
           break
         case 'knowledge-retrieval':
           // Imported Dify documents keep their dataset ids until the user picks platform knowledge bases.
-          if (purpose === 'run') {
+          if (purpose !== 'save') {
             z.array(z.string()).min(2, 'Knowledge retrieval needs a query variable').parse(data.query_variable_selector ?? [])
             z.array(z.string().regex(/^\d{1,18}$/, 'Choose platform knowledge bases for knowledge retrieval'))
               .min(1, 'Choose platform knowledge bases for knowledge retrieval').max(50).parse(data.dataset_ids ?? [])
@@ -482,9 +484,9 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
             agentNodeSchema.shape.max_steps.parse(data.max_steps); agentNodeSchema.shape.timeout_seconds.parse(data.timeout_seconds)
             agentNodeSchema.shape.approval.parse(data.approval)
           }
-          const agent = purpose === 'run' ? agentNodeSchema.parse(data) : undefined
+          const agent = purpose !== 'save' ? agentNodeSchema.parse(data) : undefined
           if (agent && agent.execution.environment === 'local' && agent.resources.skill.length > 0 && !allowLocal) throw new Error('Local Agent requires explicit confirmation')
-          if (agent && agent.execution.environment === 'sandbox' && agent.resources.skill.some(key => !agent.skill_assets?.[key])) throw new Error('Upload selected remote skills before running')
+          if (purpose === 'run' && agent && agent.execution.environment === 'sandbox' && agent.resources.skill.some(key => !agent.skill_assets?.[key])) throw new Error('Upload selected remote skills before running')
           break
         }
       }
@@ -497,7 +499,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
 }
 
 /** Node types a single-step run refuses: entry and exit points, and containers that run a child graph. */
-const NOT_SINGLE_STEP = new Set(['start', 'end', 'answer', 'iteration', 'iteration-start', 'loop', 'loop-start', 'loop-end'])
+const NOT_SINGLE_STEP = new Set(['start', 'dsh-inputs', 'end', 'answer', 'iteration', 'iteration-start', 'loop', 'loop-start', 'loop-end'])
 /**
  * Cut one node out of the editing copy for a single-step run, as Dify's "run this step" does.
  * @param content - captured YAML source of the editing copy.

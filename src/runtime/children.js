@@ -16,7 +16,8 @@ export function childSchema(doc) {
   const groups=availableVariables(graph,end.id,{environment:[],conversation:[]})
   const inputs=nodeSpec('start').outputs(start.data).map(({name,type},i)=>{
     const field=start.data.variables[i]
-    return {name,type,label:field.label||name,required:!!field.required}
+    return {name,type,label:field.label||name,required:!!field.required && field.default == null,
+      ...(field.default != null ? {default:field.default} : {})}
   })
   const outputs=(end.data.outputs??[]).map(({variable:name,value_selector})=>{
     const type=selectorType(groups,value_selector)
@@ -67,7 +68,7 @@ export function expandCalls(doc, load, chain, budget={left:100}) {
     const results=call.data.outputs??[]
     if(results.length!==outputs.length||outputs.some(o=>!results.some(r=>r.name===o.name&&r.type===o.type))||
       fields.length!==inputs.length||inputs.some(input=>!fields.some(f=>
-        f.name===input.name&&f.type===input.type&&f.required===input.required)))
+        f.name===input.name&&f.type===input.type)))
       throw Error(source.app.name+'：输入或输出已变化，请重新绑定工作流')
     const available=availableVariables(graph,call.id,{environment:doc.workflow.environment_variables??[],conversation:doc.workflow.conversation_variables??[]})
     const bindings=new Map()
@@ -91,9 +92,6 @@ export function expandCalls(doc, load, chain, budget={left:100}) {
     const reply=g.nodes.find(n=>live.has(n.id)&&['answer','end'].includes(n.data.type))
     const prefix=call.id+'_'
     const ids=new Map(g.nodes.map((n,i)=>[n.id,prefix+i]))
-    for(const input of inputs)if(!bindings.has(input.name)&&!input.name.startsWith('sys.')){
-      bindings.set(input.name,[ids.get(start.id),'output'])
-    }
     const remap=([id,field,...rest])=>{
       const name=id===start.id?field:id==='sys'?'sys.'+field:null
       if(name&&bindings.has(name))return [...bindings.get(name),...rest]
@@ -106,7 +104,7 @@ export function expandCalls(doc, load, chain, budget={left:100}) {
       if(!live.has(n.id))continue
       let data=rewrite(n.data,remap)
       if(n===start){
-        data={type:'template-transform',template:'{{ "" }}',variables:[]}
+        data={type:'dsh-inputs',variables:start.data.variables.filter(field=>!bindings.has(field.variable))}
       }
       if (n===reply) {
         const named=data.outputs??[]

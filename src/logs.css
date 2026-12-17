@@ -32,6 +32,8 @@
 .zl-state:before {content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
 .zl-state:is([data-state=failed],[data-state=exception]) {color:#e34b49}
 .zl-state:not([data-state=succeeded],[data-state=failed],[data-state=exception]) {color:var(--zs-muted)}
+.zs-logs .zl-state[data-state=logPartial] {color:#b9780a}
+.zs-main dialog.zs-logs .zl-list nav button.zl-more {align-items:center;color:var(--zs-accent);font-weight:500}
 .zl-tabs {padding:0 12px;border-bottom:1px solid var(--zs-line)}
 .zs-main dialog.zs-logs .zl-tabs button {padding:9px 6px;border-radius:0;border-bottom:2px solid transparent}
 .zs-main dialog.zs-logs .zl-tabs button[aria-pressed=true] {color:var(--zs-accent);font-weight:600;border-color:currentColor}

@@ -23,16 +23,18 @@ export async function installDependencies(source, db, pull, ids=new Map()) {
   for (const item of refs) {
     const version=String(item.source_version_id)
     const family='dependency:'+version
-    const previous=versions.get(version) ?? db.prepare('SELECT id,info FROM installed WHERE family=?').get(family)
-    const existing=previous && JSON.parse(previous.info)
-    if (!existing) {
-      const {info,content}=await pull(version)
-      const row={id:randomUUID(),family,info:JSON.stringify({...info,workflowOnly:true}),content:item.kind==='workflow'?item.content:content}
-      rows.push(row)
-      versions.set(version,row)
+    let resource=versions.get(version)
+    if (!resource) {
+      const saved=db.prepare('SELECT id,info FROM installed WHERE family=?').get(family)
+      if(saved)resource={id:saved.id,info:JSON.parse(saved.info)}
     }
-    const resource=previous??versions.get(version)
-    const info=existing??JSON.parse(resource.info)
+    if (!resource) {
+      const {info,content}=await pull(version)
+      resource={id:randomUUID(),family,info:{...info,workflowOnly:true},content:item.kind==='workflow'?item.content:content}
+      rows.push(resource)
+    }
+    versions.set(version,resource)
+    const {info}=resource
     if (info.kind!==item.kind || (item.source_sha256 && item.source_sha256!==info.sha256)
         || (ids.has(item.id)&&ids.get(item.id)!==resource.id)) {
       throw new PlatformError(422,'工作流依赖版本不匹配，请重新拉取模板')
@@ -40,7 +42,7 @@ export async function installDependencies(source, db, pull, ids=new Map()) {
     ids.set(item.id,resource.id)
   }
   for (const row of rows) {
-    if (JSON.parse(row.info).kind==='workflow') row.content=remapSharedWorkflow(row.content,ids)
+    if (row.info.kind==='workflow') row.content=remapSharedWorkflow(row.content,ids)
   }
   return {source:remapSharedWorkflow(source,ids),rows,ids}
 }

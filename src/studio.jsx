@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Download, Upload, Save, Undo2, Redo2, Play, Square, History, CloudUpload, Plus, Trash2, ChevronRight, Settings2, Braces, MessageSquare, X } from 'lucide-react'
+import { ArrowLeft, Download, Upload, Save, Undo2, Redo2, Play, Square, History, CloudUpload, Plus, Trash2, ChevronRight, Settings2, Braces, MessageSquare, X, Copy, Share2 } from 'lucide-react'
 import { WorkflowEditor } from './editor/WorkflowEditor.tsx'
 import { EditorStore, documentScope, savedDocument } from './editor/store.ts'
 import { ChecklistButton } from './editor/ChecklistButton.tsx'
@@ -7,11 +7,11 @@ import { StepRunDialog } from './editor/StepRun.tsx'
 import { FeaturesPanel } from './editor/FeaturesPanel.tsx'
 import { EnvironmentPanel } from './editor/EnvironmentPanel.tsx'
 import { ConversationPanel } from './editor/ConversationPanel.tsx'
-import { Modal, MarkdownText } from './controls.jsx'
-import { DependencyDialog } from './dependencies.jsx'
+import { CardMenu, MenuItemButton, Modal, MarkdownText } from './controls.jsx'
+import { DependencyDialog, PublicationItems } from './dependencies.jsx'
 import {ResourcePager,useResourcePage} from './resource-pager.jsx'
 import { call,studio } from './requests.js'
-import { RunLogs } from './logs.jsx'
+import { RunLogs, RunLogDialog } from './logs.jsx'
 import './studio.css'
 import { Chat, useChat, outputText } from './chat.jsx'
 import { appIcon, ICON_EMOJIS, ICON_BACKGROUNDS } from './app-icon.js'
@@ -206,6 +206,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
   const fields = doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []
   const stream = progress.stream??''
   const current = { traces, state:progress.state, text:outputText(progress.outputs) || stream, evidence:progress.evidence,
+    partial:progress.partial===true||progress.outputs?.__zhishu_partial===true,
     error:progress.error, warning:progress.warning, waiting:progress.approvals?.length }
   const approvals = (run && progress.approvals?.map(item => <section className="zs-interaction" key={item.id}>
             <strong>{t('reviewCommand')}</strong><pre>{item.command}</pre>
@@ -223,19 +224,34 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
     }
     show(previous => previous === key ? '' : key)
   }
-  function publish(approved) {
+  const [attemptPlan, retryPlan] = useState(0)
+  useEffect(() => {
+    if (panel !== 'publish' || access === 'local') {
+      setPublication(null)
+      return
+    }
+    let cancelled = false
+    setPublication(null)
+    save().then(async saved => {
+      if (cancelled) return
+      const request = { ...saved, access, current: liveVersion, share }
+      const plan = await studio('publicationDependencies', request)
+      if (!cancelled) setPublication({ request, plan, doc })
+    }).catch(e => { if (!cancelled) setPublication({ error:e.message }) })
+    return () => { cancelled = true }
+  }, [panel, access, share, liveVersion, save, doc, attemptPlan])
+  const ready = access === 'local' || (publication?.doc === doc &&
+    publication.request.access === access && publication.request.share === share)
+  function publish() {
+    if (!ready || busy) return
     return action(async () => {
-      const request = approved?.request ?? { ...await save(), access, current:liveVersion, share:access!=='local'&&share }
-      if (!approved && access !== 'local') {
-        const plan = await studio('publicationDependencies', request)
-        if (plan.share || plan.items.length) {
-          setPublication({ plan, request })
-          return
-        }
-        request.confirmation = plan.confirmation
-      }
-      const result = await studio('publish', { ...request, ...(approved && { confirmation:approved.plan.confirmation }) })
-        .finally(()=>setPublication(null))
+      const request = access === 'local'
+        ? { ...await save(), access, share:false }
+        : { ...publication.request, confirmation:publication.plan.confirmation }
+      const result = await studio('publish', request).catch(e => {
+        retryPlan(value => value + 1)
+        throw e
+      })
       if(result.current)setPublishedId(result.current)
       notify(result); published(); close()
     })
@@ -331,8 +347,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
       store.updateDocument(old=>({...old,app:{...old.app,icon_type:icon.type,icon:icon.value,icon_background:icon.background}}))
       close()
     }}/>}
-    <DependencyDialog plan={publication?.plan} t={t} busy={busy} close={()=>setPublication(null)} confirm={()=>publish(publication)}/>
-    <Modal open={panel === 'publish' && !publication} title={t('publish')} onClose={()=>{ if(!busy) close() }} closeLabel={t('close')}>
+    <Modal open={panel === 'publish'} className="zs-dependency-dialog zs-publish-dialog" title={t('publish')} onClose={()=>{ if(!busy) close() }} closeLabel={t('close')}>
       <div className="zs-fields"><select disabled={busy} aria-label={t('publish')} value={access} onChange={e => setAccess(e.target.value)}>
         <option value="local">{t('localVersion')}</option><option value="owner">{t(liveVersion?'hostUpdate':'owner')}</option>
         {!liveVersion&&<option value="signed-in">{t('publicApp')}</option>}
@@ -343,15 +358,29 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
           <label><input type="checkbox" disabled={busy} checked={share} onChange={e=>setShare(e.target.checked)}/>{t('shareTemplate')}</label>
           <small>{t(share?'shareDescription':'privateHint')}</small>
         </div>}
-        {error && <div role="alert">{error}</div>}<button disabled={busy} className="zs-primary" onClick={()=>publish()}>{t('confirm')}</button></div>
+        {access!=='local' && (publication?.error
+          ? <div role="alert">{publication.error} <button onClick={()=>retryPlan(v=>v+1)}>{t('refresh')}</button></div>
+          : ready ? <PublicationItems plan={publication.plan} t={t}/> : <small role="status">{t('loadingData')}</small>)}
+        {error && <div role="alert">{error}</div>}
+        <div className="zs-row"><button disabled={busy} onClick={close}>{t('dependencyCancel')}</button>
+          <button disabled={busy || !ready} className="zs-primary" onClick={publish}>
+            {t(busy?'dependencySubmitting':access!=='local'&&share?'publishAndShare':'confirm')}
+          </button></div>
+      </div>
     </Modal>
     <Modal open={panel === 'versions'} title={t('versions')} onClose={close} closeLabel={t('close')}>
+      {error && <div role="alert">{error}</div>}
       {!versions.length && t('none')}
-      {versions.map(row => <div key={row.id} className="zs-row">{new Date(row.created).toLocaleString()}
+      {versions.map(row => <div key={row.id} className="zs-row"><span>{new Date(row.created).toLocaleString()} · <code title={row.id}>{row.id.slice(0,8)}</code></span>
         <button disabled={busy} onClick={() => action(async () => {
           if (!window.confirm(t('confirmReplace'))) return
           await save(); store.replace(await studio('version', { id, version: row.id })); await save(); close()
-        })}>{t('restore')}</button></div>)}
+        })}>{t('restore')}</button>
+        <button disabled={busy} onClick={()=>action(async()=>{
+          if(!window.confirm(t('deleteVersionConfirm')+' · '+row.id.slice(0,8)))return
+          await studio('deleteVersion',{id,version:row.id})
+          history(rows=>rows.filter(v=>v.id!==row.id))
+        })}>{t('deleteVersion')}</button></div>)}
     </Modal>
   </section>
 }
@@ -361,7 +390,8 @@ export const studioZh = {
   collectionsFailed: '知识库列表加载失败', configFailed: '知识库配置加载失败', saveFailed: '草稿保存失败',
   local: '本地工作流', create: '新建工作流', importFile: '导入 YAML', exportFile: '导出 YAML', name: '工作流名称',
   remove: '删除草稿及其本地版本', undo: '撤销', redo: '重做', close: '关闭', save: '保存', saved: '已保存', dirty: '未保存',
-  publish: '发布', localVersion: '保存本地版本', owner: '平台 · 仅本人', publicApp: '平台 · 登录用户可访问',
+  publish: '发布', publishAndShare:'发布并分享到市场', localVersion: '保存本地版本', owner: '平台 · 仅本人', publicApp: '平台 · 登录用户可访问',
+  deleteVersion:'删除版本', deleteVersionConfirm:'永久删除此本地版本？当前草稿与线上应用不受影响。',
   versions: '版本记录', restore: '恢复到草稿', preview: '预览', ask: '输入问题', vars: '环境变量', conversation: '会话变量',
   features: '对话设置', install: '安装', update: '更新', uninstall: '移除', installed: '已安装', confirm: '确认',
   confirmReplace: '确定覆盖当前草稿？', versionSaved: '版本已保存', cancelledRun: '已停止运行', result: '运行详情',
@@ -372,7 +402,8 @@ export const studioEn = {
   collectionsFailed: 'Failed to load knowledge bases', configFailed: 'Failed to load retrieval settings', saveFailed: 'Failed to save draft',
   local: 'Local workflows', create: 'New workflow', importFile: 'Import YAML', exportFile: 'Export YAML', name: 'Workflow name',
   remove: 'Delete draft and local versions', undo: 'Undo', redo: 'Redo', close: 'Close', save: 'Save', saved: 'Saved', dirty: 'Unsaved',
-  publish: 'Publish', localVersion: 'Save local version', owner: 'Platform · Only me', publicApp: 'Platform · Signed-in users',
+  publish: 'Publish', publishAndShare:'Publish and share to market', localVersion: 'Save local version', owner: 'Platform · Only me', publicApp: 'Platform · Signed-in users',
+  deleteVersion:'Delete version', deleteVersionConfirm:'Permanently delete this local version? The current draft and hosted app will be kept.',
   versions: 'Version history', restore: 'Restore draft', preview: 'Preview', ask: 'Ask a question', vars: 'Environment variables',
   conversation: 'Conversation variables', features: 'Chat settings', install: 'Install', update: 'Update', uninstall: 'Remove',
   installed: 'Installed', confirm: 'Confirm', confirmReplace: 'Replace the current draft?', versionSaved: 'Version saved',
@@ -414,13 +445,15 @@ function TemplateResult({template,t}){
     <span role="status">{t(template.cloud?'cloudSaved':template.state==='published'?'templatePublished':'templatePending')} · v{template.version}</span>
 }
 
-export function ShareDraft({id,hash,t,done}){
+function DraftActions({row,t,disabled,show,done}){
+  const {id,hash}=row
+  const [logs,showLogs]=useState(false)
   const [plan,preview]=useState(null),[busy,wait]=useState(false),[error,report]=useState(''),[result,notify]=useState(null)
   async function share(approved,access="market"){
     wait(true);report('');notify(null)
     try{
       if(!approved){
-        const request={id,hash:hash||(await studio('open',{id})).hash,access}
+        const request={id,hash,access}
         preview({...await studio('publicationDependencies',request),request,standalone:access==="market"})
       }else{
         const {template}=await studio('publish',{...plan.request,confirmation:plan.confirmation})
@@ -430,24 +463,33 @@ export function ShareDraft({id,hash,t,done}){
     }catch(e){report(e.message)}finally{if(approved)preview(null);wait(false)}
   }
   return <>
-    <button className="zs-card-share" disabled={busy} onClick={()=>share(false,'cloud')}><CloudUpload size={14}/>{t('cloudSave')}</button>
-    <button className="zs-card-share" disabled={busy} onClick={()=>share(false)}><CloudUpload size={14}/>{t('shareMarket')}</button>
+    <CardMenu label={t('draftManage')} disabled={busy || disabled}>
+      <MenuItemButton onSelect={()=>showLogs(true)}><History size={15}/>{t('logs')}</MenuItemButton>
+      <MenuItemButton onSelect={()=>show('copyDraft',{id})}><Copy size={15}/>{t('hostCopy')}</MenuItemButton>
+      <hr/>
+      <MenuItemButton onSelect={()=>share(false,'cloud')}><CloudUpload size={15}/>{t('cloudSave')}</MenuItemButton>
+      <MenuItemButton onSelect={()=>share(false)}><Share2 size={15}/>{t('shareMarket')}</MenuItemButton>
+      <hr/>
+      <MenuItemButton danger onSelect={()=>{
+        if (window.confirm(t('remove') + ' · ' + row.name + '?\n\n'+t('hostDeleteHint'))) show('remove', {id,hash})
+      }}><Trash2 size={15}/>{t('remove')}</MenuItemButton>
+    </CardMenu>
+    {logs&&<RunLogDialog row={row} t={t} close={()=>showLogs(false)}/>}
     <DependencyDialog t={t} busy={busy} plan={plan} close={()=>preview(null)} confirm={()=>share(true)}/>
     {result&&<TemplateResult template={result} t={t}/>}
     {error&&<span role="alert">{error}</span>}
   </>
 }
 
-function VersionLabels({row,t,hosted,catalog}){
-  const app=hosted?.find(item=>item.workflow_id===row.id)
-  const copy=catalog.find(item=>item.own&&item.draftId===row.id&&item.slug==='studio-'+row.id)
+function VersionLabels({row,t,app,copy}){
   if(!app&&!copy)return null
-  return <div className="zs-life-meta">
-    {app&&<span>{t('hostVersion')} v{app.version?.number}{app.enabled===false?' · '+t('paused'):''}</span>}
-    {row.hostedVersion&&app&&row.hostedVersion!==app.current_version_id?<span>{t('hostRefresh')}</span>:
-      app?.document_hash&&(row.hostedVersion?row.hostedHash:app.document_hash)!==row.hash&&<span>{t('draftChanged')}</span>}
+  const comparable=app?.current_version_id && row.hostedVersion
+  return <span className="zs-life-meta">
+    {app&&<span>{t('hostVersion')}{app.version?.number?' v'+app.version.number:''}{app.enabled===false?' · '+t('paused'):''}</span>}
+    {comparable && (row.hostedVersion!==app.current_version_id?<span>{t('hostRefresh')}</span>:
+      row.changedSinceHosting && <span className="zs-draft-changed">{t('draftChanged')}</span>)}
     {copy&&<span>{t(({published:'marketTab',pending:'pendingReview',local:'localOnly'})[copy.state]??'cloud')} v{copy.version}</span>}
-  </div>
+  </span>
 }
 
 export function LocalWorkflows({ t, editorT, setEditing, published, recovered, hosted=[], query='', shared, paginate=false }) {
@@ -477,6 +519,8 @@ export function LocalWorkflows({ t, editorT, setEditing, published, recovered, h
     studio('list').then(result=>{loaded(result);open(recovered);setEditing(true)},e=>report(e.message))
   },[recovered])
   const drafts=list?.drafts.filter(row=>row.name.toLowerCase().includes(query.trim().toLowerCase()))??[]
+  const apps=new Map(hosted.map(app=>[app.workflow_id,app]))
+  const copies=new Map(list?.installed.filter(item=>item.own&&item.draftId&&item.slug==='studio-'+item.draftId).map(item=>[item.draftId,item]))
   const {visible,pager}=useResourcePage(drafts,query)
   if (draft) return <Editor initial={draft} hosted={hosted.find(row=>row.workflow_id===draft.id)} catalog={list} t={t} et={editorT} published={published}
     leave={() => { open(null); setEditing(false); void show('list') }}/>
@@ -493,16 +537,12 @@ export function LocalWorkflows({ t, editorT, setEditing, published, recovered, h
     </div>
     {error && !creating && <p role="alert">{error}</p>}
     {list && !drafts.length && <p>{t(query?'empty':'emptyDraft')}</p>}
-    <div className="zs-grid">{(paginate?visible:drafts).map(row => <div className="zs-draft" key={row.id}>
-      <button className="zs-item" onClick={() => show('open', { id: row.id })}><AppIcon value={row.icon}/>
-        <span><strong>{row.name}</strong></span><small>{new Date(row.updated).toLocaleString()}</small></button>
-      <VersionLabels row={row} t={t} hosted={hosted} catalog={list.installed}/>
-      <ShareDraft id={row.id} hash={row.hash} t={t} done={()=>{shared?.();void show('list')}}/>
-      <button disabled={busy} className="zs-card-share" onClick={()=>show('copyDraft',{id:row.id})}>{t('hostCopy')}</button>
-      <RunLogs row={row} t={t}/>
-      <Icon label={t('remove')} icon={Trash2} disabled={busy} onClick={() => {
-        if (window.confirm(t('remove') + ' · ' + row.name + '?\n\n'+t('hostDeleteHint'))) show('remove', { id: row.id, hash: row.hash })
-      }}/>
+    <div className="zs-grid">{(paginate?visible:drafts).map(row => <div className="zs-draft zs-workflow-card" key={row.id}>
+      <button className="zs-item" disabled={busy} onClick={() => show('open', { id: row.id })}><AppIcon value={row.icon}/>
+        <span><strong title={row.name}>{row.name}</strong><small>{new Date(row.updated).toLocaleString()}</small></span>
+        <VersionLabels row={row} t={t} app={apps.get(row.id)} copy={copies.get(row.id)}/>
+      </button>
+      <DraftActions row={row} t={t} disabled={busy} show={show} done={()=>{shared?.();void show('list')}}/>
     </div>)}</div>
     {paginate&&list&&<ResourcePager {...pager} label={t('local')} t={t}/>}
     <Modal open={creating && !template} className="zs-gallery-picker" onClose={()=>modal(false)} closeLabel={t('close')} title={t('pickTemplate')}>

@@ -7,6 +7,7 @@ import {workflowPlainText,workflowFileKind,workflowFileSettings,checkWorkflowFil
 
 const uuid=z.uuid()
 const imageTypes={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp'}
+const partialRun=run=>run.partial===true||run.outputs?.__zhishu_partial===true
 const active=state=>['queued','running','cancelling'].includes(state)
 const check=z.strictObject({
   path:z.array(z.union([z.string(),z.number().int().nonnegative()])).min(1).max(20),
@@ -27,7 +28,10 @@ function evaluate(run,checks){
       typeof actual==='number'&&typeof value==='number'&&(op==='min'?actual>=value:actual<=value)
     return {path,op,passed,...(!passed&&{actual:JSON.stringify(actual)?.slice(0,800)??'missing'})}
   })
-  return {run_id:run.id,version_id:run.version_id,state:run.state,passed:run.state==='succeeded'&&results.every(r=>r.passed),results}
+  const partial=partialRun(run)
+  return {run_id:run.id,version_id:run.version_id,state:run.state,
+    ...(partial&&{partial,outputs:run.outputs,warning:run.warning}),
+    passed:!partial&&run.state==='succeeded'&&results.every(r=>r.passed),results}
 }
 
 async function filesForRun(input,readFiles,local,inputs){
@@ -103,7 +107,7 @@ async function remoteTrace(path,request,signal,wait,detail){
     if(!deadline.aborted)throw e
   }
   if(!status||active(status.state))status=await request(path,'GET',null,signal)
-  return {...status,...(detail&&{steps:[...steps.values()],partial:deadline.aborted})}
+  return {...status,...(detail&&{steps:[...steps.values()],trace_incomplete:deadline.aborted})}
 }
 
 export async function runOperation(input,{invoke,request,signal,readFiles,runs,approve}){
@@ -112,12 +116,17 @@ export async function runOperation(input,{invoke,request,signal,readFiles,runs,a
   const path='/workflow-apps/'+id+'/runs'
   const wait=z.number().int().min(0).max(45000).default(input.action==='run'?15000:input.action==='trace'?10000:0).parse(input.wait_ms)
   if(input.action==='logs'){
-    const rows=hosted?(await request(path,'GET',null,signal)).items:await invoke('logs',{id})
-    return rows.filter(r=>!input.conversation_id||r.conversation_id===input.conversation_id)
-      .slice(0,z.number().int().min(1).max(100).default(20).parse(input.limit))
-      .map(({id,state,conversation_id,created_at,finished_at,error,inputs,outputs,question,answer,version_id})=>({
-        id,state,conversation_id,created_at,finished_at,error,version_id,
-        question:JSON.stringify(question??inputs)?.slice(0,600),answer:JSON.stringify(answer??outputs)?.slice(0,600)}))
+    const limit=z.number().int().min(1).max(100).default(20).parse(input.limit)
+    const before=uuid.optional().parse(input.before)
+    const conversation=uuid.optional().parse(input.conversation_id)
+    const params={limit,...(before&&{before}),...(conversation&&{conversation_id:conversation})}
+    const page=hosted?await request(path+'?'+new URLSearchParams(params),'GET',null,signal):await invoke('logs',{id,...params})
+    const items=page.items.map(row=>{
+      const {id,state,conversation_id,created_at,finished_at,error,version_id,inputs,outputs,question,answer}=row
+      return {id,state,conversation_id,created_at,finished_at,error,version_id,partial:partialRun(row),
+        question:JSON.stringify(question??inputs)?.slice(0,600),answer:JSON.stringify(answer??outputs)?.slice(0,600)}
+    })
+    return input.limit===undefined&&!before?items:{items,more:page.more,next:page.next}
   }
   let runId=input.run_id, result
   if(input.action==='run'){
@@ -165,11 +174,12 @@ export async function runOperation(input,{invoke,request,signal,readFiles,runs,a
     if(run&&active(run.result.state))return {run_id:runId,state:'running',version_id:run.hash}
     result=await invoke('trace',{id,run:runId})
   }
+  if(partialRun(result))result={...result,partial:true}
   if(input.action==='evaluate')return evaluate(result,input.checks)
   if(detail){
     if(input.node)result.steps=result.steps?.filter(s=>[s.node_id,s.nodeId,s.id,s.title].includes(input.node))
     return result
   }
   const {id:run_id,conversation_id,version_id,state,outputs,error,warning,questions,approvals}=result
-  return {run_id,conversation_id,version_id,state,outputs,error,warning,questions,approvals}
+  return {run_id,conversation_id,version_id,state,outputs,error,warning,questions,approvals,...(result.partial&&{partial:true})}
 }

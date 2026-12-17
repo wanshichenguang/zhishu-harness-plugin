@@ -5,7 +5,7 @@ import { LocalWorkflows, MarketInstall, AppIcon } from './studio.jsx'
 import {CloudResources,HostedActions,lifecycleZh,lifecycleEn} from './lifecycle.jsx'
 import {call} from './requests.js'
 import {ResourcePreview,LocalResources, resourceTitle, resourceZh, resourceEn} from './resources.jsx'
-import {logZh,logEn,RunLogs} from './logs.jsx'
+import {logZh,logEn} from './logs.jsx'
 import {ResourcePager,marketPageSize,pageCount,pagerZh,pagerEn} from './resource-pager.jsx'
 
 export const businessZh = { ...chatZh,...logZh,...pagerZh,
@@ -200,13 +200,23 @@ export function Business({ harnessSkills, tab, t, running, setRunning, editorT }
         <MarketInstall selected={selected} t={t}/>
         <ResourcePreview data={data} kind={kind} marketId={selected.id} t={t}/></section> : <Run app={data} t={t} setRunning={setRunning} back={()=>{if (!running || window.confirm(t("leaveRun"))) select(null)}}/>
       : <>{!rows?.length ? <p className="zs-empty">{t('empty')}</p> : <div className="zs-grid">{rows.map(row =>
-        <div key={row.id} className={tab==='workflow'?'zs-log-card':'zs-plain-card'}>
+        <div key={row.id} className={tab==='workflow'?'zs-log-card zs-workflow-card':'zs-plain-card'}>
         <button className={market?"zs-item zs-market-item":"zs-item"} disabled={tab==='workflow'&&row.enabled===false} onClick={() => select(row)}>
           {market ? <Category size={18}/> : <AppIcon value={row.icon ?? icons.get(row.id)}/>}
-          <span><strong>{market?resourceTitle(row):row.name}</strong><small>{row.description}</small></span>
-          <small>{[row.owner_name, typeof row.version === 'object' ? row.version?.number && t('version')+' '+row.version.number : row.version, market ? t('download') + ' ' + row.download_users : ''].filter(Boolean).join(' · ')}</small>
-          <ChevronRight size={15}/></button>
-        {tab==='workflow' && <><HostedActions open={recover} row={row} t={t} reload={()=>refresh(n=>n+1)}/><RunLogs hosted row={row} t={t}/></>}</div>)}</div>}
+          <span><strong title={row.name}>{market?resourceTitle(row):row.name}</strong>
+            {tab==='workflow'?<small>{[row.owner_name,row.version?.number&&t('version')+' '+row.version.number].filter(Boolean).join(' · ')}</small>:<small>{row.description}</small>}
+          </span>
+          {tab==='workflow'?<>
+            {row.description&&<small className="zs-workflow-summary">{row.description}</small>}
+            <span className="zs-life-meta">
+              <span>{t(row.access==='signed-in'?'hostedPublic':'hostedPrivate')}</span>
+              {row.enabled===false&&<span>{t('paused')}</span>}
+            </span>
+          </>:<>
+            <small>{[row.owner_name, typeof row.version === 'object' ? row.version?.number && t('version')+' '+row.version.number : row.version,market?t('download')+' '+row.download_users:''].filter(Boolean).join(' · ')}</small>
+            <ChevronRight size={15}/>
+          </>}</button>
+        {tab==='workflow' && <HostedActions open={recover} row={row} t={t} reload={()=>refresh(n=>n+1)}/>}</div>)}</div>}
         {market&&<ResourcePager t={t} label={t(kind==='prompt'?'promptType':kind)}
           page={page} go={go} total={data.total} size={marketPageSize}/>}</>}
   </div>}

@@ -88,7 +88,7 @@ export async function libraryOperation(input,{invoke,request,signal,approve,read
     }
     case 'resource_detail':{
       const id=z.uuid().parse(input.id)
-      const row=(await invoke('list')).installed.find(r=>r.local===id)
+      const row=await invoke('resourceSummary',{id})
       if(!row)throw Error('找不到本地资源')
       return {...row,content:await invoke('resourceSource',{id}),versions:await invoke('resourceHistory',{id}),
         references:await invoke('localReferences',{id}),tools:await invoke('resourceTools',{id})}
@@ -115,7 +115,7 @@ export async function libraryOperation(input,{invoke,request,signal,approve,read
       const row=await request('/resources/'+id,'GET',null,signal)
       await approve('下载到本地 · '+row.name+' v'+row.version+' #'+id+'，可能切换本地使用版本')
       const local=await invoke(input.action==='resource_install'?'install':'cloudRestore',{id})
-      const installed=(await invoke('list')).installed.find(r=>r.local===local)
+      const installed=await invoke('resourceSummary',{id:local})
       return {local,draft_id:installed?.draftId,version:installed?.version}
     }
     case 'resource_upload':
@@ -123,13 +123,13 @@ export async function libraryOperation(input,{invoke,request,signal,approve,read
     case 'resource_withdraw':
     case 'resource_delete':{
       const id=z.uuid().parse(input.id)
-      const row=(await invoke('list')).installed.find(r=>r.local===id)
+      const row=await invoke('resourceSummary',{id})
       if(!row||row.workflowOnly)throw Error('请选择独立的本地资源')
       const action={resource_upload:'cloudUpload',resource_share:'submitResource',resource_withdraw:'withdrawResource',resource_delete:'uninstall'}[input.action]
       if(row.kind==='workflow'&&['cloudUpload','submitResource'].includes(action))throw Error('请使用草稿 ID 调用 publish')
       const label={cloudUpload:'私有上传',submitResource:'公开分享到市场',withdrawResource:'撤回分享',uninstall:'移除本地资源及本地版本'}[action]
       await approve(label+' · '+row.name+' v'+row.version+' '+id)
-      const current=(await invoke('list')).installed.find(r=>r.local===id)
+      const current=await invoke('resourceSummary',{id})
       if(!current||current.version!==row.version||current.id!==row.id)throw Error('资源版本已变化')
       return done(invoke(action,{id}))
     }

@@ -6,6 +6,7 @@ import { workflowEngineSource, readWorkflowDsl, normalizeWorkflowDocument } from
 import { bindHttp, httpNode } from './http.js'
 import { platformWorkflowSource } from './workflow-publication.ts'
 import { runNativeGraph } from './workflow-native-engine.ts'
+import { WorkflowNodeFailure } from './workflow-failure.ts'
 import { searchKnowledge } from './workflow-knowledge.ts'
 import { previewEvidence } from './evidence.js'
 import { agentNodeSchema } from './workflow-agent.ts'
@@ -14,6 +15,25 @@ import { previewWorkspace } from './workspace.js'
 import { SandboxUncertainError } from './sandbox-transport.ts'
 
 const outputBytes = 2 * 1024 * 1024
+async function* modelStream(prepared, options) {
+  try {
+    yield* prepared.stream(options)
+  } catch (error) {
+    options.signal.throwIfAborted()
+    throw new WorkflowNodeFailure(String(error.message).slice(0,500), false)
+  }
+}
+
+function checkReply(text, finish, hasCalls, structured = false) {
+  if (finish === 'max-tokens') {
+    if (structured || hasCalls || !text.trim()) throw new WorkflowNodeFailure('模型输出达到上限，未生成可用结果', true)
+    return true
+  }
+  if (finish && !['stop', 'tool-calls'].includes(finish)) throw new WorkflowNodeFailure('模型响应中断', false)
+  if (!hasCalls && (!text.trim() || finish === 'tool-calls')) throw new WorkflowNodeFailure('模型没有返回正文', true)
+  return false
+}
+
 async function model(grant, payload, signal, chunk, images) {
   if (payload.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const prepared = await grant.adapter.prepareCall('zhishu', payload.model.name, signal)
@@ -30,10 +50,16 @@ async function model(grant, payload, signal, chunk, images) {
     }
     return { role,content:parts }
   })
+  if (payload.json_schema) {
+    const instruction = 'Respond with only a JSON object, without code fences, that matches this JSON Schema:\n' + JSON.stringify(payload.json_schema)
+    const system = messages.find(item => item.role === 'system')
+    if (system) system.content.push({type:'text', text:instruction})
+    else messages.unshift({role:'system',content:[{type:'text',text:instruction}]})
+  }
   const parameters = payload.parameters ?? {}
-  const stream = prepared.stream({ model: payload.model.name, messages, signal, temperature: parameters.temperature,
+  const stream = modelStream(prepared, { model: payload.model.name, messages, signal, temperature: parameters.temperature,
     maxTokens: parameters.max_tokens, reasoningEffort: parameters.reasoning_effort, stop: payload.stop?.length ? payload.stop : undefined })
-  let text = '', usage = {}
+  let text = '', usage = {}, finish
   for await (const item of stream) {
     if (item.type === 'text-delta') {
       text += item.text
@@ -41,8 +67,16 @@ async function model(grant, payload, signal, chunk, images) {
       chunk?.(item.text)
     }
     if (item.type === 'usage') usage = item.usage
+    if (item.type === 'finish') finish = item.reason.kind
   }
-  return { text, usage, ...(payload.json_schema ? { structured_output: JSON.parse(text) } : {}) }
+  checkReply(text, finish, false, !!payload.json_schema)
+  const result = { text, usage, finish_reason: finish ?? 'stop' }
+  if (payload.json_schema) {
+    const reply = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+    try { result.structured_output = z.record(z.string(), z.json()).parse(JSON.parse(reply)) }
+    catch { throw new WorkflowNodeFailure('模型未返回有效的 JSON 对象', true) }
+  }
+  return result
 }
 
 async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history, trace, refs) {
@@ -60,10 +94,11 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
       const doc = normalizeWorkflowDocument(readWorkflowDsl(record.content).raw)
       const fields = doc.workflow.graph.nodes.find(n=>n.data.type==='start')?.data.variables ?? []
       const properties = Object.fromEntries(fields.map(field=>[field.variable,{
-        type:field.type==='number'?'number':field.type==='checkbox'?'boolean':'string',
+        type:({number:'number',checkbox:'boolean',array:'array',json_object:'object'})[field.type] ?? 'string',
+        ...(field.default != null ? {default:field.default} : {}),
         description:field.label ?? field.variable, ...(field.type==='select'?{enum:field.options}:{}),
       }]))
-      const required = fields.filter(field=>field.required).map(field=>field.variable)
+      const required = fields.filter(field=>field.required && field.default == null).map(field=>field.variable)
       if (doc.app.mode === 'advanced-chat') {
         properties['sys.query'] = { type:'string',description:'User question' }
         required.push('sys.query')
@@ -97,7 +132,7 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
     if (item.kind !== 'skill') throw new Error('请选择已安装的技能')
     return 'Skill directory: /workspace/skills/' + node.skill_assets[key].id + '\n' + item.content
   })
-  const system = [render(node.instructions ?? ''), ...instructions, knowledge.length ? citationRule : ''].filter(Boolean).join('\n\n')
+  const system = [render(node.instructions ?? ''), ...instructions, knowledge.length && refs ? citationRule : ''].filter(Boolean).join('\n\n')
   const messages = [{ role: 'user', content: [{ type: 'text', text: render(node.task) + '\n' + JSON.stringify(inputs) }] }]
   if (node.context.turns) messages.unshift(...history.slice(-node.context.turns).flatMap(turn=>[
     {role:'user',content:[{type:'text',text:turn.query}]},
@@ -117,11 +152,12 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
     trace.messages=messages
     trace.rounds.push(round)
     try {
-    for await (const item of prepared.stream({ model: node.model.name, system, messages, tools, signal,
+    for await (const item of modelStream(prepared, { model: node.model.name, system, messages, tools, signal,
       temperature:params.temperature, maxTokens:params.max_tokens, reasoningEffort:params.reasoning_effort })) {
       if (item.type === 'text-delta') { text += item.text; chunk?.(item.text) }
       if (item.type === 'reasoning-delta') reasoning += item.text
       if (item.type === 'usage') round.usage=item.usage
+      if (item.type === 'finish') round.finish_reason=item.reason.kind
       if (item.type === 'tool-call-delta') calls.push({ type: 'tool-call', name: item.name, id: item.id, arguments: item.argumentsDelta })
       if (text.length + reasoning.length > outputBytes || calls.length > 16) throw new Error('Agent 输出过长')
     }
@@ -129,9 +165,9 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
       round.elapsed=Date.now()-round.started
       round.text=text
     }
-    if (!calls.length) {
-      return { text:refs.size ? answerBody(text) : text, steps }
-    }
+    const reply = refs?.size ? answerBody(text) : text
+    const partial = checkReply(reply, round.finish_reason, !!calls.length)
+    if (!calls.length) return { text:reply, steps, ...(partial ? {__zhishu_partial:true} : {}) }
     messages.push({ role:'assistant', content: [...(reasoning ? [{type:'reasoning', text:reasoning}] : []),
       { type:'text', text }, ...calls] })
     for (const call of calls) {
@@ -159,9 +195,11 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
       }
       invoked.elapsed=Date.now()-invoked.started
       invoked.result=result
-      const knowledgeResult = call.name === 'knowledge_search' && Array.isArray(result) ? knowledgeFields(result,refs) : null
+      const hits = call.name === 'knowledge_search' && Array.isArray(result)
+      const knowledgeResult = hits && refs ? knowledgeFields(result,refs) : null
       steps.push({ name: call.name, arguments: call.arguments, result, ...knowledgeResult ? {sources:knowledgeResult.sources} : {} })
-      messages.push({ role:'tool', toolCallId: call.id, content: [{ type:'text', text:knowledgeResult ? knowledgeResult.context || JSON.stringify(result.map(item=>item?.content)) : JSON.stringify(result) }] })
+      const content = knowledgeResult?.context || JSON.stringify(hits ? result.map(item=>item?.content) : result)
+      messages.push({ role:'tool', toolCallId: call.id, content: [{ type:'text', text:content }] })
       if (Buffer.byteLength(JSON.stringify(messages)) > outputBytes) throw new Error('Agent 上下文过长')
     }
   }
@@ -277,7 +315,8 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       if (service === 'llm') return await model(grant, payload, abort, chunk, images)
       if (service === 'agent') {
         const data = agentNodeSchema.parse(graph.nodes.find(row => row.id === nodeId).data)
-        return await previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [],trace,citationNumbers)
+        return await previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [],trace,
+          graph.citationsEnabled === false ? undefined : citationNumbers)
       }
       throw new Error('请使用平台运行此节点：' + service)
       } catch(e){trace.error=e.message;throw e}
@@ -285,14 +324,18 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
     },
     })
   }
+  let recordedOutputs
   void execute(graph,local.document.workflow,inputs,[local.id],signal).finally(async () => {
     try { await workspace.release() }
     catch { result.warning = '未能确认沙盒释放，请查看平台沙盒状态' }
   }).then(outputs => {
     signal.throwIfAborted()
     Object.assign(result, { state: 'succeeded', outputs })
+    recordedOutputs = outputs
+    if (outputs.__zhishu_partial === true) result.partial = true
     if (!args.node) result.evidence = previewEvidence(graph, events, outputs.answer,
       local.document.workflow.features?.retriever_resource?.enabled !== false)
+    if (result.evidence?.body !== undefined) result.outputs = { ...outputs, answer: result.evidence.body }
   }).catch(error => {
     Object.assign(result, { state: controller.signal.aborted ? 'cancelled' : 'failed',
       error: signal.aborted ? (controller.signal.aborted ? '' : '运行超时') : String(error.message).slice(0, 500) })
@@ -308,7 +351,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
           state:name==='NodeRunSucceededEvent'?'succeeded':name==='NodeRunStartedEvent'?result.state:name==='NodeRunExceptionEvent'?'exception':'failed'})
       }
       const log={id,conversation_id:conversation,created_at:started,finished_at:Date.now(),state:result.state,error:result.error,
-        inputs,outputs:result.outputs,steps:[...steps.values()],version_id:local.hash,files,pool,history,node:args.node,warning:result.warning}
+        inputs,outputs:recordedOutputs,partial:result.partial,steps:[...steps.values()],version_id:local.hash,files,pool,history,node:args.node,warning:result.warning}
       record(local.id,id,started,JSON.stringify(log,(key,value)=>
         /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key)?'…':value))
     } catch { result.warning = '本次运行日志未保存' }

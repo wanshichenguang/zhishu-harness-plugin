@@ -84,16 +84,23 @@
 .zs-grid .zs-item>span small { overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3 }
 .zs-grid .zs-item>svg:first-child { color:light-dark(#3559b7,#9db0ff); background:color-mix(in srgb,#5372d9 10%,transparent) }
 .zs-grid .zs-item>svg:last-child { margin-top:4px }
-.zs-grid .zs-draft { position:relative; display:grid; min-width:0 }
 .zs-plain-card {display:contents}
-.zs-log-card {display:grid;position:relative;min-width:0}
-.zs-grid :is(.zs-log-card,.zs-draft) {display:flex;flex-wrap:wrap;align-content:flex-start;gap:6px;padding:14px;border-radius:14px;border:1px solid var(--zs-line)}
-.zs-grid :is(.zs-log-card,.zs-draft) .zs-item {padding:0 0 12px;border:0;border-bottom:1px solid var(--zs-line);border-radius:0;width:100%;margin-bottom:4px}
-.zs-grid .zs-draft .zs-item {padding-right:36px}
-.zs-grid :is(.zs-log-trigger,.zs-card-share) {border:none;font-size:12px;color:var(--zs-accent);padding:6px}
-.zs-grid .zs-log-trigger {margin-left:auto}
-.zs-main .zs-grid .zs-card-share,.zs-main button.zs-share-resource {background:var(--zs-tint);color:var(--zs-accent);border-color:transparent}
-.zs-grid :is(.zs-log-card,.zs-draft)>[role] {width:100%;order:2;font-size:12px;overflow-wrap:anywhere}
+.zs-main button.zs-share-resource {background:var(--zs-tint);color:var(--zs-accent);border-color:transparent}
+.zs-grid .zs-workflow-card {display:flex;position:relative;flex-direction:column;min-width:0;border:1px solid var(--zs-line);border-radius:14px;background:var(--zs-paper)}
+.zs-grid .zs-workflow-card:is(:hover,:focus-within) {border-color:color-mix(in srgb,var(--zs-accent) 44%,transparent);box-shadow:0 4px 14px rgb(48 68 126 / 6%)}
+.zs-grid .zs-workflow-card>.zs-item {grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto 1fr;gap:10px 12px;flex:1;border:0;border-radius:inherit;align-content:start}
+.zs-grid .zs-workflow-card>.zs-item:not(:disabled):hover {background:transparent}
+.zs-grid .zs-workflow-card>.zs-item>span:nth-child(2) {min-width:0;padding-right:28px;gap:3px}
+.zs-grid .zs-workflow-card>.zs-item strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zs-grid .zs-workflow-card>.zs-item small {color:var(--zs-muted)}
+.zs-grid .zs-workflow-card>.zs-item .zs-workflow-summary {grid-column:1/-1;padding:0;font-size:13px;align-self:start;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.zs-grid .zs-workflow-card>.zs-item .zs-life-meta {display:flex;grid-column:1/-1;align-self:end;margin:0}
+.zs-grid .zs-workflow-card>.zs-item .zs-life-meta .zs-draft-changed {background:var(--zs-soft);color:inherit}
+.zs-grid .zs-workflow-card>[role] {font-size:12px;overflow-wrap:anywhere;margin:0 14px 14px}
+.zs-grid .zs-card-menu {position:absolute;right:10px;top:10px}
+.zs-grid .zs-card-menu>span {display:block}
+.zs-grid .zs-card-menu button {display:flex;min-height:30px;width:30px;border:0;border-radius:8px;color:var(--zs-muted);padding:0}
+.zs-grid .zs-card-menu button:is(:hover,[aria-expanded=true]) {color:var(--zs-accent);background:var(--zs-tint)}
 .zs-resource-list>.zs-row {margin:14px 0}
 .zs-page .zs-pager {
   position:sticky;bottom:0;z-index:1;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
@@ -114,7 +121,6 @@
   .zs-page .zs-pager button {min-width:28px;padding:4px}
 }
 @media(max-height:480px) { .zs-page .zs-pager {position:static} }
-.zs-grid .zs-draft>button:last-child {position:absolute;right:10px;top:12px;border:0;color:var(--zs-muted)}
 .zs-grid .zs-item strong { overflow-wrap:anywhere }
 .zs-categories {display:flex;flex-wrap:wrap;gap:4px;margin:0 0 14px;border-bottom:1px solid var(--zs-line);padding-bottom:8px}
 .zs-page .zs-categories button {border:0;background:transparent;gap:7px;padding:8px 14px;color:var(--zs-muted)}
@@ -140,8 +146,11 @@
 .zs-usage { min-width:0 }
 .zs-usage table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums }
 .zs-usage :is(th,td) { text-align:start; padding:8px; border-bottom:1px solid var(--zs-line); white-space:nowrap }
-.zs-menu { position:fixed; z-index:100000; display:grid; max-height:75vh; overflow:auto; padding:4px; min-width:142px; border:1px solid #8884; border-radius:8px; color:CanvasText; background:Canvas; box-shadow:0 6px 18px #0002 }
-.zs-menu button { border:0 }
+.zs-menu {position:fixed;z-index:100000;display:grid;box-sizing:border-box;max-width:calc(100vw - 16px);overflow:auto;overscroll-behavior:contain;padding:5px;min-width:min(166px,calc(100vw - 16px));border:1px solid #8884;border-radius:11px;color:CanvasText;background:Canvas;box-shadow:0 8px 30px #12205220;font-size:13px;line-height:1.45}
+.zs-menu button {border:0;gap:10px;text-align:left;min-height:34px;overflow-wrap:anywhere}
+.zs-menu svg {flex:none}
+.zs-menu hr {width:100%;margin:4px 0;border:0;border-top:1px solid #8883}
+.zs-menu button:focus-visible {outline:2px solid light-dark(#4356db,#a6b4ff);outline-offset:-2px;background:#8881}
 .zs-menu [data-danger=true] { color:#d34237 }
 .zs-main dialog { margin:auto; padding:16px; max-width:min(640px,92vw); max-height:88vh; overflow:auto; border:1px solid var(--zs-line); border-radius:8px; background:Canvas; color:CanvasText }
 .zs-main dialog::backdrop { background:#0005 }
@@ -278,11 +287,10 @@
 .zs-life-meta,.zs-life-actions {display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .zs-life-meta {width:100%;margin:0 0 6px}
 .zs-life-state,.zs-life-meta span {font-size:12px;color:var(--zs-accent);padding:3px 8px;border-radius:6px;background:var(--zs-tint)}
-.zs-main .zs-life-actions button,.zs-main .zs-log-card>button:not(.zs-item) {padding:5px 8px;font-size:12px}
+.zs-main .zs-life-actions button {padding:5px 8px;font-size:12px}
 .zs-main button.zs-life-danger {color:light-dark(#bd3131,#ffa4a4)}
 @container zs (max-width:780px){.zs-life-actions{width:100%}.zs-main .zs-switch button{min-width:60px}}
 
-.zs-main .zs-log-card>button.zs-host-edit {background:var(--zs-tint);color:var(--zs-accent);font-weight:600}
 .zs-main dialog.zs-host-history {width:min(680px,92vw);max-height:78vh;overflow:auto}
 .zs-host-version {display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:16px 0;border-top:1px solid var(--zs-line)}
 .zs-host-version>div {flex:1 1 245px}

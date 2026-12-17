@@ -1,8 +1,9 @@
 import {useEffect,useState} from 'react'
-import {Ellipsis,History,Copy,SquarePen,Cloud,CloudDownload,Pause,Play,Trash2,Network,CloudUpload,LockKeyhole,Users} from 'lucide-react'
+import {History,Copy,SquarePen,Cloud,CloudDownload,Pause,Play,Trash2,Network,CloudUpload,LockKeyhole,Users,ScrollText} from 'lucide-react'
 import {studio} from './requests.js'
 import {DependencyDialog} from './dependencies.jsx'
-import {Menu,MenuItemButton,Modal} from './controls.jsx'
+import {CardMenu,MenuItemButton,Modal} from './controls.jsx'
+import {RunLogDialog} from './logs.jsx'
 import {ResourcePager,marketPageSize,pageCount} from './resource-pager.jsx'
 
 export const lifecycleZh={
@@ -15,7 +16,8 @@ export const lifecycleZh={
   hostedConfirm:'更改托管应用',pauseHint:'停止接收新对话和新消息。可随时恢复。',deleteHostHint:'将永久停用原链接及密钥。保留运行记录、本地草稿和市场模板。',
   accessHint:'只更改谁可以使用此应用，不会公开工作流源码。',switchOwner:'改为仅本人',switchPublic:'开放给登录用户',
   localGone:'将移除本地副本及本地版本。云端与市场不受影响。',promote:'设为市场当前版',cloudNow:'市场当前版',olderPublic:'已分享 · 历史版',
-  publishPrivate:'保存到我的云端',privateHint:'仅本人可恢复。引用的本地资源将作为私有版本上传。',runAccess:'谁可以运行',templateScope:'模板与依赖',draftChanged:'草稿已修改',hostVersion:'托管',cloudNote:'上传的资源定义不包含保存在本机的认证请求头。',activeRefs:'被以下工作流引用',
+  draftManage:'管理草稿',draftChanged:'本地有未发布的更改',
+  publishPrivate:'保存到我的云端',privateHint:'仅本人可恢复。引用的本地资源将作为私有版本上传。',runAccess:'谁可以运行',templateScope:'模板与依赖',hostVersion:'托管',cloudNote:'上传的资源定义不包含保存在本机的认证请求头。',activeRefs:'被以下工作流引用',
 }
 export const lifecycleEn={
   hostEdit:'Edit',hostPull:'Pull latest',hostCopy:'Save as copy',hostHistory:'Version history',hostCurrent:'Live version',hostMore:'Load more',hostRestore:'Restore draft',hostCompiled:'Compiled graph',hostOriginal:'Original graph',hostDeps:'dependencies',hostUpdate:'Update app',hostRefresh:'Update available',hostPullHint:'The current draft will be saved to local version history. Publish to apply the restored draft to the hosted app.',hostPublishHint:'Keeps the link, keys and audience. Manage access on the hosted card.',hostDeleteHint:'Remove the local draft, previews and local history. Hosted apps and market listings remain. Unpublished edits cannot be recovered from the server.',hostManage:'Manage app',hostLegacy:'Only the compiled graph is available. Workflow calls may have been expanded.',
@@ -27,13 +29,14 @@ export const lifecycleEn={
   hostedConfirm:'Change hosted app',pauseHint:'Stop accepting new chats and messages until resumed.',deleteHostHint:'Retire the URL and keys permanently. Run history, local drafts and templates remain.',
   accessHint:'Change who can use the app. Its source stays separate.',switchOwner:'Make private',switchPublic:'Allow signed-in users',
   localGone:'Remove this local copy and its version history. Cloud and market copies remain.',promote:'Set market default',cloudNow:'Market default',olderPublic:'Shared · previous',
-  publishPrivate:'Save to my cloud',privateHint:'Only you can restore it. Local dependencies are uploaded privately.',runAccess:'Who can run',templateScope:'Template and dependencies',draftChanged:'Draft changed',hostVersion:'Hosted',cloudNote:'Authentication headers saved on this device are excluded.',activeRefs:'Referenced by',
+  draftManage:'Manage draft',draftChanged:'Unpublished local changes',
+  publishPrivate:'Save to my cloud',privateHint:'Only you can restore it. Local dependencies are uploaded privately.',runAccess:'Who can run',templateScope:'Template and dependencies',hostVersion:'Hosted',cloudNote:'Authentication headers saved on this device are excluded.',activeRefs:'Referenced by',
 }
 
 export function HostedActions({row,t,reload,open}){
   const [busy,setBusy]=useState(false),[error,report]=useState('')
   const [versions,list]=useState(null)
-  const [menu,toggle]=useState(false)
+  const [logs,showLogs]=useState(false)
   async function history(before){
     setBusy(true);report('')
     try{
@@ -59,13 +62,8 @@ export function HostedActions({row,t,reload,open}){
     try{await studio('hostChange',{id:row.id,revision:row.revision,operation});reload()}
     catch(e){report(e.message)}finally{setBusy(false)}
   }
-  if(!row.revision)return null
   return <>
-    <div className="zs-life-meta"><span>{t(shared?'hostedPublic':'hostedPrivate')}</span>{paused&&<span>{t('paused')}</span>}</div>
-    <button disabled={busy} className="zs-host-edit" onClick={()=>edit('edit')}><SquarePen size={14}/>{t('hostEdit')}</button>
-    <button disabled={busy} onClick={()=>edit('pull')}><CloudDownload size={14}/>{t('hostPull')}</button>
-    <button disabled={busy} onClick={()=>history()}><History size={14}/>{t('hostHistory')}</button>
-
+    {logs&&<RunLogDialog hosted row={row} t={t} close={()=>showLogs(false)}/>}
     {versions&&<Modal open title={row.name+' · '+t('hostHistory')} closeLabel={t('close')} className="zs-host-history" onClose={()=>{if(!busy)list(null)}}>
       <p className="zs-life-info">{t('hostPullHint')}</p>
       {versions.items.some(v=>!v.editable_source)&&<p>{t('hostLegacy')}</p>}
@@ -77,14 +75,21 @@ export function HostedActions({row,t,reload,open}){
       </div>)}
       {versions.more&&<button disabled={busy} onClick={()=>history(versions.items.at(-1).number)}>{t('hostMore')}</button>}
     </Modal>}
-    <Menu open={menu} onClose={()=>toggle(false)} anchor={<button disabled={busy} title={t('hostManage')} aria-label={t('hostManage')} aria-expanded={menu} onClick={()=>toggle(!menu)}><Ellipsis size={16}/></button>}>
-      <MenuItemButton onSelect={()=>{toggle(false);edit('copy')}}><Copy size={14}/>{t('hostCopy')}</MenuItemButton>
-      <MenuItemButton onSelect={()=>{toggle(false);change(shared?'owner':'signed-in','accessHint')}}>
-        {shared?<LockKeyhole size={14}/>:<Users size={14}/>}{t(shared?'switchOwner':'switchPublic')}</MenuItemButton>
-      <MenuItemButton onSelect={()=>{toggle(false);change(paused?'enable':'pause',paused?'hostedResume':'pauseHint')}}>
-        {paused?<Play size={14}/>:<Pause size={14}/>}{t(paused?'hostedResume':'hostedPause')}</MenuItemButton>
-      {paused&&<MenuItemButton danger onSelect={()=>{toggle(false);change('remove','deleteHostHint')}}><Trash2 size={14}/>{t('hostedDelete')}</MenuItemButton>}
-    </Menu>
+    <CardMenu label={t('hostManage')} disabled={busy}>
+      {!!row.revision&&<MenuItemButton onSelect={()=>edit('edit')}><SquarePen size={15}/>{t('hostEdit')}</MenuItemButton>}
+      <MenuItemButton onSelect={()=>showLogs(true)}><ScrollText size={15}/>{t('logs')}</MenuItemButton>
+      {!!row.revision&&<>
+        <MenuItemButton onSelect={()=>history()}><History size={15}/>{t('hostHistory')}</MenuItemButton>
+        <MenuItemButton onSelect={()=>edit('pull')}><CloudDownload size={15}/>{t('hostPull')}</MenuItemButton>
+        <MenuItemButton onSelect={()=>edit('copy')}><Copy size={15}/>{t('hostCopy')}</MenuItemButton>
+        <hr/>
+        <MenuItemButton onSelect={()=>change(shared?'owner':'signed-in','accessHint')}>
+          {shared?<LockKeyhole size={15}/>:<Users size={15}/>}{t(shared?'switchOwner':'switchPublic')}</MenuItemButton>
+        <MenuItemButton onSelect={()=>change(paused?'enable':'pause',paused?'hostedResume':'pauseHint')}>
+          {paused?<Play size={15}/>:<Pause size={15}/>}{t(paused?'hostedResume':'hostedPause')}</MenuItemButton>
+        {paused&&<MenuItemButton danger onSelect={()=>change('remove','deleteHostHint')}><Trash2 size={15}/>{t('hostedDelete')}</MenuItemButton>}
+      </>}
+    </CardMenu>
     {error&&<span role="alert">{error}</span>}
   </>
 }

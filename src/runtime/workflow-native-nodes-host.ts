@@ -169,11 +169,16 @@ export async function modelNode(nodeId: string, d: WorkflowNodeData, ctx: Native
     else { response += text; ctx.publicText(text) }
   }))
   if (separated) consume('', true)
+  const body = separated ? fields.text.value : response
+  const text = sourceRefs.size ? answerBody(body) : body
+  const partial = result.finish_reason === 'max-tokens'
+  if (partial && (!text.trim() || d.structured_output_enabled)) throw new WorkflowNodeFailure('Model reached its output limit', true)
   return { inputs: { model_provider: model.provider ?? '', model_name: model.name ?? '' },
-    outputs: { text: sourceRefs.size ? answerBody(separated ? fields.text.value : response) : separated ? fields.text.value : response, reasoning_content: fields.reasoning_content.value,
+    outputs: { text, reasoning_content: fields.reasoning_content.value, ...(partial ? { __zhishu_partial: true } : {}),
     usage: result.usage ?? {}, ...(result.structured_output ? { structured_output: result.structured_output } : {}) },
     processData: { model_provider: model.provider ?? '', model_name: model.name ?? '', model_mode: model.mode ?? 'chat',
-      prompts: messages, ...(sourceRefs.size ? { citationSources: [...sourceRefs.values()] } : {}) } }
+      prompts: messages, parameters, ...(result.finish_reason ? { finish_reason: result.finish_reason } : {}),
+      ...(sourceRefs.size ? { citationSources: [...sourceRefs.values()] } : {}) } }
 }
 
 function pairs(value: unknown, ctx: NativeNodeContext): [string, string][] {

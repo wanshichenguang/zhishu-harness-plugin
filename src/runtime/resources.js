@@ -1,3 +1,4 @@
+import {putResource,resourceMetadata} from './studio-db.js'
 import {z} from 'zod'
 import {unzipSync} from 'fflate'
 import {parseDocument} from 'yaml'
@@ -30,11 +31,12 @@ function manifest(zip) {
 export function localResources({db,grant,request,resource,bindSkill,storeHeaders,workflow}) {
   const busy=new Set()
   function archive(key){
-    db.prepare("INSERT OR REPLACE INTO resource_versions SELECT id,json_extract(info,'$.version'),info,content,? FROM installed WHERE id=?").run(Date.now(),key)
+    db.prepare("INSERT OR REPLACE INTO resource_versions(local,version,info,content,extra,created) SELECT id,json_extract(info,'$.version'),info,content,extra,? FROM installed WHERE id=?").run(Date.now(),key)
   }
   function history(key){
-    return db.prepare("SELECT version,created,json_extract(info,'$.state') AS state FROM resource_versions WHERE local=? ORDER BY created DESC").all(key)
-      .filter(r=>r.version!==resource(key).resource.version)
+    return db.prepare(`SELECT v.version,v.created,json_extract(v.info,'$.state') AS state
+      FROM resource_versions v JOIN installed i ON i.id=v.local
+      WHERE v.local=? AND v.version<>json_extract(i.info,'$.version') ORDER BY v.created DESC`).all(key)
   }
   return {
     busy,archive,history,
@@ -42,10 +44,10 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
       if(busy.has(key))fail('资源正在更新')
       const row=db.prepare('SELECT * FROM resource_versions WHERE local=? AND version=?').get(key,z.string().parse(version))
       if(!row)fail('找不到此版本')
-      const info=JSON.parse(row.info)
+      const info={...JSON.parse(row.info),...JSON.parse(row.extra)}
       archive(key)
       bindSkill(key,info,row.content)
-      db.prepare('UPDATE installed SET info=?,content=? WHERE id=?').run(row.info,row.content,key)
+      db.prepare('UPDATE installed SET info=?,content=?,extra=? WHERE id=?').run(row.info,row.content,row.extra,key)
       return true
     },
     async withdraw(key){
@@ -56,7 +58,7 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
         const {revision}=await request('/resources/'+info.id,'GET')
         await request('/resources/'+info.id+'/unshare','POST',{revision})
         info.state='withdrawn'
-        db.prepare('UPDATE installed SET info=? WHERE id=?').run(JSON.stringify(info),key)
+        db.prepare('UPDATE installed SET info=? WHERE id=?').run(resourceMetadata(info),key)
         return true
       }finally{busy.delete(key)}
     },
@@ -120,10 +122,8 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
         if(info.kind==='tool'&&args.schema)info.schema=z.string().max(2000000).parse(args.schema)
       }
       grant.controller.signal.throwIfAborted()
-      if(prior){
-        archive(key)
-        db.prepare('UPDATE installed SET info=?,content=? WHERE id=?').run(JSON.stringify(info),content,key)
-      }else db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(key,family,JSON.stringify(info),content)
+      if(prior)archive(key)
+      putResource(db,key,family,info,content)
       return key
     },
     async submit(key,inspectOnly=false,publication,privateOnly=false){
@@ -134,7 +134,7 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
       if(!inspectOnly && info.kind==='workflow' && !publication)fail('请先确认工作流依赖')
       if(inspectOnly && !info.id)fail('尚未提交过此资源')
       busy.add(key)
-      const save=()=>db.prepare('UPDATE installed SET info=? WHERE id=?').run(JSON.stringify(info),key)
+      const save=()=>db.prepare('UPDATE installed SET info=? WHERE id=?').run(resourceMetadata(info),key)
       try{
         const {kind,name,slug,description,version}=info
         const result=info.id?await request('/resources/'+info.id,'GET'):await request('/resources?reuse=true','POST',

@@ -45,6 +45,7 @@ async function checkTable(surface,kind){
   streamTable('\n')
 }
 let previewTurns = 0
+let hostedPosts = 0, marketPosts = 0
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l+kAAAAASUVORK5CYII='
 let collectionRequests = 0
 let deployed
@@ -98,6 +99,7 @@ const server = createServer(async (req, res) => {
     show_workflow_steps:true,version:{id:'df5056aa-556d-4049-9b9a-235290fceb08',number:2},chat_images:{types:['image/png'],limit:3},
     inputs: [{ variable: 'sys.query', label: 'Message', type: 'paragraph', required: true }] }
   if (path === '/workflow-apps' && req.method === 'POST') {
+    hostedPosts++
     const body = JSON.parse(data)
     deployed=body.snapshot
     assert.equal(body.name, 'QA draft edited')
@@ -126,7 +128,7 @@ const server = createServer(async (req, res) => {
   }]})
   if (path === '/workflow-apps/' + app.id) return reply(app)
   const runPath='/workflow-apps/'+app.id+'/runs'
-  if(path===runPath+'?steps=1') return reply({items:[{id:app.id,conversation_id:app.id,created_at:new Date().toISOString(),
+  if(path.startsWith(runPath+'?steps=1')) return reply({items:[{id:app.id,conversation_id:app.id,created_at:new Date().toISOString(),
     state:'succeeded',inputs:{'sys.query':'Hosted test'},outputs:{answer:'Done'}}]})
   if(path===runPath+'/'+app.id+'/costs?page=1')return reply({summary:{requests:1},items:[{id:'test',model:'qa-log-model',workflow_execution_id:'inv-1',input_tokens:12,output_tokens:16}]})
   if(path===runPath+'/'+app.id+'/events'){
@@ -148,6 +150,14 @@ const server = createServer(async (req, res) => {
   if(path===runPath+'/'+app.id+'/artifacts') return reply({items:[]})
   const skill = { name: 'QA skill', id: '2', resource_id: '12', slug: 'qa-skill', kind: 'skill', state: 'published',
     description: 'QA description', sha256, version: '1.0', download_users: 3 }
+  if (path === '/resources?reuse=true' && req.method==='POST') {
+    assert.equal(JSON.parse(data).kind,'workflow')
+    return reply({id:'801',resource_id:'802',revision:1,state:'ready',sha256:'a'.repeat(64)})
+  }
+  if (path === '/resources/801/submit' && req.method==='POST') {
+    marketPosts++
+    return reply({state:'published',revision:2})
+  }
   if (path.startsWith('/resources?')) {
     const params=new URLSearchParams(path.split('?')[1])
     const kind=params.get('kind')
@@ -486,13 +496,20 @@ try {
   await studio.locator('dialog[open] select').selectOption('owner')
   const sharing=studio.getByRole('checkbox',{name:'同时分享到市场'})
   assert(await sharing.isChecked())
-  await studio.locator('dialog[open]').getByText('确认').click()
-  await studio.getByRole('heading',{name:'确认分享工作流'}).waitFor()
+  await studio.locator('dialog[open] .zs-upload-set').getByText('QA draft edited').waitFor()
+  assert(await studio.getByRole('button',{name:'发布并分享到市场'}).isEnabled())
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'share.png')})
-  await studio.locator('.zs-dependency-dialog').getByText('取消').click()
   await sharing.uncheck()
-  await studio.locator('dialog[open]').getByText('确认').click()
+  await studio.locator('dialog[open] .zs-upload-set').waitFor({state:'hidden'})
+  assert.equal(hostedPosts+marketPosts,0)
+  if(process.env.ZS_SHARE_TEST){
+    await sharing.check()
+    await studio.getByRole('button',{name:'发布并分享到市场'}).click()
+  }else await studio.locator('dialog[open]').getByText('确认').click()
   await studio.getByText('版本已保存').waitFor()
+  assert.equal(hostedPosts,1)
+  assert.equal(marketPosts,process.env.ZS_SHARE_TEST?1:0)
+  assert.equal(await studio.locator('dialog[open]').count(),0)
   const library = studio.getByRole('button',{name:'添加节点',exact:true}).first()
   if (await library.getAttribute('aria-expanded') !== 'true') await library.click()
   await page.getByText('知识检索',{exact:true}).last().click()
@@ -504,20 +521,32 @@ try {
   await studio.locator('.zs-bar button').first().click()
   await exact('QA draft edited').waitFor()
   const hostCard=page.locator('.zs-log-card').first()
-  await hostCard.getByRole('button',{name:'管理应用'}).click()
+  const hostMenu=hostCard.getByRole('button',{name:'管理应用'})
+  await hostMenu.click()
   await page.getByRole('menuitem',{name:'另存为副本'}).waitFor()
+  assert(await page.getByRole('menu').evaluate(el=>{
+    const box=el.getBoundingClientRect()
+    return box.left>=0&&box.top>=0&&box.right<=innerWidth&&box.bottom<=innerHeight
+  }))
+  const menuItems=page.locator('.zs-menu [role=menuitem]:enabled')
+  await menuItems.first().press('End')
+  assert(await menuItems.last().evaluate(el=>el===document.activeElement),await page.evaluate(()=>document.activeElement?.outerHTML.slice(0,240)))
   await page.keyboard.press('Escape')
-  await hostCard.getByText('历史版本',{exact:true}).click()
+  assert(await hostMenu.evaluate(el=>el===document.activeElement))
+  await hostMenu.click()
+  await page.getByRole('menuitem',{name:'历史版本',exact:true}).click()
   await hostCard.locator('dialog[open]').getByText('线上当前版').waitFor()
   if(process.env.ZS_VISUAL)await page.screenshot({path:resolve(process.env.DSH_HOME,'versions.png')})
   await page.keyboard.press('Escape')
-  await hostCard.getByText('编辑',{exact:true}).click()
+  await hostMenu.click()
+  await page.locator('.zs-menu').getByRole('menuitem',{name:'编辑',exact:true}).click()
   await studio.locator('.zs-bar').getByText('发布').click()
   assert.equal(await studio.locator('dialog[open] select').inputValue(),'owner')
   assert(!await sharing.isChecked())
   await page.keyboard.press('Escape')
   await studio.locator('.zs-bar button').first().click()
-  await page.locator('.zs-log-card .zs-log-trigger').first().click()
+  await hostMenu.click()
+  await page.getByRole('menuitem',{name:'运行日志'}).click()
   await page.locator('.zl-step').getByText('Hosted trace',{exact:true}).click()
   await page.locator('.zl-attempt summary').filter({hasText:'qa-log-model'}).first().waitFor()
   await page.keyboard.press('Escape')
@@ -595,9 +624,15 @@ try {
   await page.locator('.zs-switch').getByText('本地').click()
   await page.locator('.zs-categories').getByText('工作流',{exact:true}).click()
   await page.locator('.zs-draft').getByText('QA draft edited').waitFor()
-  assert(await nextPage.isDisabled())
+  assert(await page.getByRole('navigation',{name:'本地工作流 · 分页'}).getByRole('button',{name:'下一页'}).isDisabled())
   assert.equal(await page.getByText('创建工作流发布快照').count(),0)
-  await page.locator('.zs-draft').filter({hasText:'QA Child'}).getByText('分享到市场').click()
+  const draftMenu=page.locator('.zs-draft').filter({hasText:'QA Child'}).getByRole('button',{name:'管理草稿'})
+  await draftMenu.click()
+  await page.getByRole('menuitem',{name:'分享到市场'}).waitFor()
+  await page.locator('.zs-nav').click({position:{x:48,y:8}})
+  await page.getByRole('menu').waitFor({state:'hidden'})
+  await draftMenu.click()
+  await page.getByRole('menuitem',{name:'分享到市场'}).click()
   await page.locator('.zs-dependency-dialog').getByText('取消').click()
   await page.evaluate(async()=>{
     for(let index=1;index<=13;index++){

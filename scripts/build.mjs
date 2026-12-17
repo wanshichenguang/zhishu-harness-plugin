@@ -4,10 +4,13 @@ import { writeFile } from 'node:fs/promises'
 await build({ entryPoints: ['src/runtime/studio.js'], outfile: 'studio.js', bundle: true, platform: 'node',
   target: 'node22', format: 'esm', packages: 'external' })
 
+const worker = await build({
+  entryPoints: ['src/knowledge/atlas-worker.ts'], write: false, bundle: true, minify: true, target: 'es2022',
+})
 const { outputFiles } = await build({
   entryPoints: ['src/client.jsx'], outfile: 'client.js', format: 'cjs', write: false, bundle: true,
   jsx: 'automatic', target: 'es2022', external: ['react', 'react-dom'], minify: true,
-  define: { 'process.env.NODE_ENV': '"production"' },
+  define: { 'process.env.NODE_ENV': '"production"', __ZHISHU_ATLAS_WORKER__: JSON.stringify(worker.outputFiles[0].text) },
 })
 const js = outputFiles.find(file => file.path.endsWith('.js')).text
 const css = outputFiles.find(file => file.path.endsWith('.css')).text

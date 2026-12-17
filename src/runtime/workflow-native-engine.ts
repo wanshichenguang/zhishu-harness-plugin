@@ -42,7 +42,7 @@ export interface NativeNodeResult {
 /** Model, tool and record owners supplied by the platform runner. */
 export interface NativeGraphOptions {
   citationNumbers?: Map<string, number>
-  observeInput?: (execution:string, key:string, value:JsonValue|undefined) => void
+  observeInput?: (execution: string, key: string, value: JsonValue | undefined) => void
   inputs: Fields
   system?: Fields
   environment?: readonly { name: string; value: JsonValue }[]
@@ -138,6 +138,7 @@ export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphO
     outgoing.get(edge.source)!.push(edge)
   }
   let outputs: Fields = {}
+  let partial = false
   let totalTextBytes = 0
   const streamed = new Map<string, string>()
   const responses = (groups.get(undefined) ?? []).filter(n => ['answer', 'end'].includes(n.data.type))
@@ -151,9 +152,12 @@ export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphO
   // A joined response waits for all branches before rendering its template.
   const streamTarget = (node: Node, field: string) => {
     const edges = outgoing.get(node.id)
-    if (owner(node) || !edges || edges.length !== 1 || node.data.error_strategy && node.data.error_strategy !== 'none') return
+    if (owner(node) || !edges || edges.length !== 1 || node.data.error_strategy === 'fail-branch') return
     const response = byId.get(edges[0]!.target)
     if (!response || owner(response) || incoming.get(response.id)?.length !== 1) return
+    // A final Answer can replace partial text with the configured fallback. Structured results need validation first.
+    if (node.data.error_strategy === 'default-value' && (response.data.type !== 'answer' ||
+      !['llm', 'dsh-agent'].includes(node.data.type) || node.data.structured_output_enabled || field !== 'text')) return
     if (response.data.type === 'answer') {
       const marker = '{{#' + node.id + '.' + field + '#}}'
       const template = String(response.data.answer)
@@ -194,8 +198,8 @@ export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphO
           ...options.workspace !== undefined ? { workspace: options.workspace } : {},
           ...options.files ? { files: options.files } : {}, ...options.conversation ? { conversation: options.conversation } : {},
           read: selector => {
-            const value=vars.read(selector)
-            options.observeInput?.(executionId,selector.join('.'),value)
+            const value = vars.read(selector)
+            options.observeInput?.(executionId, selector.join('.'), value)
             return value
           },
           write: (selector, value) => {
@@ -215,7 +219,7 @@ export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphO
           publicText: (text, field = 'text') => {
             const target = streamTarget(node, field)
             if (!target || !text) return
-            exposed = true
+            exposed = target.response.data.type === 'answer' || !!options.publicText
             const previous = streamed.get(target.response.id)
             const fragment = previous === undefined ? target.prefix + text : text
             streamed.set(target.response.id, (previous ?? '') + fragment)
@@ -247,6 +251,7 @@ export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphO
         }
         nodeSignal.throwIfAborted()
         vars.set(node.id, result.outputs)
+        if (['llm', 'dsh-agent'].includes(node.data.type) && result.outputs.__zhishu_partial === true) partial = true
         if (options.node) outputs = result.outputs
         if (node.data.type === 'end' || node.data.type === 'answer') {
           if (node.data.type === 'end') outputs = result.outputs
@@ -349,6 +354,7 @@ export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphO
   }
   try {
     await scope(undefined, root, [], signal)
+    if (partial) outputs = { ...outputs, __zhishu_partial: true }
     await event('GraphRunSucceededEvent', { outputs })
     return outputs
   } finally { rootAbort.abort() }
