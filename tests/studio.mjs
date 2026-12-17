@@ -23,7 +23,7 @@ globalThis.fetch = async (url, {body}) => {
 const adapter = { prepareCall: async () => ({
   async *stream({messages, tools}) {
     count++
-    assert.equal(tools[0].name, 'knowledge_search')
+    assert(tools.some(tool=>tool.name==='knowledge_search'))
     assert.match(messages[0].content[0].text, /Find question/)
     if (messages.at(-1).role === 'user') {
       yield { type:'tool-call-delta', name:'knowledge_search', id:'lookup', argumentsDelta:'{"query":"question"}' }
@@ -268,7 +268,17 @@ try {
       assert.equal(args.revision,2)
       return ok({})
     }
-    operations.push(args.kind)
+    operations.push(args.action ?? args.argv[0])
+    if(args.action==='list'){
+      assert.match(args.path,/^\/workspace\/outputs\/[\da-f-]+\/[\da-f-]+$/)
+      return ok({id:randomUUID(),state:'finished',uncertain:false,result:{file:{
+        entries:[{name:'成果.csv',kind:'file',size:3},{name:'link',kind:'symlink',size:10}],
+      }}})
+    }
+    if(args.action==='read'){
+      assert.match(args.path,/\/成果\.csv$/)
+      return ok({id:randomUUID(),state:'finished',uncertain:false,result:{file:{data:'MzQy'}}})
+    }
     return ok({id:randomUUID(),state:'finished',uncertain:false,result:args.kind==='command'
       ? {stdout:'MzQy',stderr:'',exit_code:0,timed_out:false,truncated:false,cancelled:false}
       : {file:{}}})
@@ -278,14 +288,23 @@ try {
   node.data.approval='allow'
   const config=await call('save',{id,document,hash:revised.hash})
   adapter.prepareCall=async()=>({async *stream({messages}) {
-    if(messages.at(-1).role==='user') yield {type:'tool-call-delta',id:'sum',name:'run_command',argumentsDelta:'{"command":"echo 342"}'}
+    if(messages.at(-1).role==='user') yield {type:'tool-call-delta',id:'sum',name:'exec_command',argumentsDelta:'{"command":"echo 342"}'}
     else yield {type:'text-delta',text:JSON.parse(messages.at(-1).content[0].text).stdout}
   }})
   const sandboxRun=await call('debug',{id,...config,inputs:{'sys.query':'question'}})
   report=await readRun(sandboxRun)
   assert.equal(report.state,'succeeded',report.error)
   assert.equal(report.outputs.answer,'342')
-  assert.deepEqual(operations,['acquire','file','command','deleted'])
+  assert.deepEqual(operations,['acquire','mkdir','write','bash','list','read','deleted'])
+  assert.equal(report.artifacts.length,1)
+  assert.equal(report.artifacts[0].name,'成果.csv')
+  const selected={id,run:sandboxRun,file:report.artifacts[0].id}
+  assert.equal((await call('artifact',selected)).data,'MzQy')
+  assert.deepEqual((await call('trace',selected)).artifacts,report.artifacts)
+  await assert.rejects(call('artifact',{...selected,id:randomUUID()}),/文件不存在/)
+  await assert.rejects(call('artifact',{...selected,file:randomUUID()}),/文件不存在/)
+  await call('deletePreview',selected)
+  await assert.rejects(call('artifact',selected),/文件不存在/)
   assert.equal(report.warning,undefined)
   console.log('Sandbox upload, command execution and release request verified')
   const child = await call('create',{name:'Child'})

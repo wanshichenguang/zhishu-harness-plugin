@@ -117,7 +117,8 @@ export function NodePanel({ store, graph, node, environment, models, agent, read
                   const { error_strategy: _strategy, default_value: _defaults, ...rest } = data
                   if (value === 'none') return rest
                   return { ...rest, error_strategy: value, ...value === 'default-value'
-                    ? { default_value: (spec.outputs(data)).map(output => ({ key: output.name, type: output.type, value: output.type === 'number' ? 0 : '' })) } : {} }
+                    ? { default_value: spec.outputs(data).map(output => ({ key: output.name, type: output.type,
+                        value: output.type === 'array[file]' ? [] : output.type === 'number' ? 0 : '' })) } : {} }
                 })
               }}>
                 <option value="none">{t('errorNone')}</option><option value="default-value">{t('errorDefault')}</option>
@@ -127,7 +128,8 @@ export function NodePanel({ store, graph, node, environment, models, agent, read
                 const entry = record(item)
                 return <div key={index} className={css.row}>
                   <code className={css.grow}>{text(entry.key)}</code>
-                  <input className={`${css.input} ${css.grow}`} aria-label={text(entry.key)} readOnly={readonly} value={text(entry.value, '')}
+                  <input className={`${css.input} ${css.grow}`} aria-label={text(entry.key)} readOnly={readonly || entry.type === 'array[file]'}
+                    value={entry.type === 'array[file]' ? '[]' : text(entry.value, '')}
                     onChange={(event) => {
                       const text = event.target.value
                       const defaults = (data: NodeData) => Array.isArray(data.default_value) ? data.default_value : []

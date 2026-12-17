@@ -12,6 +12,10 @@ async function post(route, payload, signal, stream=false) {
     const error=await response.json().catch(()=>null)
     throw Object.assign(new Error(error?.message||'HTTP '+response.status),{status:response.status})
   }
+  if (payload.path?.endsWith('/artifacts.zip')) {
+    if (!response.headers.get('content-type')?.startsWith('application/zip')) throw new Error('Invalid ZIP')
+    return response.blob()
+  }
   return stream?response.body:response.json()
 }
 

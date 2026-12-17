@@ -18,6 +18,7 @@ import { publicationPlan } from './dependencies.js'
 import { installDependencies } from './publication-install.js'
 import { workflowGraph } from './workflow-graph.ts'
 import { debugGraph } from './debug.js'
+import { previewArtifact } from './preview-files.js'
 import { childSchema, expandCalls } from './children.js'
 import { localResources } from './resources.js'
 import { globalSkills, skillPreview } from './skill-browser.js'
@@ -114,9 +115,20 @@ function openStudio(ctx, grant, expire) {
     if (!row) fail('草稿不存在')
     return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name }
   }
-  function record(key, run, started, body) {
+  function record(key, run, started, body, captures) {
     if (grant.controller.signal.aborted || !db.prepare('SELECT 1 FROM drafts WHERE id=?').get(key)) return
-    db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(run,key,started,body)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(run,key,started,body)
+      if (captures.length) {
+        const insert=db.prepare('INSERT INTO preview_files(run,id,info,root,data) VALUES(?,?,?,?,?)')
+        for (const {file,root,bytes} of captures) insert.run(run,file.id,JSON.stringify(file),root??null,bytes)
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
   }
   function create(document,key=randomUUID()) {
     db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)').run(key, title.parse(document.app.name),
@@ -525,8 +537,8 @@ function openStudio(ctx, grant, expire) {
         case 'resources': return catalog(db,input)
         case 'read': return exportWorkflowDsl(draft(input.id).document)
         case 'template': return exportWorkflowDsl(templateDocument({name:input.name||'Chatbot',template:input.kind}))
-        case 'models': return grant.catalog.map(({id,name,reasoning,reasoningAliases,maxTokens}) =>
-          ({id,name,provider:'platform',reasoning,reasoningAliases,maxTokens}))
+        case 'models': return grant.catalog.map(({id,name,input,reasoning,reasoningAliases,maxTokens}) =>
+          ({id,name,input,provider:'platform',reasoning,reasoningAliases,maxTokens}))
         case 'interface': {
           const child=draft(input.id)
           const {inputs,outputs}=childSchema(child.document)
@@ -559,8 +571,8 @@ function openStudio(ctx, grant, expire) {
           })
         case 'list': return {
           drafts: hosted.list().map(({app,...row})=>({ ...row, icon:appIcon(app) })),
-          models: grant.catalog.map(({ id, name, maxTokens, reasoning, reasoningAliases }) =>
-            ({ id, name, maxTokens, reasoning, reasoningAliases })),
+          models: grant.catalog.map(({ id, name, input, maxTokens, reasoning, reasoningAliases }) =>
+            ({ id, name, input, maxTokens, reasoning, reasoningAliases })),
           installed: db.prepare('SELECT id,info FROM installed').all().map(row =>
             ({...JSON.parse(row.info), local:row.id, issue:loadIssues.get(row.id)})),
         }
@@ -740,6 +752,8 @@ function openStudio(ctx, grant, expire) {
           return true
         }
         case 'logs': return previewPage(db,args)
+        case 'artifact':
+        case 'revealArtifact': return previewArtifact(db,location,args,signal)
         case 'deletePreview': return !!db.prepare('DELETE FROM previews WHERE draft=? AND id=?').run(id.parse(args.id),id.parse(args.run)).changes
         case 'trace': {
           const row=db.prepare('SELECT body FROM previews WHERE draft=? AND id=?').get(id.parse(args.id),id.parse(args.run))

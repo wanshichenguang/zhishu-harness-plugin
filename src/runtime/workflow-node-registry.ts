@@ -121,7 +121,8 @@ export const workflowNodes: Readonly<Record<string, WorkflowNodeDefinition>> = {
   'assigner': native(none, data => z.array(z.object({ variable_selector: selector, input_type: z.string(), value: z.unknown() }).loose())
     .parse(data.items).flatMap(item => [item.variable_selector, ...item.input_type === 'variable' ? [selector.parse(item.value)] : []])),
   'code': { services: ['code'], recoverable: true, placement: data => workflowCodeEnvironment(data) === 'sandbox' ? 'platform' : 'local',
-    outputs: data => Object.keys(z.record(z.string(), z.unknown()).parse(data.outputs)), references: data => mappings(data.variables) },
+    outputs: data => [...new Set([...Object.keys(z.record(z.string(), z.unknown()).parse(data.outputs)), 'files', 'images'])],
+    references: data => mappings(data.variables) },
   'llm': { services: ['llm'], recoverable: true, placement: anywhere,
     outputs: data => ['text', 'reasoning_content', 'usage', ...data.structured_output_enabled === true ? ['structured_output'] : []],
     references: (data) => {
@@ -157,9 +158,9 @@ export const workflowNodes: Readonly<Record<string, WorkflowNodeDefinition>> = {
       return [...workflowTextReferences(data.url, data.headers, data.params, key, ...items.map(item => item.value)),
         ...items.flatMap(item => item.file?.length ? [item.file] : [])]
     } },
-  'dsh-agent': { services: ['agent'], recoverable: true, outputs: fields(['text']), references: data => mappings(data.variables),
-    // An Agent without skills runs only model calls, which need no execution environment.
-    placement: data => z.object({ skill: z.array(z.string()) }).loose().parse(data.resources).skill.length ? environment(data) : 'any' },
+  'dsh-agent': { services: ['agent'], recoverable: true, outputs: fields(['text', 'files', 'images']), references: data => mappings(data.variables),
+    placement: data => (data.execution as { environment?: string } | undefined)?.environment === 'sandbox'
+      ? 'platform' : z.object({ skill: z.array(z.string()) }).loose().parse(data.resources).skill.length ? environment(data) : 'any' },
 }
 
 /**

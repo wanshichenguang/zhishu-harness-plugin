@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { workflowContextSchema } from './workflow-context.ts'
+import { sandboxToolsSchema } from './workflow-sandbox-tools.ts'
 export const agentNodeSchema = z.object({
+  sandbox_tools: sandboxToolsSchema,
   context: workflowContextSchema,
   instructions: z.string().max(64000).optional(),
   task: z.string().trim().min(1).max(64000),

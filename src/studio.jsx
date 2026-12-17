@@ -13,7 +13,9 @@ import {ResourcePager,useResourcePage} from './resource-pager.jsx'
 import { call,studio, CurrentSession } from './requests.js'
 import { RunLogs, RunLogDialog } from './logs.jsx'
 import './studio.css'
-import { Chat, useChat, outputText } from './chat.jsx'
+import { Chat, useChat, outputText, PreviewFields } from './chat.jsx'
+import { isFileInput, pictureTypes, readUploads } from './editor/previewUploads.ts'
+import { Artifacts } from './artifacts.jsx'
 import { appIcon, ICON_EMOJIS, ICON_BACKGROUNDS } from './app-icon.js'
 
 export function AppIcon({ value, size = 38 }) {
@@ -77,8 +79,11 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
   const [single, setSingle] = useState(false)
   const isChat = doc.app.mode === 'advanced-chat' && !single
   const upload = doc.workflow.features?.file_upload
-  const policy = upload?.enabled && upload.allowed_file_types?.includes('image')
-    ? {limit:upload.number_limits ?? 3, types:['image/png','image/jpeg','image/webp','image/gif']} : null
+  const extensions = upload?.allowed_file_extensions?.map(item=>item.toLowerCase().replace(/^\./,''))
+  const types = pictureTypes.filter(type=>!extensions?.length || extensions.includes(type.slice(6)) || type==='image/jpeg' && extensions.includes('jpg'))
+  const policy = upload?.enabled && (upload.allowed_file_types ?? ['image']).includes('image')
+    && (upload.allowed_file_upload_methods ?? ['local_file']).includes('local_file') && types.length
+    ? {limit:upload.number_limits ?? 3, types} : null
   const id = initial.id
   const [plugins,setPlugins]=useState([])
   useEffect(()=>{
@@ -140,17 +145,31 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
     try { await fn() } catch (e) { report(e.message) } finally { wait(false) }
   }
   const close = () => show('')
-  const launch = (inputs, node, pool, files=[]) => action(async () => {
+  const launch = async (inputs, node, pool, files=[]) => {
     const chatting = !node && doc.app.mode === 'advanced-chat'
     const history = chatting ? chat.turns.map((turn,i) => i===chat.turns.length-1 && !single ? {...turn,...current} : turn)
       .filter(turn=>turn.state==='succeeded').slice(-100).map(turn=>({query:turn.query,answer:turn.text})) : []
     const guid = await studio('debug', { ...await save(), inputs, node, pool, files, history, sessionId:sessionId(), conversation:chatting?chat.session:undefined })
     if (chatting) {
-      chat.begin(inputs['sys.query'],single ? {} : current)
+      chat.begin(inputs['sys.query'],single ? {} : current,files)
       setQuery(inputs['sys.query'])
     }
     setSingle(!!node)
-    choose(null); show('preview'); update({ state: 'running', events: [] }); follow(guid)
+    choose(null); show('preview'); update({ state: 'running', events: [], runId:guid }); follow(guid)
+  }
+  const submit = (form,question,pictures=[]) => action(async () => {
+    const data = new FormData(form)
+    const inputs = Object.fromEntries(fields.flatMap(field=>{
+      if (isFileInput(field)) return []
+      const value = data.get(field.variable)
+      if (field.type==='checkbox') return [[field.variable,value==='on']]
+      return value ? [[field.variable,field.type==='number'?Number(value):value]] : []
+    }))
+    const files = await readUploads(fields.filter(isFileInput).map(field=>({field,
+      files:data.getAll(field.variable).filter(file=>file instanceof File && file.name)})), et, pictures)
+    inputs['sys.query'] = question || (files.length ? t(files.every(file=>file.mediaType)?'imageOnly':'fileOnly') : '')
+    await launch(inputs,undefined,undefined,files)
+    for (const input of form.querySelectorAll('input[type=file]')) input.value=''
   })
   useEffect(() => {
     if (!run) return
@@ -170,7 +189,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
             const reply=JSON.parse(frame.slice(6))
             const nodes=reply.events.filter(e=>e.name.startsWith('NodeRun'))
             const delta=reply.events.filter(e=>e.name==='AnswerChunk').map(e=>e.data.text).join('')
-            update(old=>({...reply,stream:(old.stream??'')+delta,events:nodes.length?[...old.events,...nodes]:old.events}))
+            update(old=>({...reply,runId:run,stream:(old.stream??'')+delta,events:nodes.length?[...old.events,...nodes]:old.events}))
             if(reply.state!=='running') {follow(null);return}
           }
         }
@@ -204,9 +223,10 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
     <summary>{row.node_title} · {row.state === 'running' ? t('running') : row.elapsed + ' ms'} {row.error}</summary>
     <pre>{JSON.stringify(row.node_run_result, null, 2)}</pre>
   </details>
-  const fields = doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []
+  const fields = (doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []).filter(field=>!field.hide)
   const stream = progress.stream??''
   const current = { traces, state:progress.state, text:outputText(progress.outputs) || stream, evidence:progress.evidence,
+    workflowId:id, runId:progress.runId, artifacts:progress.artifacts,
     partial:progress.partial===true||progress.outputs?.__zhishu_partial===true,
     error:progress.error, warning:progress.warning, waiting:progress.approvals?.length }
   const approvals = (run && progress.approvals?.map(item => <section className="zs-interaction" key={item.id}>
@@ -309,8 +329,8 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
         panel === 'features' ? <FeaturesPanel {...sidebar}/> :
         panel === 'preview' ? <aside className="zs-debug">
           <div className="zs-row"><strong>{t('preview')}</strong><Icon icon={X} label={t('close')} onClick={close}/></div>
-          {isChat ? <Chat chat={chat} t={t} fields={fields} current={current} trace={trace}
-            policy={policy} active={!!run} busy={busy} send={(inputs, files)=>launch(inputs,undefined,undefined,files)}
+          {isChat ? <Chat chat={chat} t={t} et={et} fields={fields} current={current} trace={trace}
+            policy={policy} active={!!run} busy={busy} send={submit}
             reset={()=>{ update({ events:[] }); setQuery(''); report('') }}
             stop={()=>action(()=>studio('stop',{run}))}
             intro={<div className="zs-welcome"><AppIcon value={doc.app} size={44}/><strong>{doc.app.name}</strong>
@@ -319,16 +339,9 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
           </Chat> : <>
           <form className="zs-fields" onSubmit={e => {
             e.preventDefault()
-            const data = Object.fromEntries(new FormData(e.currentTarget))
-            for (const field of fields) {
-              if (field.type === 'number' && data[field.variable]) data[field.variable] = Number(data[field.variable])
-              if (field.type === 'checkbox') data[field.variable] = data[field.variable] === 'on'
-            }
-            launch(data)
+            void submit(e.currentTarget,query)
           }}>
-            {fields.map(field => <label key={field.variable}>{field.label || field.variable}
-              {field.type === 'select' ? <select name={field.variable}>{field.options?.map(option => <option key={option}>{option}</option>)}</select>
-                : <input name={field.variable} type={['checkbox','number'].includes(field.type) ? field.type : 'text'} required={field.required}/>}</label>)}
+            <PreviewFields fields={fields} disabled={busy || !!run} t={t}/>
             <textarea name="sys.query" aria-label={t('ask')} placeholder={t('ask')} value={query} required={doc.app.mode === 'advanced-chat'}
               onChange={e => setQuery(e.target.value)} rows={4}/>
             {run ? <button type="button" onClick={() => action(() => studio('stop', { run }))}><Square size={14}/>{t('cancel')}</button>
@@ -340,10 +353,11 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
           {progress.error && <div role="alert">{progress.error}</div>}
           {progress.warning && <div role="alert">{progress.warning}</div>}
           {progress.outputs && <MarkdownText text={progress.outputs.answer ?? JSON.stringify(progress.outputs, null, 2)}/>}
+          <Artifacts t={t} id={id} run={progress.runId} files={progress.artifacts}/>
           </>}
         </aside> : null}/>
     {step && <StepRunDialog graph={store.graph} environment={documentScope(doc)} nodeId={step} values={values}
-      t={et} close={() => choose(null)} run={pool => launch({ 'sys.query': query }, step, pool)}/>}
+      t={et} close={() => choose(null)} run={(pool,files) => launch({ 'sys.query': query }, step, pool,files)}/>}
     {panel === 'avatar' && <IconPicker app={doc.app} t={t} close={close} save={icon=>{
       store.updateDocument(old=>({...old,app:{...old.app,icon_type:icon.type,icon:icon.value,icon_background:icon.background}}))
       close()

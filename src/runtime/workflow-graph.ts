@@ -338,7 +338,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
             const value = (supplied ? inputs[field.variable] : undefined) ?? field.default
             if (value == null && (!field.required || purpose === 'save')) continue
             if (field.type === 'file-list' || field.type === 'file') {
-              const file = z.object({ name: z.string(), size: z.number().int().min(0), path: z.string().startsWith('attachments/') }).loose()
+              const file = z.object({ name: z.string(), size: z.number().int().min(0), path: z.string().regex(/^(attachments|inputs)\//) }).loose()
               const files = field.type === 'file' ? value === undefined || value === null ? [] : [file.parse(value)] : z.array(file).parse(value ?? [])
               if (field.required && !files.length) throw new Error(`Files are required: ${field.variable}`)
               checkWorkflowFiles(workflowFileSettings.parse(field), files.map(item => item.name))

@@ -3,6 +3,7 @@ import {createParser} from 'eventsource-parser'
 import {History,Trash2,ChevronRight,ArrowLeft,MessageSquare,RefreshCw,Clock3,Search} from 'lucide-react'
 import {Modal,MarkdownText} from './controls.jsx'
 import {studio,call} from './requests.js'
+import {Artifacts} from './artifacts.jsx'
 import './logs.css'
 
 export function RunLogs({row,hosted=false,t}){
@@ -185,6 +186,7 @@ async function loadCosts(app,id,signal){
 }
 function Details({app,turn,t,back,reset}){
   const [costs,bill]=useState([])
+  const [files,setFiles]=useState([])
   const [detail,set]=useState(null),[issue,report]=useState(''),[tab,select]=useState('traceTab')
   useEffect(()=>{
     const controller=new AbortController(),signal=controller.signal
@@ -192,6 +194,8 @@ function Details({app,turn,t,back,reset}){
     if(!turn.payload_deleted_at){
       const request=app.hosted?hostedTrace(app.id,turn,signal,show):studio('trace',{id:app.id,run:turn.id},signal).then(show)
       request.catch(e=>{if(!signal.aborted)report(e.message)})
+      if(app.hosted && !turn.artifacts)call('GET','/workflow-apps/'+app.id+'/runs/'+turn.id+'/artifacts',null,signal)
+        .then(result=>{if(!signal.aborted)setFiles(result.items)},e=>{if(!signal.aborted)report(t('generatedFiles')+' · '+e.message)})
       if(app.hosted)loadCosts(app.id,turn.id,signal).then(rows=>{if(!signal.aborted)bill(rows)},e=>{
         if(!signal.aborted)report(t('cost')+' · '+e.message)
       })
@@ -215,6 +219,7 @@ function Details({app,turn,t,back,reset}){
       {run.payload_deleted_at?<p>{t('logExpired')}</p>:!detail&&!issue&&<p>{t('loadingData')}</p>}
       {run.error&&<p role="alert">{pretty(run.error)}</p>}
       {run.warning&&<p role="status">{pretty(run.warning)}</p>}
+      {tab!=='rawLog' && <Artifacts t={t} id={app.id} run={turn.id} hosted={app.hosted} files={app.hosted?turn.artifacts??files:run.artifacts}/>}
       {tab==='rawLog'?<pre>{pretty(run)}</pre>:tab==='runInfo'?<>
         <Data title={t('sessionId')} value={run.conversation_id}/><Data title={t('runId')} value={run.id}/>
         <Data title={t('logVersion')} value={run.version_id}/><Data title={t('logIn')} value={run.inputs}/>

@@ -64,10 +64,11 @@ export async function runLocalCode(options, payload) {
     argv = confined.argv
   }
   lifetime.throwIfAborted()
+  const stdoutLimit = outputBytes+4*Math.ceil((options.fileBytes??0)/3)
   const child = subprocess.spawn({
     argv, cwd, signal: lifetime, graceMs: 1000,
     ...(!python && process.versions.electron && executable === process.execPath ? { env: { ELECTRON_RUN_AS_NODE: '1' } } : {}),
-    stdio: { stdin: { data: JSON.stringify({ code, inputs }) }, stdout: { maxBytes: outputBytes }, stderr: { maxBytes: outputBytes } },
+    stdio: { stdin: { data: JSON.stringify({ code, inputs }) }, stdout: { maxBytes: stdoutLimit }, stderr: { maxBytes: outputBytes } },
   })
   try {
     const outcome = await child.done
@@ -80,7 +81,12 @@ export async function runLocalCode(options, payload) {
     if (outcome.exitCode !== 0) throw Object.assign(new WorkflowNodeFailure(
       '本机代码执行失败 · ' + (logs.trim().slice(-350) || outcome.exitCode), true), { codeLogs: logs })
     try {
-      return { outputs: jsonObject.parse(JSON.parse(output.text)), logs }
+      const outputs = jsonObject.parse(JSON.parse(output.text))
+      if (options.fileBytes) {
+        const { __files, ...fields } = outputs
+        if (Buffer.byteLength(JSON.stringify(fields))>outputBytes) throw new WorkflowOutputLimitError('本机代码输出超过限制')
+      }
+      return { outputs, logs }
     } catch (error) {
       if (!(error instanceof SyntaxError || error instanceof z.ZodError)) throw error
       throw Object.assign(new WorkflowNodeFailure('main 必须返回包含输出变量的 JSON 对象', true), { codeLogs: logs })

@@ -2,7 +2,7 @@
 import { useEffect, useState, type ComponentType } from 'react'
 const randomUUID = () => crypto.randomUUID()
 import css from './Editor.module.css'
-import { ConditionList, ModelField, Section, VariableMappings, VariablePicker, useField, usePanel, pluginDefaults, type Condition, type KnowledgeField } from './fields.tsx'
+import { ConditionList, ModelField, Section, VariableMappings, VariableMenu, VariablePicker, useField, usePanel, pluginDefaults, type Condition, type KnowledgeField } from './fields.tsx'
 import { AgentResourcesField, PromptPicker } from './AgentPickers.tsx'
 import { CodeField } from './CodeField.tsx'
 import { StartPanel } from './StartInputs.tsx'
@@ -11,6 +11,7 @@ import type { EditorKey } from './locales.ts'
 import type { Json, VarType } from './types.ts'
 import { availableVariables, firstVariable, isChat, selectorType } from './variables.ts'
 import { text } from './values.ts'
+import { sandboxTools } from './specs.ts'
 
 const record = (value: unknown): Record<string, Json> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, Json> : {}
 const list = <T,>(value: unknown): T[] => Array.isArray(value) ? value as T[] : []
@@ -421,12 +422,15 @@ function IfElsePanel() {
 }
 
 function CodePanel() {
-  const { node, readonly, t, update } = usePanel()
+  const { node, graph, environment, readonly, t, update } = usePanel()
+  const variables = availableVariables(graph, node.id, environment)
+  const hasFiles = list<Mapping>(node.data.variables).some(item => isFile(selectorType(variables, item.value_selector ?? []) ?? 'any'))
   const outputs = record(node.data.outputs)
   const setOutputs = (next: Record<string, Json>) => { update(data => ({ ...data, outputs: next })) }
   const entries = Object.entries(outputs)
   return <>
     <VariableMappings />
+    {hasFiles && <p className={css.hint}>{t('codeFilesHint')}</p>}
     <Section title={t('code')} field="code" actions={<select className={css.select} style={{ width: 130 }} aria-label={t('codeLanguage')} disabled={readonly}
       value={text(node.data.code_language, 'python3')} onChange={(event) => { const language = event.target.value; update(data => ({ ...data, code_language: language })) }}>
       <option value="python3">Python 3</option><option value="javascript">JavaScript</option></select>}>
@@ -441,7 +445,7 @@ function CodePanel() {
         {t(place === 'local' ? 'executionLocal' : 'executionSandbox')}</button>)}</div>
       <p className={css.hint}>{t(record(node.data.dsh).execution==='sandbox'?'sandboxExecutionHint':'localExecutionHint')}</p>
     </Section>
-    <Section title={t('outputVariable')} field="outputs" actions={!readonly && <button type="button" className={css.link}
+    <Section title={t('outputVariable')} field="outputs" hint={t('codeDeliverHint')} actions={!readonly && <button type="button" className={css.link}
       onClick={() => { setOutputs({ ...outputs, [`output${entries.length + 1}`]: { type: 'string', children: null } }) }}>+ {t('addOutput')}</button>}>
       {entries.map(([name, output], index) => <div key={index} className={css.row}>
         <input className={`${css.input} ${css.grow}`} aria-label={t('variableName')} value={name} readOnly={readonly}
@@ -726,8 +730,28 @@ function WorkflowCallPanel() {
   </>
 }
 
-function AgentPanel() {
+function SandboxTools() {
   const { node, readonly, t, update } = usePanel()
+  const configured = record(node.data.sandbox_tools)
+  const keys = Object.keys(sandboxTools) as (keyof typeof sandboxTools)[]
+  const selected = Object.fromEntries(keys.map(key => [key, configured[key] ?? sandboxTools[key]]))
+  return <details className={css.sandboxTools} key={node.id}>
+    <summary>{t('sandboxTools')}<span>{keys.filter(key => selected[key]).length} / {keys.length}</span></summary>
+    <p className={css.hint}>{t('sandboxToolsHint')}</p>
+    {keys.map(key => <label key={key}>
+      <span>{t(`sandboxTool.${key}`)}<small>{t(`sandboxHint.${key}`)}</small></span>
+      <input type="checkbox" role="switch" aria-label={t(`sandboxTool.${key}`)} disabled={readonly} checked={selected[key] === true}
+        onChange={event => {
+          const checked = event.target.checked
+          update(data => ({ ...data, sandbox_tools:{...selected, [key]:checked} }))
+        }}/>
+    </label>)}
+  </details>
+}
+
+function AgentPanel() {
+  const { node, graph, environment, readonly, t, update } = usePanel()
+  const [filesAnchor, openFiles] = useState<DOMRect | null>(null)
   const set = (key: string) => (value: Json) => { update(data => ({ ...data, [key]: value })) }
   return <>
     <ModelField />
@@ -739,7 +763,15 @@ function AgentPanel() {
     }} />}>
       <TextWithVariables label={t('agentInstructions')} value={text(node.data.instructions, '')} change={set('instructions')} />
     </Section>
-    <Section title={t('agentTask')} field="task">
+    <Section title={t('agentTask')} field="task" hint={t('agentFilesHint')}
+      actions={!readonly && <button type="button" className={css.link} onClick={event=>openFiles(event.currentTarget.getBoundingClientRect())}>
+        + {t('insertFile')}</button>}>
+      {filesAnchor && <VariableMenu groups={availableVariables(graph, node.id, environment)} accept={isFile}
+        anchor={filesAnchor} close={()=>openFiles(null)} pick={selector=>{
+          const task = text(node.data.task), ref = '{{#' + selector.join('.') + '#}}'
+          if (!task.includes(ref)) set('task')([task,ref].filter(Boolean).join('\n'))
+          openFiles(null)
+        }}/>}
       <TextWithVariables label={t('agentTask')} value={text(node.data.task, '')} change={set('task')} />
     </Section>
     <AgentResourcesField />
@@ -790,10 +822,12 @@ function AgentPanel() {
     </Section>
     <Section title={t('execution')} field="execution">
       <div className={css.segment}>{(['local', 'sandbox'] as const).map(place => <button key={place} type="button" disabled={readonly}
-        aria-pressed={(record(node.data.execution).environment ?? 'local') === place}
+        aria-pressed={record(node.data.execution).environment === place}
         onClick={() => { set('execution')(place === 'sandbox' ? { environment: 'sandbox', sandbox: 'platform' } : { environment: 'local' }) }}>
         {t(place === 'local' ? 'executionLocal' : 'executionSandbox')}</button>)}</div>
-      <p className={css.hint}>{t('agentExecutionHint')}</p>
+      {record(node.data.execution).environment === 'sandbox'
+        ? <SandboxTools/>
+        : <p className={css.hint}>{t('agentExecutionHint')}</p>}
     </Section>
   </>
 }

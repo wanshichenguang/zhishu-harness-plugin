@@ -31,7 +31,7 @@
 | start | variables 定义文本、数字、选择、文件、文件列表等，required 控制必填 | 以变量名暴露字段。聊天消息是 sys.query，附件区图片是 sys.files |
 | knowledge-retrieval | query_variable_selector 可选 ["sys","query"]，dataset_ids 使用字符串数组 | result 保留完整记录，context 为编号正文，sources 用于定位，diagnostics 用于排查 |
 | llm | model 取实际目录。用 prompt_template 写角色和指令。context.enabled 开启时让 variable_selector 指向检索节点 result，提示词引用 {{#context#}} | text、usage、reasoning_content 和可选 structured_output。机器判断应校验结构化字段 |
-| dsh-agent | task 描述结果，instructions 限定业务依据，直接插入上游引用。resources 只挂载需要的能力，knowledge 为库 ID 数组 | 使用 text。工具结果及费用查运行记录。多步任务设置 max_steps、timeout_seconds 和停止条件 |
+| dsh-agent | task 描述结果，instructions 限定业务依据，直接插入上游引用。resources 只挂载需要的能力，knowledge 为库 ID 数组 | text 为回答，files 为交付文件数组，images 仅含图片。工具结果及费用查运行记录。多步任务设置 max_steps、timeout_seconds 和停止条件 |
 | if-else | 每个 case_id 和 false 各接一条 sourceHandle 出边，条件配置 variable_selector、comparison_operator、value | result 是是否命中，selected_case_id 在兜底时为空。覆盖每个出口 |
 | variable-aggregator | variables 按优先级排列同类型的分支选择器 | output 或组名.output，适合互斥分支汇合 |
 | template-transform | variables 将名称绑定到 value_selector，template 使用 Jinja | output 是字符串，适合格式固定的报告 |
@@ -45,6 +45,25 @@
 | loop-end | 仅在循环子图内用于提前结束 | 不接后继节点 |
 | answer | answer 使用 {{#节点ID.字段#}}。对话中直接引用回答模型 text | 正文由平台关联来源。不要拼参考清单或把历史编号当成本轮证据 |
 | end | 普通非对话图的 outputs 映射 | 智枢对话应用用 answer |
+
+## 文件和沙盒工具
+
+Agent 任务或指令插入 `{{#start.document#}}` 或 `{{#sys.files#}}`，按实际节点 ID 与字段替换。平台沙盒无需挂载技能。用 `sandbox_tools` 选择工具，未填写的字段使用默认值。终端 `terminal`、修改文件 `edit` 和看图 `view_image` 默认开启，`read_file`、`team` 默认关闭。看图需要视觉模型。每次 run_team 并行处理 1 至 3 个独立任务，子任务共享沙盒且不能继续委派。指定不同文件名避免互相覆盖。
+
+用 `exec_command` 指定 command，可选 cwd 和 timeout_seconds。用 `apply_patch` 提供 path、new_text 创建 UTF-8 文件，修改时附加唯一匹配的 old_text。运行时会告知具体输出目录，临时文件放 temp，输入文件保留原件。图片和文档都能作为后续节点的变量。Office 预览显示文字，完整排版请下载原件。
+
+例如代码节点的变量 docs 绑定 Agent 的 files，声明 count 为 number。以下代码适合小型 UTF-8 文本，读取二进制请改用相应库。平台代码环境独立，使用 data_base64 取文件内容。本地代码还可用 path。
+
+```python
+def main(docs):
+    import base64
+    text = base64.b64decode(docs[0]["data_base64"]).decode("utf-8")
+    lines = [line for line in text.splitlines() if line.strip()]
+    result = "\n".join(lines).encode("utf-8")
+    return {"count": len(lines), "__files": [{"name": "整理.txt", "data_base64": base64.b64encode(result).decode()}]}
+```
+
+不要同时返回 __files 和自定义 files 或 images。只将结果摘要和文件元数据放进提示词。检查运行记录的 artifacts 和文件实际内容后再宣称交付完成。
 
 ## 可复用的交付方法
 

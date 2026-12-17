@@ -12,6 +12,7 @@ import { text } from './values.ts'
 export interface ModelChoice {
   readonly id: string
   readonly name: string
+  readonly input?: readonly string[]
   readonly maxTokens?: number
   readonly reasoning?: { defaultEffort?: string; efforts: readonly {id:string;name:string}[] }
   readonly reasoningAliases?: Record<string,string>
@@ -296,7 +297,9 @@ export function ModelField() {
   const { node, models, readonly, t, update } = usePanel()
   const current = node.data.model && typeof node.data.model === 'object' && !Array.isArray(node.data.model) ? node.data.model : {}
   const value = current.provider && current.name ? `${text(current.provider)}\u0000${text(current.name)}` : ''
-  return <Section title={t('model')} field="model">
+  const selected = models?.groups.find(group=>group.id===current.provider)?.models.find(item=>item.id===current.name)
+  return <Section title={t('model')} field="model" actions={selected?.input &&
+    <span className={css.hint}>{t(selected.input.includes('image') ? 'visionAvailable' : 'visionUnavailable')}</span>}>
     <select className={css.select} aria-label={t('model')} disabled={readonly} value={value} onChange={(event) => {
       const [provider = '', name = ''] = event.target.value.split('\u0000')
       const choice = models?.groups.find(g=>g.id===provider)?.models.find(m=>m.id===name)

@@ -43,7 +43,7 @@
 .zs-main .zs-chat .zs-write textarea { display:block; resize:none; width:100%; border:0; padding:4px 6px; color:inherit; background:none; line-height:1.6; outline:0; min-height:48px; max-height:15vh; field-sizing:content }
 .zs-sendbar,.zs-pictures { display:flex; align-items:center; gap:5px; flex-wrap:wrap }
 .zs-main .zs-chat .zs-sendbar button,.zs-main .zs-chat .zs-pictures button { display:inline-flex; align-items:center; justify-content:center; padding:0; width:32px; height:32px; min-height:0; border:0; color:var(--zs-muted); border-radius:8px }
-.zs-main .zs-chat .zs-sendbar button:last-child { margin-left:auto; background:#08685d; color:white }
+.zs-main .zs-chat .zs-sendbar button:last-child { margin-left:auto; background:var(--zs-accent); color:var(--zs-paper) }
 .zs-main .zs-chat .zs-sendbar .zs-stop:last-child { background:#ae392d }
 .zs-main .zs-chat .zs-sendbar button:last-child:hover { filter:brightness(.9) }
 .zs-pictures { padding:4px; gap:8px }
@@ -54,6 +54,12 @@
 .zs-options summary { color:var(--zs-muted); font-size:13px }
 .zs-options summary svg { vertical-align:middle; margin-right:6px }
 .zs-options label { display:grid; gap:5px; padding:6px 0 }
+.zs-preview-field {display:flex;gap:4px;align-items:flex-end;min-width:0}
+.zs-preview-field label {flex:1;min-width:0}
+.zs-pictures .zs-file-name {display:inline-flex;align-items:center;gap:5px;overflow-wrap:anywhere;font-size:13px}
+.zs-main .zs-preview-field>button {min-width:30px;min-height:30px;border:none;background:transparent;color:var(--zs-muted);padding:6px;align-self:center;margin-top:20px}
+.zs-main .zs-preview-field input[type=file] {padding:4px 6px;font-size:12px}
+.zs-main .zs-preview-field input::file-selector-button {background:var(--zs-tint);color:var(--zs-accent);font:inherit;border:none;padding:5px 9px;border-radius:6px;cursor:pointer;margin-inline-end:8px}
 .zs-main .zs-options :is(input,select,textarea) { width:100%; max-width:100%; min-width:0 }
 .zs-main .zs-options input[type=checkbox] { width:auto; justify-self:start }
 @container zs (max-width:760px) {

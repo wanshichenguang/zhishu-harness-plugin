@@ -2,13 +2,13 @@
 import {DatabaseSync} from 'node:sqlite'
 import {z} from 'zod'
 
-const schemaVersion=2
+const schemaVersion=3
 const pageLimit=z.number().int().min(1).max(100)
 
 export function openStudioDatabase(path){
   const db=new DatabaseSync(path)
   try{
-    db.exec('PRAGMA busy_timeout=3000; BEGIN IMMEDIATE')
+    db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE')
     const version=db.prepare('PRAGMA user_version').get().user_version
     if(version>schemaVersion)throw Error('请更新智枢插件后打开此工作室')
     if(version===0){
@@ -37,6 +37,10 @@ export function openStudioDatabase(path){
       }
     }
     if(version<2)db.exec('ALTER TABLE hosted_links ADD COLUMN content_hash TEXT')
+    if(version<3)db.exec(`
+      CREATE TABLE preview_files(run TEXT NOT NULL REFERENCES previews(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,info TEXT NOT NULL,root TEXT,data BLOB NOT NULL,PRIMARY KEY(run,id));
+    `)
     if(version<schemaVersion)db.exec('PRAGMA user_version='+schemaVersion)
     db.exec('COMMIT')
     return db

@@ -81,7 +81,8 @@ export class SandboxTransport {
     const base = `/sandboxes/${context.id}/tasks`
     const requestKey = randomUUID()
     const payload = { ...body, request_key: requestKey,
-      ...(body.kind === 'command' ? { timeout_seconds: context.policy.command_seconds } : {}) }
+      ...(body.kind === 'command' ? { timeout_seconds: typeof body.timeout_seconds==='number'
+        ? Math.min(body.timeout_seconds,context.policy.command_seconds) : context.policy.command_seconds } : {}) }
     let task: z.infer<typeof taskSchema> | undefined
     try {
       task = taskSchema.parse(await this.call(base, signal, payload))

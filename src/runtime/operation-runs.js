@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {createParser} from 'eventsource-parser'
 import {z} from 'zod'
-import {workflowPlainText,workflowFileKind,workflowFileSettings,checkWorkflowFiles} from './workflow-files.ts'
+import { fileLimit, sizeLimit } from './preview-files.js'
 
 const uuid=z.uuid()
 const imageTypes={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp'}
@@ -34,30 +34,21 @@ function evaluate(run,checks){
     passed:!partial&&run.state==='succeeded'&&results.every(r=>r.passed),results}
 }
 
-async function filesForRun(input,readFiles,local,inputs){
+async function filesForRun(input,readFiles){
   const refs=z.array(z.strictObject({path:z.string().min(1),variable:z.string().regex(/^[a-zA-Z_]\w*$/)})).max(100).parse(input.files??[])
-  const files=[],documents=new Map()
-  if(!refs.length)return {files,documents}
-  const buffers=await readFiles(refs.map(f=>f.path),8*1024*1024,'工作流 '+input.id)
-  const fields=local?.document.workflow.graph.nodes.find(n=>n.data.type==='start')?.data.variables??[]
+  const files=[]
+  if(!refs.length)return files
+  const buffers=await readFiles(refs.map(f=>f.path),fileLimit,'工作流 '+input.id)
   for(const [i,{variable}] of refs.entries()){
     const {name,bytes}=buffers[i]
+    if(bytes.length>sizeLimit(name))throw Error('单张图片最多 20 MiB，文件合计最多 100 MiB')
     const image=variable==='sys_files'
-    const mediaType=image?imageTypes[name.split('.').at(-1).toLowerCase()]:undefined
+    const suffix=name.split('.').at(-1).toLowerCase()
+    const mediaType=Object.hasOwn(imageTypes,suffix) ? imageTypes[suffix] : undefined
     if(image&&!mediaType)throw Error('sys_files 只支持 PNG、JPEG、GIF 和 WebP')
-    if(!local||image){
-      files.push({variable,name,data:bytes.toString('base64'),mediaType})
-      continue
-    }
-    if(!workflowPlainText(name))throw Error('本地预览只解析纯文本文件，Office、PDF 等请使用 hosted 运行')
-    const field=workflowFileSettings.parse(fields.find(f=>f.variable===variable))
-    checkWorkflowFiles(field,refs.flatMap((f,j)=>f.variable===variable?[buffers[j].name]:[]))
-    const file={name,path:'attachments/'+i,size:bytes.length,type:workflowFileKind(name),mime_type:'text/plain'}
-    documents.set(file.path,new TextDecoder('utf-8',{fatal:true}).decode(bytes))
-    if(field.type==='file-list')inputs[variable]=[...(inputs[variable]??[]),file]
-    else inputs[variable]=file
+    files.push({variable,name,data:bytes.toString('base64'),mediaType})
   }
-  return {files,documents}
+  return files
 }
 
 async function waitLocal(run,wait,signal){
@@ -133,7 +124,7 @@ export async function runOperation(input,{invoke,request,signal,readFiles,runs,a
     const local=hosted?null:await invoke('open',{id})
     if(local&&input.hash!==undefined&&input.hash!==local.hash)throw Error('草稿已改变，请核对最新版本')
     const inputs=z.record(z.string(),z.json()).parse(input.inputs??{})
-    const {files,documents}=await filesForRun(input,readFiles,local,inputs)
+    const files=await filesForRun(input,readFiles)
     if(hosted){
       if(input.node||input.history||input.pool)throw Error('托管运行按完整工作流执行，续聊请传 previous_run_id')
       const key=uuid.parse(input.request_key??randomUUID())
@@ -143,7 +134,7 @@ export async function runOperation(input,{invoke,request,signal,readFiles,runs,a
     }else{
       if(input.previous_run_id||input.version_id)throw Error('本地运行请使用草稿 hash 和 history')
       runId=await invoke('debug',{id,hash:local.hash,inputs,files,history:input.history,node:input.node,pool:input.pool,
-        conversation:input.conversation_id},{documents,approve})
+        conversation:input.conversation_id},{approve})
     }
   }
   runId=uuid.parse(runId)
@@ -180,6 +171,6 @@ export async function runOperation(input,{invoke,request,signal,readFiles,runs,a
     if(input.node)result.steps=result.steps?.filter(s=>[s.node_id,s.nodeId,s.id,s.title].includes(input.node))
     return result
   }
-  const {id:run_id,conversation_id,version_id,state,outputs,error,warning,questions,approvals}=result
-  return {run_id,conversation_id,version_id,state,outputs,error,warning,questions,approvals,...(result.partial&&{partial:true})}
+  const {id:run_id,conversation_id,version_id,state,outputs,error,warning,questions,approvals,artifacts}=result
+  return {run_id,conversation_id,version_id,state,outputs,error,warning,questions,approvals,artifacts,...(result.partial&&{partial:true})}
 }

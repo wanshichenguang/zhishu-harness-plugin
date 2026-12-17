@@ -86,6 +86,9 @@ const VALUE_TYPES = new Set<string>(['string', 'number', 'boolean', 'object', 'a
 const varType = (value: unknown, fallback: VarType = 'any'): VarType => typeof value === 'string' && (VALUE_TYPES.has(value) || value === 'any'
   || value === 'array[any]' || value === 'array[file]' || value === 'file' || value === 'secret') ? value as VarType : fallback
 const named = (names: [string, VarType][]) => (): VariableDescriptor[] => names.map(([name, type]) => ({ name, type }))
+const fileOutputs = named([['files', 'array[file]'], ['images', 'array[file]']])
+/** Sandbox tool selection for a fresh node and for drafts saved before the controls existed. */
+export const sandboxTools = { terminal:true, edit:true, view_image:true, read_file:false, team:false } as const
 const nothing = () => []
 const declared = (data: NodeData) => list(data.variables).map(item => record(item))
 const duplicates = (names: string[]) => new Set(names).size !== names.length
@@ -168,7 +171,11 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
   'code': { type: 'code', classification: 'transform', sort: 1.5, recoverable: true,
     defaults: () => ({ code_language: 'python3', code: 'def main(arg1: str) -> dict:\n    return {"result": arg1}\n',
       variables: [{ variable: 'arg1', value_selector: [] }], outputs: { result: { type: 'string', children: null } }, dsh: { execution: 'local' } }),
-    outputs: data => Object.entries(record(data.outputs)).map(([name, output]) => ({ name, type: varType(record(output).type) })),
+    outputs: data => {
+      const outputs = record(data.outputs)
+      return [...Object.entries(outputs).map(([name, output]) => ({ name, type: varType(record(output).type) })),
+        ...fileOutputs().filter(field => !Object.hasOwn(outputs, field.name))]
+    },
     references: data => mappings(data.variables),
     validate: data => [...string(data.code).trim() ? [] : ['code-required' as const],
       ...Object.keys(record(data.outputs)).length ? [] : ['outputs-required' as const],
@@ -248,8 +255,10 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
   'dsh-agent': { type: 'dsh-agent', classification: 'agent', sort: 1, recoverable: true,
     defaults: () => ({ model: { provider: '', name: '', completion_params:{temperature:0.7,max_tokens:20000} }, context:{enabled:false,turns:10}, instructions: '', task: '{{#sys.query#}}', variables: [], max_steps: 20, timeout_seconds: 3600,
       execution: { environment: 'sandbox', sandbox: 'platform' },
+      sandbox_tools: { ...sandboxTools },
       resources: { skill: [], tool: [], mcp: [], prompt: [], workflow: [], knowledge: [] } }),
-    outputs: named([['text', 'string']]), references: data => [...mappings(data.variables), ...textReferences(data.task, data.instructions)],
+    outputs: () => [{ name: 'text', type: 'string' }, ...fileOutputs()],
+    references: data => [...mappings(data.variables), ...textReferences(data.task, data.instructions)],
     validate: data => [...model(data) ? [] : ['model-required' as const], ...string(data.task).trim() ? [] : ['task-required' as const],
       ...nameIssues(declared(data).map(item => string(item.variable)))] },
 }

@@ -30,7 +30,7 @@ export function Modal({ open, title, closeLabel, onClose, children, className })
     if (open) ref.current.showModal()
     else ref.current.close()
   }, [open])
-  return <dialog ref={ref} className={className} onCancel={event => { event.preventDefault(); onClose() }}>
+  return <dialog ref={ref} className={className} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose() }}>
     {open && <><div className="zs-row"><h2>{title}</h2><button title={closeLabel} aria-label={closeLabel}
       onClick={onClose}><X size={15}/></button></div>{children}</>}
   </dialog>

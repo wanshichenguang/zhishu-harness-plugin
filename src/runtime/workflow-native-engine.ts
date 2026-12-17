@@ -242,6 +242,10 @@ export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphO
           if (error instanceof WorkflowNodeFailure && ['fail-branch', 'default-value'].includes(String(node.data.error_strategy))) {
             const fallback = node.data.error_strategy === 'fail-branch' ? { error_message: message, error_type: error.name }
               : Object.fromEntries((node.data.default_value as { key: string; value: JsonValue }[]).map(v => [v.key, v.value]))
+            if (node.data.type === 'dsh-agent' && node.data.error_strategy === 'default-value') {
+              fallback.files = []
+              fallback.images = []
+            }
             vars.set(node.id, fallback)
             await event('NodeRunExceptionEvent', { ...failure, node_run_result: { outputs: fallback } })
             return node.data.error_strategy === 'fail-branch' ? 'fail-branch' : 'source'

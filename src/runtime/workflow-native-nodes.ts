@@ -104,10 +104,12 @@ export async function executeNativeNode(node: WorkflowGraph['nodes'][number], ct
         const value = read(path.split('.')), candidates = Array.isArray(value) ? value : [value]
         const uploads = candidates.filter((file): file is Data => !!file && typeof file === 'object' && !Array.isArray(file)
           && typeof file.name === 'string' && typeof file.path === 'string' && typeof file.size === 'number'
-          && file.path.startsWith('attachments/'))
+          && /^(attachments|inputs|outputs)\//.test(file.path))
         if (uploads.length || path === 'sys.files') {
           files.push(...uploads)
-          return uploads.map(file => `${String(file.mime_type ?? '').startsWith('image/') ? '!' : ''}[${String(file.name)}](dsh-file:${String(file.path)})`).join('\n')
+          // Generated files have their own delivery cards. Keep uploaded-file links for existing replies.
+          return uploads.filter(file => !String(file.path).startsWith('outputs/')).map(file =>
+            `${String(file.mime_type ?? '').startsWith('image/') ? '!' : ''}[${String(file.name)}](dsh-file:${String(file.path)})`).join('\n')
         }
         if (Array.isArray(value)) return value.map(item => '- ' + display(item)).join('\n')
         return display(value)

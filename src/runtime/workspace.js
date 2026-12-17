@@ -1,4 +1,7 @@
 import { z } from 'zod'
+import { createHash } from 'node:crypto'
+import { executeSandboxTool, sandboxToolDefinitions, sandboxToolEnabled } from './workflow-sandbox-tools.ts'
+import { decodeFile, fileLimit, imageLimit, mime } from './preview-files.js'
 import { SandboxTransport, fileResult, commandResultSchema } from './sandbox-transport.ts'
 
 const assetSchema = z.object({ id:z.uuid(), workflow_id:z.uuid(), sha256:z.string(),
@@ -30,30 +33,65 @@ export function previewWorkspace(request, runId) {
   }
   return {
     release: () => transport.release(),
-    bind(refs, tools, signal) {
-      if (!refs.length) return
-      function add(name, description, key, execute) {
-        const parameters = { type:'object', properties:{[key]:{type:'string'}}, required:[key], additionalProperties:false }
-        tools.set(name, { definition:{name, description, parameters}, label:name, async call(args) {
-          const value = z.string().trim().min(1).max(16000).parse(args[key])
-          for (const ref of refs) await stage(ref, signal)
-          return { structuredContent: await execute(value) }
-        } })
+    async write(path, bytes, signal) {
+      fileResult(await transport.execute({kind:'file',action:'write',path:'/workspace/'+path,
+        data:bytes.toString('base64'),max_bytes:fileLimit,expected_sha256:null},signal))
+    },
+    async directories(paths, signal) {
+      const result=commandResultSchema.parse(await transport.execute({kind:'command',
+        argv:['mkdir','-p','--',...paths],cwd:'/workspace'},signal))
+      if(result.exit_code!==0||result.cancelled||result.timed_out)throw Error('创建沙盒文件目录失败')
+    },
+    async list(path, signal) {
+      const result=fileResult(await transport.execute({kind:'file',action:'list',path:'/workspace/'+path,
+        max_entries:200,max_bytes:262144},signal))
+      return z.array(z.object({name:z.string(),kind:z.string(),size:z.number().int().nonnegative()})).parse(result.entries)
+    },
+    async read(path, limit, signal) {
+      const result=fileResult(await transport.execute({kind:'file',action:'read',path:'/workspace/'+path,max_bytes:limit},signal))
+      return decodeFile(result.data,limit)
+    },
+    bind(node, tools, signal, directory, visual) {
+      const read = async(path,limit,abort) => {
+        const result=fileResult(await transport.execute({kind:'file',action:'read',path,max_bytes:limit},abort))
+        return decodeFile(result.data,limit)
       }
-      add('read_file', 'Read a UTF-8 file in the platform task workspace.', 'path', async value => {
-        const path = value.startsWith('/') ? value : '/workspace/' + value
-        if (!path.startsWith('/workspace/') || path.split('/').includes('..')) throw new Error('文件超出工作目录')
-        const file = fileResult(await transport.execute({kind:'file',action:'read',path,max_bytes:2097152}, signal))
-        return { text:Buffer.from(z.base64().parse(file.data),'base64').toString('utf8') }
-      })
-      add('run_command', 'Run one foreground command in the remote platform sandbox, cwd /workspace.', 'command', async command => {
-        const result = commandResultSchema.parse(await transport.execute({
-          kind:'command', argv:['bash','-c',command], cwd:'/workspace',
-        }, signal))
-        if (result.cancelled || result.timed_out || result.truncated) throw new Error('沙盒执行被取消、超时或结果过长')
-        return { exitCode:result.exit_code, stdout:Buffer.from(result.stdout,'base64').toString('utf8'),
-          stderr:Buffer.from(result.stderr,'base64').toString('utf8') }
-      })
+      const io = {
+        cwd:directory.cwd,
+        async read(path,abort) {
+          return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await read(path,2097152,abort))
+        },
+        async image(path,abort) {
+          if (!visual) throw Error('请选择支持图片的视觉模型')
+          const format=mime(path)
+          if (!format.startsWith('image/')) throw Error('请选择 PNG、JPEG、WebP 或 GIF 图片')
+          const bytes=await read(path,imageLimit,abort)
+          return {type:'workflow-image',url:'data:'+format+';base64,'+bytes.toString('base64')}
+        },
+        async patch(path,content,original,abort) {
+          if (Buffer.byteLength(content)>fileLimit) throw Error('文件超过大小限制')
+          const expected=original===null?null:createHash('sha256').update(original).digest('hex')
+          fileResult(await transport.execute({kind:'file',action:'write',path,expected_sha256:expected,
+            max_bytes:fileLimit,data:Buffer.from(content).toString('base64')},abort))
+        },
+        async command(command,abort,cwd,timeout_seconds) {
+          const result=commandResultSchema.parse(await transport.execute({
+            kind:'command',argv:['bash','-c',command],cwd,timeout_seconds,
+          },abort))
+          if (result.cancelled || result.timed_out || result.truncated) throw new Error('沙盒执行被取消、超时或结果过长')
+          return {exitCode:result.exit_code, stdout:Buffer.from(result.stdout,'base64').toString('utf8'),
+            stderr:Buffer.from(result.stderr,'base64').toString('utf8')}
+        },
+      }
+      for (const definition of sandboxToolDefinitions) {
+        if (!sandboxToolEnabled(node.sandbox_tools,definition.name) || (!visual && definition.name==='view_image')) continue
+        tools.set(definition.name,{definition,label:definition.name,async call(args) {
+          await directory.prepare()
+          for (const key of node.resources.skill) await stage(node.skill_assets[key],signal)
+          const {result,image}=await executeSandboxTool(definition.name,args,io,signal)
+          return {structuredContent:result,image}
+        }})
+      }
     },
   }
 }

@@ -12,8 +12,8 @@ function compare(local, upstream) {
   process.exitCode = 1
 }
 for (const module of ['citation-text', 'failure', 'files', 'native-engine', 'native-nodes-host',
-  'native-nodes-values', 'native-nodes', 'node-registry']) {
+  'native-nodes-values', 'native-nodes', 'node-registry', 'sandbox-team', 'sandbox-tools']) {
   const file = 'workflow-' + module + '.ts'
   compare('src/runtime/' + file, 'packages/platform/platform-client/src/' + file)
 }
-for (const file of ['SourceMap.tsx', 'source-map.css']) compare('src/' + file, 'platform/frontend/src/' + file)
+for (const file of ['SourceMap.tsx', 'source-map.css', 'office-preview.ts']) compare('src/' + file, 'platform/frontend/src/' + file)

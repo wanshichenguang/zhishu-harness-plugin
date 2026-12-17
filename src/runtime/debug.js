@@ -15,6 +15,10 @@ import { runLocalCode } from './local-code.js'
 import { localAgentTools } from './local-workspace.js'
 import { workflowCodeEnvironment } from './workflow-node-registry.ts'
 import { previewWorkspace } from './workspace.js'
+import { previewFiles, fileLimit } from './preview-files.js'
+import { sandboxTeamTool, runSandboxTeam } from './workflow-sandbox-team.ts'
+import { sandboxToolDefinitions, sandboxToolEnabled } from './workflow-sandbox-tools.ts'
+import { workflowCodeFileInputs, withWorkflowCodeFiles } from './workflow-files.ts'
 import { SandboxUncertainError } from './sandbox-transport.ts'
 
 const outputBytes = 2 * 1024 * 1024
@@ -37,16 +41,16 @@ function checkReply(text, finish, hasCalls, structured = false) {
   return false
 }
 
-async function model(grant, payload, signal, chunk, images) {
+async function model(grant, payload, signal, chunk, delivery) {
   if (payload.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const prepared = await grant.adapter.prepareCall('zhishu', payload.model.name, signal)
   const messages = payload.messages.map(({ role, content }) => {
     if (typeof content === 'string') return { role, content: [{ type:'text', text:content }] }
     const parts = content.map(part => {
       if (part.type === 'text') return {type:'text', text:part.data}
-      const file = images.get(part.url)
-      if (!file) throw new Error('图片附件不可用，请重新选择')
-      return {type:'workflow-image', url:'data:' + file.mediaType + ';base64,' + file.data}
+      const [image] = delivery.images({path:part.url.replace(/^dsh-file:/,'')})
+      if (!image) throw new Error('图片附件不可用，请重新选择')
+      return image
     })
     if (parts.some(p=>p.type==='workflow-image') && !grant.catalog.find(row=>row.id===payload.model.name)?.input?.includes('image')) {
       throw new Error('当前模型不支持图片，请选择视觉模型或移除图片')
@@ -82,7 +86,7 @@ async function model(grant, payload, signal, chunk, images) {
   return result
 }
 
-async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history, trace, refs, localTools) {
+async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history, trace, refs, localTools, delivery) {
   const { tool, mcp, workflow } = node.resources
   if (node.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node.timeout_seconds * 1000)])
@@ -115,16 +119,47 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
       })
     }
     const local=node.execution.environment==='local'
-    let localInstructions
-    if (node.resources.skill.length) {
-      if(local) localInstructions=await localTools(node,available,signal,trace)
-      else workspace.bind(node.resources.skill.map(key => node.skill_assets[key]), available, signal)
+    let localInstructions, directory
+    const visual=grant.catalog.find(row=>row.id===node.model.name)?.input?.includes('image')
+    const useCommands=!visual && delivery.hasImages(inputs)
+    if (useCommands && !(local ? node.resources.skill.length : node.sandbox_tools.terminal)) {
+      throw new Error('当前模型不支持图片，请选择视觉模型或启用命令处理图片')
     }
-    return agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs,localInstructions)
+    if(local && node.resources.skill.length) {
+      const {instructions,host}=await localTools(node,available,signal,trace)
+      localInstructions=instructions
+      directory=await delivery.agent(inputs,host,null,signal)
+    } else if(!local && sandboxToolDefinitions.some(tool=>sandboxToolEnabled(node.sandbox_tools,tool.name))) {
+      directory=await delivery.agent(inputs,null,workspace,signal)
+      workspace.bind(node,available,signal,directory,visual)
+    }
+    const pictures=visual?delivery.images(inputs):[]
+    const fileInstructions=[
+      directory?.instructions,
+      useCommands && 'You cannot see image pixels. Process images with '+(local?'run_command':'exec_command')+'.',
+      !directory && delivery.hasFiles(inputs) && 'Non-image file inputs contain metadata only. Use extracted text for their contents.',
+    ].filter(Boolean).join('\n')
+    if (!local && node.sandbox_tools.team) {
+      const childTools=new Map(available)
+      trace.subtasks=[]
+      const run=async(task,lifetime)=>{
+        const childTrace={}
+        trace.subtasks.push(childTrace)
+        const answer=await agentLoop(node,inputs,grant,request,resource,lifetime,undefined,childTools,
+          [],childTrace,refs,localInstructions,pictures,fileInstructions,task)
+        return answer.text
+      }
+      available.set(sandboxTeamTool.name,{definition:sandboxTeamTool,label:sandboxTeamTool.name,
+        call:async args=>({structuredContent:await runSandboxTeam(args,signal,run)})})
+    }
+    const result=await agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs,localInstructions,
+      pictures,fileInstructions)
+    const files=directory ? await directory.collect() : []
+    return {...result,files,images:files.filter(file=>file.mediaType.startsWith('image/'))}
   })
 }
 
-async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs,localInstructions) {
+async function agentLoop(node, inputs, grant, request, resource, signal, chunk, available, history,trace,refs,localInstructions,pictures,fileInstructions,task) {
   const { skill, knowledge = [] } = node.resources
   const render = text => text.replace(/\{\{#([^#]+)#\}\}/g, (_, reference) => {
     const mapping = node.variables?.find(item => item.value_selector.join('.') === reference)
@@ -140,8 +175,12 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
     if (item.kind !== 'skill') throw new Error('请选择已安装的技能')
     return 'Skill directory: /workspace/skills/' + node.skill_assets[key].id + '\n' + item.content
   })
-  const system = [render(node.instructions ?? ''), ...instructions, knowledge.length && refs ? citationRule : ''].filter(Boolean).join('\n\n')
-  const messages = [{ role: 'user', content: [{ type: 'text', text: render(node.task) + '\n' + JSON.stringify(inputs) }] }]
+  const system = [render(node.instructions ?? ''), ...instructions, fileInstructions,
+    knowledge.length && refs ? citationRule : ''].filter(Boolean).join('\n\n')
+  const messages = [{ role: 'user', content: [{ type: 'text', text: (task??render(node.task)) + '\n' + JSON.stringify(inputs) },...pictures] }]
+  let imageSize=pictures.reduce((sum,image)=>sum+image.url.length,0)
+  const loggedMessages = () => imageSize ? messages.map(message=>({...message,
+    content:message.content.map(block=>block.type==='workflow-image'?{type:block.type}:block)})) : messages
   if (node.context.turns) messages.unshift(...history.slice(-node.context.turns).flatMap(turn=>[
     {role:'user',content:[{type:'text',text:turn.query}]},
     {role:'assistant',content:[{type:'text',text:answerMemory(turn.answer, knowledge.length > 0)}]},
@@ -157,7 +196,7 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
     let text = '', reasoning = ''
     const calls = []
     const round={started:Date.now(),messageCount:messages.length,calls:[]}
-    trace.messages=messages
+    trace.messages=loggedMessages()
     trace.rounds.push(round)
     try {
     for await (const item of modelStream(prepared, { model: node.model.name, system, messages, tools, signal,
@@ -178,6 +217,7 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
     if (!calls.length) return { text:reply, steps, ...(partial ? {__zhishu_partial:true} : {}) }
     messages.push({ role:'assistant', content: [...(reasoning ? [{type:'reasoning', text:reasoning}] : []),
       { type:'text', text }, ...calls] })
+    const views=[]
     for (const call of calls) {
       let result
       const invoked={id:call.id,name:call.name,arguments:call.arguments,started:Date.now()}
@@ -189,6 +229,11 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
           signal.throwIfAborted()
           const reply = await target.call(args)
           result = reply.isError ? { error:reply.content } : reply.structuredContent ?? reply.content
+          if (call.name==='view_image' && reply.image?.type==='workflow-image') {
+            if (imageSize+reply.image.url.length>Math.ceil(fileLimit/3)*4+4096) throw Error('图片总大小超过 100 MiB')
+            imageSize+=reply.image.url.length
+            views.push({type:'text',text:'view_image: '+result.path},reply.image)
+          }
           if (Buffer.byteLength(JSON.stringify(result)) > outputBytes) throw new Error('工具结果过长')
         } else if (knowledge.length && call.name === 'knowledge_search') {
           const { query } = z.strictObject({ query: z.string().trim().min(1).max(2000) }).parse(args)
@@ -208,8 +253,10 @@ async function agentLoop(node, inputs, grant, request, resource, signal, chunk, 
       steps.push({ name: call.name, arguments: call.arguments, result, ...knowledgeResult ? {sources:knowledgeResult.sources} : {} })
       const content = knowledgeResult?.context || JSON.stringify(hits ? result.map(item=>item?.content) : result)
       messages.push({ role:'tool', toolCallId: call.id, content: [{ type:'text', text:content }] })
-      if (Buffer.byteLength(JSON.stringify(messages)) > outputBytes) throw new Error('Agent 上下文过长')
+      if (Buffer.byteLength(JSON.stringify(loggedMessages())) > outputBytes) throw new Error('Agent 上下文过长')
     }
+    // OpenAI-compatible endpoints expect every tool response before the next multimodal user message.
+    if (views.length) messages.push({role:'user',content:views})
   }
   throw new Error('Agent 达到最大步数')
 }
@@ -219,14 +266,10 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   const started = Date.now()
   const inputs = z.record(z.string(), z.json()).parse(args.inputs)
   const history = z.array(z.object({query:z.string(),answer:z.string()})).max(100).parse(args.history ?? [])
-  const uploads = z.array(z.object({ name:z.string().max(200),data:z.base64(),mediaType:z.enum(['image/jpeg','image/png','image/webp','image/gif']) })).max(10).parse(args.files ?? [])
-  if (uploads.reduce((sum,file)=>sum+file.data.length,0)>14*1024*1024) throw new Error('图片总大小超过限制')
-  const images = new Map()
-  const files = uploads.map((file,index) => {
-    const path = '/preview/' + index
-    images.set('dsh-file:' + path,file)
-    return {path,name:file.name,type:'image',mime_type:file.mediaType,size:Buffer.byteLength(file.data,'base64')}
-  })
+  const id = randomUUID()
+  const pool = z.array(z.object({ selector: z.array(z.string()).min(2), value: z.json() })).parse(args.pool ?? [])
+  const delivery = previewFiles(id,local.document.workflow.graph,args.files,inputs,args.node?pool:null)
+  const {files,captures} = delivery
   const source = await attachSkills(local.id, platformWorkflowSource(workflowEngineSource(local.document), false), args.node)
   // Local calls are gated when reached, including expanded children and Agent-selected workflows.
   const graph = args.node ? workflowNodeGraph(source, args.node, true) : workflowGraph(source, inputs, true)
@@ -236,8 +279,6 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
     if (runs.size < 8) break
     if (entry.result.state !== 'running') runs.delete(id)
   }
-  const pool = z.array(z.object({ selector: z.array(z.string()).min(2), value: z.json() })).parse(args.pool ?? [])
-  const id = randomUUID()
   const conversation=args.node?id:z.uuid().parse(args.conversation??id)
   const controller = new AbortController()
   const signal = AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(300000)])
@@ -277,7 +318,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       cwd:host.cwd,skills:records.map(row=>row.name),
     },abort)
     if(!ok)throw new Error('已拒绝本机技能访问')
-    return localAgentTools({...host,approve,signal:abort,outputBytes},records,available)
+    return {host,instructions:await localAgentTools({...host,approve,signal:abort,outputBytes},records,available)}
   }
   let size = 0
   const event = (name, data) => {
@@ -325,11 +366,11 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       attempts.push(trace)
       try {
       const abort = childSignal ?? signal
-      if(service==='document'&&options?.documents)return {texts:payload.files.map(f=>{
-        const value=options.documents.get(f.path)
-        if(value===undefined)throw Error('缺少已上传的文本文件')
-        return value
-      })}
+      if(service==='document') {
+        const texts=[]
+        for(const file of payload.files)texts.push(await delivery.text(file.path,payload.parser,request,abort))
+        return {texts}
+      }
       if (service === 'http') return await httpNode(payload,abort,approve,outputBytes)
       if (service === 'knowledge') {
         trace.inputs=payload
@@ -339,7 +380,11 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
         const data=nodes.get(nodeId)
         if (!data || data.type!=='code') throw new Error('找不到代码节点')
         trace.environment=workflowCodeEnvironment(data)
-        if (trace.environment==='sandbox') return (await request('/code/execute', 'POST', payload, abort)).outputs
+        if (trace.environment==='sandbox') {
+          const inputs=workflowCodeFileInputs(payload.inputs,delivery.data)
+          const result=await request('/code/execute', 'POST', {...payload,inputs}, abort)
+          return await withWorkflowCodeFiles(result.outputs,items=>delivery.code(items,null,abort))
+        }
         const host=await localHost()
         trace.cwd=host.cwd
         if(!permissions.has(nodeId)){
@@ -348,15 +393,18 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
         }
         if(!await permissions.get(nodeId))throw new Error('已拒绝本机代码执行')
         abort.throwIfAborted()
-        const result=await runLocalCode({...host,subprocess:host.ctx.get?.('subprocess'),signal:abort,outputBytes},payload)
+        await delivery.stage(payload.inputs,host,null,abort)
+        const inputs=workflowCodeFileInputs(payload.inputs,delivery.data)
+        const result=await runLocalCode({...host,subprocess:host.ctx.get?.('subprocess'),signal:abort,outputBytes,
+          fileBytes:fileLimit},{...payload,inputs})
         trace.logs=result.logs
-        return result.outputs
+        return await withWorkflowCodeFiles(result.outputs,items=>delivery.code(items,host,abort))
       }
-      if (service === 'llm') return await model(grant, payload, abort, chunk, images)
+      if (service === 'llm') return await model(grant, payload, abort, chunk, delivery)
       if (service === 'agent') {
         const data = agentNodeSchema.parse(nodes.get(nodeId))
         return await previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [],trace,
-          graph.citationsEnabled === false ? undefined : citationNumbers,localTools)
+          graph.citationsEnabled === false ? undefined : citationNumbers,localTools,delivery)
       }
       throw new Error('请使用平台运行此节点：' + service)
       } catch(e){trace.error=e.message;if(e.codeLogs)trace.logs=e.codeLogs;throw e}
@@ -381,6 +429,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       error: signal.aborted ? (controller.signal.aborted ? '' : '运行超时') : String(error.message).slice(0, 500) })
   }).finally(() => {
     try {
+      if (captures.length) result.artifacts=captures.map(item=>item.file)
       const steps = new Map()
       for (const {name,data,time} of events) {
         if (!name.startsWith('NodeRun') || !data.id) continue
@@ -391,9 +440,9 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
           state:name==='NodeRunSucceededEvent'?'succeeded':name==='NodeRunStartedEvent'?result.state:name==='NodeRunExceptionEvent'?'exception':'failed'})
       }
       const log={id,conversation_id:conversation,created_at:started,finished_at:Date.now(),state:result.state,error:result.error,
-        inputs,outputs:recordedOutputs,partial:result.partial,steps:[...steps.values()],version_id:local.hash,files,pool,history,node:args.node,warning:result.warning}
+        inputs,outputs:recordedOutputs,partial:result.partial,steps:[...steps.values()],version_id:local.hash,files,artifacts:result.artifacts,pool,history,node:args.node,warning:result.warning}
       record(local.id,id,started,JSON.stringify(log,(key,value)=>
-        /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key)?'…':value))
+        /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key)?'…':value),captures)
     } catch { result.warning = '本次运行日志未保存' }
     notify()
   })

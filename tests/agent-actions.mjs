@@ -75,7 +75,7 @@ try{
   }
   assert((await call('workflow_guide')).guide.includes('knowledge-retrieval'))
   const custom=await call('node_schema',{kind:'code',options:{outputs:{amount:{type:'number'}}}})
-  assert.deepEqual(custom.outputs,[{name:'amount',type:'number'}])
+  assert.deepEqual(custom.outputs,[{name:'amount',type:'number'},{name:'files',type:'array[file]'},{name:'images',type:'array[file]'}])
   const kb=parse(await call('template',{kind:'knowledgeChat'}))
   assert(kb.workflow.graph.nodes.some(n=>n.data.type==='knowledge-retrieval'))
   const branch=parse(await call('template',{kind:'blankChat',name:'Route'}))

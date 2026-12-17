@@ -1,6 +1,57 @@
 /** Workflow file inputs as Dify describes them: kinds by extension, Start input settings, and text formats read without a parser. */
 import { extname } from 'node:path'
 import { z } from 'zod'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+
+/**
+ * Supply the isolated code service with the bytes of selected files, without changing logged inputs.
+ * @param inputs - Values mapped to code parameters.
+ * @param read - Base64 content from this run's file registry only.
+ * @returns A copy with bytes on file objects, including those nested in arrays.
+ */
+export function workflowCodeFileInputs(inputs: Record<string, JsonValue>, read: (path: string) => string | undefined): Record<string, JsonValue> {
+  let total = 0
+  const visit = (item: JsonValue): JsonValue => {
+    if (Array.isArray(item)) return item.map(visit)
+    if (!item || typeof item !== 'object') return item
+    if (typeof item.path === 'string' && /^(inputs|outputs|attachments)\//.test(item.path)
+      && typeof item.name === 'string' && typeof item.size === 'number') {
+      const data = read(item.path)
+      if (data === undefined) throw new Error('Code input file does not belong to this run')
+      total += data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+      if (total > 100 * 1024**2) throw new Error('Code input files exceed 100 MiB including repeated references')
+      return { ...item, data_base64: data }
+    }
+    return Object.fromEntries(Object.entries(item).map(([key, value]) => [key, visit(value)]))
+  }
+  return Object.fromEntries(Object.entries(inputs).map(([key, item]) => [key, visit(item)]))
+}
+
+const codeFiles = z.array(z.object({
+  name: z.string().min(1).max(200).regex(/^[^<>:"/\\|?*\u0000-\u001f]+$/).refine(name => !/[ .]$/.test(name)),
+  data_base64: z.string().max(139810136).refine(data => data.length % 4 === 0 && !/[^A-Za-z0-9+/]/.test(
+    data.slice(0, data.endsWith('==') ? -2 : data.endsWith('=') ? -1 : undefined))),
+})).max(100)
+
+/**
+ * Convert explicit code deliveries to references before publishing outputs or saving the result.
+ * @param result - Guest output, optionally including __files.
+ * @param publish - Store validated files in this execution's output directory.
+ * @returns Node values with file and image metadata instead of embedded bytes.
+ */
+export async function withWorkflowCodeFiles(result: JsonValue,
+  publish: (files: { name: string; bytes: Buffer }[]) => Promise<JsonValue[]>): Promise<JsonValue> {
+  if (!result || typeof result !== 'object' || Array.isArray(result) || !Object.hasOwn(result, '__files')) return result
+  const { __files, ...values } = result
+  const parsed = codeFiles.safeParse(__files)
+  if (!parsed.success || new Set(parsed.data.map(file => file.name.toLowerCase())).size !== parsed.data.length)
+    throw new Error('Code __files requires unique file names and base64 content')
+  if ('files' in values || 'images' in values) throw new Error('Code __files cannot override existing files or images fields')
+  const files = await publish(parsed.data.map(item => ({ name: item.name, bytes: Buffer.from(item.data_base64, 'base64') })))
+  const images = files.filter(file => file && typeof file === 'object' && !Array.isArray(file)
+    && String(file.mime_type ?? file.mediaType).startsWith('image/'))
+  return { ...values, files, images }
+}
 
 /** Dify's file kinds and the extensions each accepts. */
 export const WORKFLOW_FILE_KINDS = {

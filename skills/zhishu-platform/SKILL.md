@@ -49,7 +49,7 @@ description: 在 Harness 主聊天中操作智枢。按用户目标设计和修�
 ### 运行、诊断与评测
 
 - `{"action":"run","id":"草稿 UUID","inputs":{"sys.query":"测试问题"},"wait_ms":15000}`。target 默认 local，可指定草稿 hash。单步调试可传 node 与 pool 数组（元素为 selector 数组与 value）。多轮输入可传 conversation_id 和 history 数组，每项含 query、answer。
-- `{"action":"run","target":"hosted","id":"托管应用 UUID","inputs":{"sys.query":"分析文档"},"files":[{"variable":"document","path":"材料/说明.pdf"}]}`。变量名依开始节点，图片消息的 variable 用 sys_files。本地支持文本文件和消息图片，PDF、Office 等使用托管运行。文件须在当前工作区，每次运行合计最多 8 MiB。托管续聊用 previous_run_id，可指定 version_id，request_key 用 UUID，相同请求重试用同一个键。
+- `{"action":"run","target":"hosted","id":"托管应用 UUID","inputs":{"sys.query":"分析文档"},"files":[{"variable":"document","path":"材料/说明.pdf"}]}`。变量名依开始节点，图片消息的 variable 用 sys_files。本机文件须在当前工作区，普通附件合计最多 100 MiB，单张图片最多 20 MiB。PDF 和 Office 可经文档提取节点交给平台解析。托管续聊用 previous_run_id，可指定 version_id，request_key 用 UUID，相同请求重试用同一个键。
 - `run` 只提交一次。返回 running 或 queued 时已有 run_id，可在 `result` 指定同一 id、target、run_id 等待，wait_ms 为 0 至 45000。不要把未完成当失败重新执行。`cancel` 用同样的标识请求停止。
 - `logs` 加 id、target、limit 查询记录，可用 conversation_id 筛选。more 为真时把 next 传给 before 取下一页。`trace` 加 id、target、run_id 查节点输入输出、耗时和已记录的模型调用，可加 node 筛选。`costs` 查询托管费用和请求记录。
 - 若运行结果 partial=true 或 outputs.__zhishu_partial=true，保留已有正文并向用户说明输出未完成。评测不会把截断的回答判为通过。托管轨迹的 partial 也可能表示日志尚未取全。
@@ -83,8 +83,10 @@ description: 在 Harness 主聊天中操作智枢。按用户目标设计和修�
 
 ### 在对话中上传文件
 
-- 临时分析文档时，使用「文档总结」模板。在「开始」点「文档」，把「字段类型」从「单文件」改为「文件列表」并「保存」。在「提取文本」节点的「输入文件」重新选择开始节点的 `document`。桌面画布预览没有文档选择器，使用主聊天的 run 可直接传文本文件。需要网页处理 Office 或 PDF 时，先发布到「平台 · 仅本人」，在 Chatbot 消息框上方的「文档」字段选文件，输入要求后发送。当前托管页只给「文件列表」显示文件选择器。
-- 随消息发图时，在「对话设置 → 文件上传」启用「图片」并设置「最大上传数」。本地预览点「添加图片」，托管页点「+」或粘贴图片。节点需读取 `sys.files` 并自行处理。托管页每条消息的文档和图片合计不超过 8 MiB。需要长期检索的资料上传到知识库。
+- 在「开始」声明单文件或文件列表，绑定到 Agent 任务、文档提取或代码参数。画布预览和托管 Chatbot 都支持选择文件。非图片附件只传元数据给模型，阅读正文可先接文档提取，或通过沙盒工具处理文件。
+- 在对话设置中开启图片上传。视觉模型在任务中插入 `{{#sys.files#}}` 或上游图片变量即可看图。每轮输入与交付分别最多 100 MiB，单图最多 20 MiB。
+- Agent 选择「平台沙盒」后展开「沙盒工具」。默认启用终端、修改文件、看图。读取文本和团队协作按需启用。终端本身也能读文件。关闭终端但仅需查看 UTF-8 文本时可单开读取文本。授权本机文件操作仍需挂载技能。
+- 交付结果写入运行时指定的 outputs 子目录。下游可引用 Agent 或代码节点的 files 和 images。文件卡片保留在所属回复下，支持预览、下载、打包，本机预览还可打开目录。历史下载是当时的副本。查看具体参数和代码示例可读 references/workflows.md。
 
 ### 排查运行问题
 
