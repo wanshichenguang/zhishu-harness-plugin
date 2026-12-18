@@ -72,6 +72,10 @@ try{
     const spec=await call('node_schema',{kind:type})
     assert.equal(spec.type,type)
     assert.ok(spec.usage && spec.defaults)
+    if (type==='dsh-agent') {
+      assert(spec.configurable.includes('deferred_resources'))
+      assert.match(spec.usage,/functions_exec/)
+    }
   }
   assert((await call('workflow_guide')).guide.includes('knowledge-retrieval'))
   const custom=await call('node_schema',{kind:'code',options:{outputs:{amount:{type:'number'}}}})

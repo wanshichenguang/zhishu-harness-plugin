@@ -38,48 +38,72 @@ export async function discover(record,grant,request,signal){
   return withMcp(['test'],()=>record,grant,request,signal,tools=>[...tools.values()].map(x=>({...x.definition,name:x.label.split(' · ').at(-1)})))
 }
 
-/** Each Agent invocation owns its clients. */
-export async function withMcp(keys, load, grant, request, signal, invoke) {
-  const clients = [], tools = new Map()
-  try {
-    for (const key of new Set(keys)) {
-      const record=load(key)
-      const config = await resolveMcp(record, grant, request, signal)
-      if(!config.platformIdentity&&!record.resource?.own&&!record.tested&&!record.localApproved)throw Error('请先在本地资源详情中测试并确认此 MCP 服务')
-      const privateHeaders = record.readHeaders ? await record.readHeaders() : {}
-      const Transport=config.transport==='sse'?SSEClientTransport:StreamableHTTPClientTransport
-      const client = new Client({name:'zhishu',version:'1.0.0'})
-      clients.push(client)
-      const transport = new Transport(new URL(config.url), {
-        fetch: (url, init) => {
-          if (config.platformIdentity ? String(url)!==config.url : new URL(url).origin!==new URL(config.url).origin) throw new Error('MCP 地址不匹配')
-          const headers = new Headers(init?.headers)
-          if(config.platformIdentity)headers.set('Authorization','Bearer ' + grant.token)
-          else for(const [name,value] of Object.entries(privateHeaders))headers.set(name,value)
-          const combined = [signal, init?.signal, AbortSignal.timeout(config.timeoutMs)].filter(Boolean)
-          return fetch(url,{...init,headers,redirect:'error',signal:AbortSignal.any(combined)})
-        },
-      })
-      await client.connect(transport, {signal,timeout:config.timeoutMs})
-      const options = {signal,timeout:config.timeoutMs}
-      let cursor
-      do {
-        const page = await client.listTools(cursor ? {cursor} : {},options)
-        for (const tool of page.tools) {
-          const name = 'mcp_' + clients.length + '_' + tool.name
-          if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name) || tools.has(name)) throw new Error('平台 MCP 工具名称无效或重复')
-          tools.set(name,{
-            definition:{name,description:tool.description ?? tool.name,parameters:tool.inputSchema},
-            label:config.serverName + ' · ' + tool.name,
-            call:args=>client.callTool({name:tool.name,arguments:args},undefined,options),
-          })
-        }
-        if(tools.size>1000||page.nextCursor&&page.nextCursor===cursor)throw Error('MCP 工具列表超出限制')
-        cursor = page.nextCursor
-        signal.throwIfAborted()
-      } while (cursor)
+/** Read current metadata without caching a previous tools/list result. */
+async function catalog(client, options) {
+  const names = new Set(), cursors = new Set(), tools = []
+  let cursor
+  do {
+    options.signal.throwIfAborted()
+    const page = await client.listTools(cursor ? {cursor} : {}, options)
+    for (const tool of page.tools) {
+      if (!tool.name || names.has(tool.name)) throw Error('MCP 工具名缺失或重复')
+      names.add(tool.name)
+      tools.push({name:tool.name, description:tool.description ?? tool.name, parameters:tool.inputSchema})
     }
-    return await invoke(tools)
+    cursor = page.nextCursor
+    if (tools.length > 1000 || cursor && cursors.has(cursor)) throw Error('MCP 工具列表超出限制')
+    if (cursor) cursors.add(cursor)
+  } while (cursor)
+  return tools
+}
+
+/** Each Agent invocation owns its clients. Deferred connections open on the first lookup. */
+export async function withMcp(keys, load, grant, request, signal, invoke, deferred = new Set()) {
+  const clients = [], tools = new Map(), indirect = []
+  async function connect(record) {
+    signal.throwIfAborted()
+    const config = await resolveMcp(record, grant, request, signal)
+    if (!config.platformIdentity && !record.resource?.own && !record.tested && !record.localApproved)
+      throw Error('请先在本地资源详情中测试并确认此 MCP 服务')
+    const privateHeaders = record.readHeaders ? await record.readHeaders() : {}
+    const Transport = config.transport==='sse' ? SSEClientTransport : StreamableHTTPClientTransport
+    const client = new Client({name:'zhishu',version:'1.0.0'})
+    clients.push(client)
+    const transport = new Transport(new URL(config.url), {
+      fetch: (url, init) => {
+        if (config.platformIdentity ? String(url)!==config.url : new URL(url).origin!==new URL(config.url).origin) throw new Error('MCP 地址不匹配')
+        const headers = new Headers(init?.headers)
+        if(config.platformIdentity)headers.set('Authorization','Bearer ' + grant.token)
+        else for(const [name,value] of Object.entries(privateHeaders))headers.set(name,value)
+        const combined = [signal, init?.signal, AbortSignal.timeout(config.timeoutMs)].filter(Boolean)
+        return fetch(url,{...init,headers,redirect:'error',signal:AbortSignal.any(combined)})
+      },
+    })
+    const options = {signal,timeout:config.timeoutMs}
+    await client.connect(transport, options)
+    return {serverName:config.serverName, list:()=>catalog(client,options),
+      call:(name,args)=>client.callTool({name,arguments:args},undefined,options)}
+  }
+  try {
+    for (const [index,key] of [...new Set(keys)].entries()) {
+      const record = load(key)
+      if (record.kind !== 'mcp') throw new Error('请选择已安装的 MCP')
+      if (deferred.has(key)) {
+        let pending
+        const connection = () => pending ??= connect(record).catch(error=>{pending=undefined;throw error})
+        indirect.push({id:key,name:record.name,kind:'mcp',list:async()=> (await connection()).list(),
+          call:async(name,args)=> (await connection()).call(name,args)})
+        continue
+      }
+      const server = await connect(record)
+      for (const tool of await server.list()) {
+        const name = 'mcp_' + (index + 1) + '_' + tool.name
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name) || tools.has(name)) throw new Error('平台 MCP 工具名称无效或重复')
+        tools.set(name, {definition:{...tool,name},label:server.serverName + ' · ' + tool.name,call:args=>server.call(tool.name,args)})
+        if (tools.size > 1000) throw Error('MCP 工具列表超出限制')
+      }
+    }
+    return await invoke(tools, indirect)
   } finally {
     await Promise.allSettled(clients.map(client=>client.close()))
   }

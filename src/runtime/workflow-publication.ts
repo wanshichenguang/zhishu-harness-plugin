@@ -173,6 +173,10 @@ export function remapSharedWorkflow(source: string, ids: ReadonlyMap<string, Too
     for (const [kind, values] of Object.entries(selected)) {
       document.setIn([...path, 'resources', kind], values.map(remap))
     }
+    if (data.deferred_resources !== undefined) {
+      const deferred = z.array(z.string()).parse(data.deferred_resources)
+      document.setIn([...path, 'deferred_resources'], [...new Set(deferred.map(remap))])
+    }
     document.setIn([...path, 'prompt_sources'], z.array(z.string()).parse(data.prompt_sources ?? []).map(remap))
     document.deleteIn([...path, 'skill_assets'])
   }

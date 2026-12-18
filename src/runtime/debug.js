@@ -11,6 +11,7 @@ import { WorkflowNodeFailure } from './workflow-failure.ts'
 import { searchKnowledge } from './workflow-knowledge.ts'
 import { previewEvidence } from './evidence.js'
 import { agentNodeSchema } from './workflow-agent.ts'
+import { createDeferredTools, deferredWorkflowParameters } from './workflow-deferred-tools.ts'
 import { withMcp } from './mcp.js'
 import { runLocalCode } from './local-code.js'
 import { agentGuidance, agentTask, agentEnvironment } from './workflow-agent-prompt.ts'
@@ -92,33 +93,36 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
   const { tool, mcp, workflow } = node.resources
   if (node.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node.timeout_seconds * 1000)])
-  return withMcp(mcp, resource, grant, request, signal, async available => {
+  const deferred = new Set(node.deferred_resources)
+  return withMcp(mcp, resource, grant, request, signal, async (available, indirect) => {
+    function register(key, record, target) {
+      if (deferred.has(key)) {
+        indirect.push({id:key,name:record.name,kind:record.kind,list:async()=>[target.definition],
+          call:(_,args)=>target.call(args)})
+      } else available.set(target.definition.name,target)
+    }
     for (const [i,key] of tool.entries()) {
-      const name = 'http_tool_' + (i + 1)
-      available.set(name,bindHttp(resource(key), name, signal, outputBytes))
+      const record = resource(key)
+      register(key,record,bindHttp(record, 'http_tool_' + (i + 1), signal, outputBytes))
     }
     for (const [i,key] of workflow.entries()) {
       const record = resource(key)
       if (record.kind !== 'workflow') throw new Error('请选择已安装的子工作流')
       const doc = normalizeWorkflowDocument(readWorkflowDsl(record.content).raw)
-      const fields = doc.workflow.graph.nodes.find(n=>n.data.type==='start')?.data.variables ?? []
-      const properties = Object.fromEntries(fields.map(field=>[field.variable,{
-        type:({number:'number',checkbox:'boolean',array:'array',json_object:'object'})[field.type] ?? 'string',
-        ...(field.default != null ? {default:field.default} : {}),
-        description:field.label ?? field.variable, ...(field.type==='select'?{enum:field.options}:{}),
-      }]))
-      const required = fields.filter(field=>field.required && field.default == null).map(field=>field.variable)
-      if (doc.app.mode === 'advanced-chat') {
-        properties['sys.query'] = { type:'string',description:'User question' }
-        required.push('sys.query')
-      }
-      const name = 'workflow_' + (i+1)
-      available.set(name, {
+      const fields = doc.workflow.graph.nodes.find(n=>n.data.type==='start')?.data.variables
+      register(key,record,{
         label:record.name,
-        definition:{ name, description:record.name + ': ' + (doc.app.description ?? ''),
-          parameters:{ type:'object',properties,required,additionalProperties:false } },
+        definition:{ name:'workflow_' + (i+1), description:record.name + ': ' + (doc.app.description ?? ''),
+          parameters:deferredWorkflowParameters(fields,doc.app.mode==='advanced-chat') },
         call:async args=>({ structuredContent:await nested(key, doc, args, signal) }),
       })
+    }
+    if (indirect.length) {
+      const router = createDeferredTools(indirect)
+      available.set(router.definition.name, {definition:router.definition,label:router.definition.name,call:async args=>{
+        const result = await router.call(args,signal)
+        return args.action === 'call' ? result : {structuredContent:result}
+      }})
     }
     const local=node.execution.environment==='local'
     const tools=local ? resolveLocalTools(node.local_tools,node.resources.skill.length) : node.sandbox_tools
@@ -168,7 +172,7 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
     const result=await agentLoop(node, inputs, grant, request, signal, chunk, available, history,trace,refs,environment,pictures)
     const files=directory ? await directory.collect() : []
     return {...result,files,images:files.filter(file=>file.mediaType.startsWith('image/'))}
-  })
+  }, deferred)
 }
 
 async function agentLoop(node, inputs, grant, request, signal, chunk, available, history,trace,refs,environment,pictures,task) {

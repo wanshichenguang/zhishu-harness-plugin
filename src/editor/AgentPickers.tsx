@@ -2,10 +2,21 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import css from './Editor.module.css'
 import { Section, usePanel, type AgentChoice } from './fields.tsx'
-import type { Json } from './types.ts'
+import type { Json, NodeData } from './types.ts'
 
 const KINDS = ['skill', 'tool', 'mcp', 'workflow', 'knowledge'] as const
 type Kind = typeof KINDS[number]
+const supportsDeferred = (kind: Kind) => kind === 'mcp' || kind === 'tool' || kind === 'workflow'
+
+function setDeferred(data: NodeData, id: string, enabled: boolean): NodeData {
+  const ids = new Set(Array.isArray(data.deferred_resources) ? data.deferred_resources : [])
+  if (enabled) ids.add(id)
+  else ids.delete(id)
+  const next = { ...data }
+  if (ids.size) next.deferred_resources = [...ids]
+  else delete next.deferred_resources
+  return next
+}
 
 /**
  * A modal dialog over the editor; Escape or the backdrop closes it.
@@ -36,9 +47,13 @@ export function AgentResourcesField() {
     ? node.data.resources as Record<string, Json> : {}
   const selected = (category: Kind): string[] => Array.isArray(resources[category])
     ? resources[category].filter((id): id is string => typeof id === 'string') : []
+  const deferred = new Set(Array.isArray(node.data.deferred_resources) ? node.data.deferred_resources : [])
   const toggle = (category: Kind, id: string, on: boolean) => {
     const next = on ? [...selected(category), id] : selected(category).filter(value => value !== id)
-    update(data => ({ ...data, resources: { ...resources, [category]: next } }))
+    update(data => ({
+      ...(!on && supportsDeferred(category) ? setDeferred(data, id, false) : data),
+      resources: { ...resources, [category]: next },
+    }))
   }
   // Knowledge bases come from the platform account; the rest from the toolbox.
   const choices: { id: string; name: string; kind: Kind; source?: AgentChoice['source'] }[] = [
@@ -49,11 +64,21 @@ export function AgentResourcesField() {
   const matches = choices.filter(item => item.kind === kind && item.name.toLowerCase().includes(query.trim().toLowerCase()))
   const chosen = KINDS.flatMap(category => selected(category).map(id => ({ category, id,
     item: choices.find(value => value.kind === category && value.id === id) })))
-  return <Section title={t('agentResources')} hint={t('agentResourcesHint')} actions={!readonly && <button type="button" className={css.link}
+  const hint = chosen.some(({ category }) => supportsDeferred(category)) ? t('agentCallHint') : t('agentResourcesHint')
+  return <Section title={t('agentResources')} hint={hint} actions={!readonly && <button type="button" className={css.link}
     onClick={() => { setOpen(true); setQuery('') }}>+ {t('addCapability')}</button>}>
     {chosen.map(({ category, id, item }) => <div key={`${category}:${id}`} className={css.row}>
-      <span className={css.chip} data-broken={agent !== null && !item}>{t(`resource.${category}`)} · {item?.name ?? id}</span>
+      <span className={`${css.chip} ${css.capabilityName}`} title={item?.name ?? id} data-broken={agent !== null && !item}>{t(`resource.${category}`)} · {item?.name ?? id}</span>
       {agent !== null && !item && <span className={css.hint}>{t('resourceMissing')}</span>}
+      {supportsDeferred(category) && <select className={`${css.select} ${css.callMode}`} disabled={readonly}
+        aria-label={`${t('agentCallMode')} · ${item?.name ?? id}`} value={deferred.has(id) ? 'deferred' : 'direct'}
+        onChange={event => {
+          const enabled = event.target.value === 'deferred'
+          update(data => setDeferred(data, id, enabled))
+        }}>
+        <option value="direct">{t('agentCallDirect')}</option>
+        <option value="deferred">{t('agentCallDeferred')}</option>
+      </select>}
       {!readonly && <button type="button" className={css.iconButton} aria-label={`${t('removeResource')} ${item?.name ?? id}`}
         onClick={() => { toggle(category, id, false) }}>×</button>}
     </div>)}

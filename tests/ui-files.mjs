@@ -72,7 +72,10 @@ await page.route('https://test.local/**', async route=>{
   const text = body.file==='txt'?'原文':'内容2'
   const data = (body.file==='png'?image:Buffer.from(text)).toString('base64')
   await route.fulfill({json:{
-    list:{models:[{id:'model',name:'测试模型',input:['image']}],installed:[{local:'demo',name:'报表技能',kind:'skill'}],drafts:[draft]},
+    list:{models:[{id:'model',name:'测试模型',input:['image']}],installed:[
+      {local:'demo',name:'报表技能',kind:'skill'}, {local:'stats',name:'统计服务',kind:'mcp'},
+      {local:'docs',name:'文档服务',kind:'mcp'}, {local:'http',name:'月度数据',kind:'tool'},
+    ],drafts:[draft,{id:'report',name:'生成图表'}]},
     plugins:[],debug:'r'+requests.filter(item=>item.action==='debug').length,
     artifact:{id:body.file,data},logs:{items:[record]},trace:{...record,...result},revealArtifact:{directory:'output'},
   }[body.action] ?? {items:[],rerank_models:[]}})
@@ -179,7 +182,21 @@ try {
   await page.getByRole('button',{name:/添加能力/}).click()
   const skills = page.getByRole('dialog',{name:'添加能力'})
   await skills.getByRole('checkbox',{name:/报表技能/}).check()
+  for (const [category,names] of [['MCP',['统计服务','文档服务']],['工具',['月度数据']],['工作流',['生成图表']]]) {
+    await skills.getByRole('button',{name:category,exact:true}).click()
+    for (const name of names) await skills.getByRole('checkbox',{name:new RegExp(name)}).check()
+  }
   await skills.getByRole('button',{name:'关闭'}).click()
+  const capabilities = page.getByRole('region',{name:'能力',exact:true})
+  const mode = name => capabilities.getByRole('combobox',{name:'调用方式 · '+name})
+  assert.deepEqual(await capabilities.getByRole('combobox').evaluateAll(rows=>rows.map(row=>row.value)),Array(4).fill('direct'))
+  await mode('统计服务').selectOption('deferred')
+  await mode('月度数据').selectOption('deferred')
+  await mode('生成图表').selectOption('deferred')
+  assert.equal(await mode('文档服务').inputValue(),'direct')
+  if (process.env.ZHISHU_SCREENSHOTS) await capabilities.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'deferred-tools.png')})
+  await mode('月度数据').selectOption('direct')
+  await capabilities.getByRole('button',{name:'移除 生成图表'}).click()
   assert.deepEqual(await localState(),[true,false,false,true,true])
   await terminal.uncheck()
   const warning = page.getByRole('alert').filter({hasText:'已挂载技能'})
@@ -214,6 +231,10 @@ try {
   const savedAgent = requests.filter(item=>item.action==='save').at(-1).document.workflow.graph.nodes.find(node=>node.id==='agent')
   assert.deepEqual(savedAgent.data.sandbox_tools,{terminal:false,edit:true,view_image:true,read_file:true,team:true})
   assert.deepEqual(savedAgent.data.local_tools,{terminal:true,edit:false,view_image:false,team:true})
+  assert.deepEqual(savedAgent.data.resources.mcp,['stats','docs'])
+  assert.deepEqual(savedAgent.data.resources.tool,['http'])
+  assert.deepEqual(savedAgent.data.resources.workflow,[])
+  assert.deepEqual(savedAgent.data.deferred_resources,['stats'])
   await page.evaluate(()=>window.hosted())
   const hostedZip = page.waitForEvent('download')
   await logs.getByRole('button',{name:'全部下载'}).click()

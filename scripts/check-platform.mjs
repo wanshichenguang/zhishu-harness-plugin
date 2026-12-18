@@ -11,7 +11,7 @@ function compare(local, upstream) {
   console.error('Platform mismatch:', local, upstream)
   process.exitCode = 1
 }
-for (const module of ['agent-prompt', 'citation-text', 'failure', 'files', 'native-engine', 'native-nodes-host',
+for (const module of ['agent-prompt', 'deferred-tools', 'citation-text', 'failure', 'files', 'native-engine', 'native-nodes-host',
   'native-nodes-values', 'native-nodes', 'node-registry', 'sandbox-team', 'sandbox-tools']) {
   const file = 'workflow-' + module + '.ts'
   compare('src/runtime/' + file, 'packages/platform/platform-client/src/' + file)

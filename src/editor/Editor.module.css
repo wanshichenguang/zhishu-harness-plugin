@@ -153,6 +153,8 @@
 .promptInput .chip { vertical-align: baseline; margin: 0 1px; user-select: none; }
 .promptPlaceholder { position: absolute; top: 7px; left: 9px; color: var(--dsw-alias-text-l3, #98a2b3); pointer-events: none; }
 .chip[data-broken=true] { background: #fef3f2; color: #d92d20; }
+.chip.capabilityName { display: block; margin-right: auto; }
+.select.callMode { width: auto; flex-shrink: 0; padding: 4px 6px; font-size: 12px; }
 .message .promptInput { border: 0; background: transparent; padding: 0; }
 .codeField { display: grid; border: 0.5px solid var(--dsw-alias-border-l2, #e0e3e8); border-radius: 8px; background: var(--dsw-alias-bg-module-platform, #f2f4f7); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .codeField:focus-within { border-color: var(--accent); background: var(--dsw-alias-bg-base, #fff); }

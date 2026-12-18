@@ -247,6 +247,77 @@ try {
     assert.match(report.outputs.answer,/timeout/i)
   }
   console.log('MCP binding, automatic execution and timeout recovery verified')
+  // The same tool can change between lookups. Opening a resource directory must not contact its server.
+  {
+    const draft=await call('create',{name:'Deferred',template:'agentChat'})
+    const agent=draft.document.workflow.graph.nodes[1].data
+    agent.resources.mcp=[key]
+    agent.deferred_resources=[key]
+    agent.max_steps=9
+    const saved=await call('save',draft)
+    let lists=0,connections=0,calls=0,routerSize=0
+    const sample=Array.from({length:100},(_,i)=>({name:'metric_'+i,description:'Find a monthly value for this report',
+      inputSchema:{type:'object',properties:{unit:{type:'string',description:'metric unit'},month:{type:'integer'}},required:['unit']}}))
+    globalThis.fetch=async(url,init)=>{
+      if(String(url).endsWith('/mcp'))return Response.json({code:0,data:[{id:'qa'}]})
+      const {id,method,params}=JSON.parse(init.body)
+      const json=result=>Response.json({jsonrpc:'2.0',id,result})
+      if(method==='initialize'){
+        connections++
+        return json({protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'QA',version:'1'}})
+      }
+      if(method==='tools/list'){
+        lists++
+        const items=structuredClone(sample)
+        if(lists>=3)items[95].inputSchema.required=['month']
+        if(lists===5)items.splice(95,1)
+        return json({tools:items})
+      }
+      if(method==='tools/call'){
+        calls++
+        assert.deepEqual(params,{name:'metric_95',arguments:{month:8}})
+        return json({content:[{type:'text',text:'delivered'}]})
+      }
+      return new Response(null,{status:202})
+    }
+    const steps=[
+      {action:'list'},
+      {action:'search',resource:key,offset:80},
+      {action:'schema',resource:key,tool:'metric_95'},
+      {action:'schema',resource:key,tool:'metric_95'},
+      {action:'call',resource:key,tool:'metric_95',arguments:{month:8}},
+      {action:'call',resource:key,tool:'metric_95',arguments:{month:8}},
+      {action:'search',resource:randomUUID()},
+    ]
+    let round=0
+    adapter.prepareCall=async()=>({async *stream({messages,tools,system}) {
+      assert.equal(tools.filter(t=>t.name==='functions_exec').length,1)
+      assert.doesNotMatch(JSON.stringify({tools,system}),/metric_|mcp_1_|metric unit/)
+      routerSize=Buffer.byteLength(JSON.stringify(tools.find(t=>t.name==='functions_exec')))
+      const last=round?JSON.parse(messages.at(-1).content[0].text):null
+      if(round<2)assert.equal(connections,0)
+      if(round===1)assert.deepEqual(last.items,[{resource:key,kind:'mcp',name:'QA'}])
+      if(round===2){
+        assert.equal(last.items.length,20)
+        assert.equal(last.items[15].tool,'metric_95')
+        assert.doesNotMatch(JSON.stringify(last),/metric unit/)
+      }
+      if(round===3)assert.deepEqual(last.parameters.required,['unit'])
+      if(round===4)assert.deepEqual(last.parameters.required,['month'])
+      if(round===5)assert.equal(last[0].text,'delivered')
+      if(round===6)assert.match(last.error,/unavailable/)
+      if(round===7)assert.match(last.error,/Unknown resource/)
+      if(round===steps.length)yield {type:'text-delta',text:'done'}
+      else yield {type:'tool-call-delta',id:'action-'+round,name:'functions_exec',argumentsDelta:JSON.stringify(steps[round++])}
+    }})
+    const run=await call('debug',{id:draft.id,...saved,inputs:{'sys.query':'chart'}})
+    const result=await readRun(run)
+    assert.equal(result.state,'succeeded',result.error)
+    assert.equal(result.outputs.answer,'done')
+    assert.deepEqual([connections,lists,calls],[1,5,1])
+    const direct=sample.map(({name,description,inputSchema})=>({name:'mcp_1_'+name,description,parameters:inputSchema}))
+    console.log('100 MCP definitions: '+Buffer.byteLength(JSON.stringify(direct))+' bytes. Deferred tool: '+routerSize+' bytes.')
+  }
   const skillText='---\nname: qa\ndescription: test\n---\nQA skill'
   const zip=Buffer.from(zipSync({'SKILL.md':strToU8(skillText)})).toString('base64')
   const digest=createHash('sha256').update('{"content": '+JSON.stringify(skillText)+', "zip_base64": "'+zip+'"}').digest('hex')
@@ -366,6 +437,34 @@ try {
   assert(agentTrace.rounds[1].messageCount>agentTrace.rounds[0].messageCount)
   assert(log.steps.length>=3)
   console.log('HTTP tool and nested workflow verified')
+  {
+    const indirect=structuredClone(document)
+    const agent=indirect.workflow.graph.nodes.find(n=>n.id==='llm').data
+    const apiId=agent.resources.tool[0]
+    agent.deferred_resources=[apiId,childId]
+    agent.max_steps=5
+    const deferred=await call('save',{id,document:indirect,hash:final.hash})
+    adapter.prepareCall=async()=>({async *stream({messages,tools}){
+      assert(!tools.some(t=>/^(http_tool_|workflow_)/.test(t.name)))
+      const last=messages.at(-1)
+      const previous=last.role==='user'?null:JSON.parse(last.content[0].text)
+      const action=(id,params)=>({type:'tool-call-delta',id,name:'functions_exec',argumentsDelta:JSON.stringify(params)})
+      if(!previous)yield action('http-schema',{action:'schema',resource:apiId})
+      else if(last.toolCallId==='http-schema'){
+        assert.deepEqual(previous.parameters.required,['key'])
+        yield action('http',{action:'call',resource:apiId,arguments:{key:'QA/1'}})
+      }else if(last.toolCallId==='http'){
+        assert.equal(previous.body,'verified')
+        yield action('child-schema',{action:'schema',resource:childId})
+      }else if(last.toolCallId==='child-schema'){
+        assert(previous.parameters.required.includes('sys.query'))
+        yield action('child',{action:'call',resource:childId,arguments:{'sys.query':'deferred'}})
+      }else yield {type:'text-delta',text:previous.answer}
+    }})
+    const result=await readRun(await call('debug',{id,...deferred,inputs:{'sys.query':'report'}}))
+    assert.equal(result.state,'succeeded',result.error)
+    assert.equal(result.outputs.answer,'Child: deferred')
+  }
   const bot=await call('create',{name:'Chat',template:'agentChat'})
   const agent=bot.document.workflow.graph.nodes[1].data
   agent.model.completion_params.reasoning_effort='high'
@@ -521,6 +620,7 @@ try {
   const main=await call('create',{template:'agentChat',name:'Hosted agent'})
   const mainAgent=main.document.workflow.graph.nodes[1].data
   mainAgent.resources.workflow=[nested.id]
+  mainAgent.deferred_resources=[nested.id]
   const publishArgs={id:main.id,...await call('save',main),access:'owner'}
   const sent=[], server=new Map()
   let pending=true, failTemplate=false
@@ -580,7 +680,10 @@ try {
     ?Response.json({code:0,data:{id:hostedVersion,workflow_id:main.id,current_version_id:hostedVersion,snapshot:published}})
     :originalFetch(url,init)
   const restoredAgent=await call('hostRestore',{app:hostedCopyId,workflow:main.id,version:hostedVersion,current:hostedVersion,mode:'copy'})
-  const restoredChild=(await call('open',{id:restoredAgent.document.workflow.graph.nodes[1].data.resources.workflow[0]}))
+  const restoredData=restoredAgent.document.workflow.graph.nodes[1].data
+  assert.notEqual(restoredData.resources.workflow[0],nested.id)
+  assert.deepEqual(restoredData.deferred_resources,restoredData.resources.workflow)
+  const restoredChild=await call('open',{id:restoredData.resources.workflow[0]})
   const restoredRefs=restoredChild.document.workflow.graph.nodes[1].data.resources
   assert.equal(await call('resource',{id:restoredRefs.prompt[0]}),'Updated version')
   assert.equal(await call('resource',{id:restoredRefs.skill[0]}),skillText)
@@ -618,6 +721,7 @@ try {
   const linked=kind=>linkedCatalog.find(row=>row.workflowOnly&&row.kind===kind)
   const copiedDraft=await call('open',{id:linkedCatalog.find(row=>row.local===installedTemplate).draftId})
   assert.deepEqual(copiedDraft.document.workflow.graph.nodes[1].data.resources.workflow,[linked('workflow').local])
+  assert.deepEqual(copiedDraft.document.workflow.graph.nodes[1].data.deferred_resources,[linked('workflow').local])
   const childSource=parse(await call('resource',{id:linked('workflow').local}))
   const childData=childSource.workflow.graph.nodes[1].data
   assert.deepEqual(childData.resources.skill,[linked('skill').local])

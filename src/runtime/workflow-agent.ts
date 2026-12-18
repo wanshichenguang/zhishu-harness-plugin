@@ -1,7 +1,9 @@
+import { deferredResourcesSchema, validateDeferredResources } from './workflow-deferred-tools.ts'
 import { z } from 'zod'
 import { workflowContextSchema } from './workflow-context.ts'
 import { sandboxToolsSchema, localToolsSchema, resolveLocalTools } from './workflow-sandbox-tools.ts'
 export const agentNodeSchema = z.object({
+  deferred_resources: deferredResourcesSchema,
   sandbox_tools: sandboxToolsSchema,
   local_tools: localToolsSchema,
   context: workflowContextSchema,
@@ -23,6 +25,7 @@ export const agentNodeSchema = z.object({
   skill_assets: z.record(z.string(), z.object({ id: z.uuid(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
     workflow_id: z.uuid() })).optional(),
 }).loose().superRefine((node, ctx) => {
+  validateDeferredResources(node, ctx)
   if (node.mode) ctx.addIssue({ code: 'custom', message: 'Workflow Agents do not use chat modes; remove mode' })
   const tools = node.execution.environment === 'sandbox' ? node.sandbox_tools : resolveLocalTools(node.local_tools, node.resources.skill.length)
   if (node.resources.skill.length && !tools.terminal && !tools.read_file) {

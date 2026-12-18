@@ -526,7 +526,7 @@ var hints = {
   answer: "answer \u586B\u56DE\u590D\u6A21\u677F\uFF0C\u4F8B\u5982 {{#llm.text#}}\u3002\u516C\u5F00\u8F93\u51FA answer \u548C files\u3002outputs \u53EF\u4E3A\u5B50\u5DE5\u4F5C\u6D41\u53E6\u9009\u547D\u540D\u8F93\u51FA\u3002\u539F\u751F\u5F15\u7528\u7531\u5E73\u53F0\u5C55\u793A\u3002",
   end: "\u666E\u901A\u5DE5\u4F5C\u6D41\u7684\u7ED3\u675F\u8282\u70B9\uFF0Coutputs[] \u586B variable \u548C value_selector\u3002\u5BF9\u8BDD\u6D41\u4F7F\u7528 answer\u3002",
   llm: "model.provider=platform\uFF0Cname \u53D6 models \u7684 id\u3002prompt_template[] \u586B role \u548C text\u3002context.variable_selector \u5173\u8054\u68C0\u7D22\u7ED3\u679C\uFF0C\u5728\u63D0\u793A\u8BCD\u4E2D\u5199 {{#context#}}\u3002\u7ED3\u6784\u5316\u8F93\u51FA\u7528 structured_output_enabled \u4E0E structured_output.schema\u3002",
-  "dsh-agent": "\u7528 task\u3001instructions \u63D2\u5165\u4E0A\u6E38\u53D8\u91CF\u3002\u89C6\u89C9\u6A21\u578B\u53EF\u5F15\u7528 {{#sys.files#}} \u6216\u4E0A\u6E38 images \u770B\u56FE\u3002\u5E73\u53F0\u6C99\u76D2 sandbox_tools \u9ED8\u8BA4\u5F00\u542F terminal\u3001edit\u3001view_image\uFF0C\u6309\u9700\u5F00\u542F read_file\u3001team\uFF0C\u65E0\u9700\u6280\u80FD\u3002\u672C\u673A local_tools \u652F\u6301\u76F8\u540C\u4E94\u9879\u3002edit\u3001view_image \u9ED8\u8BA4\u5F00\u542F\uFF0Cteam \u9ED8\u8BA4\u5173\u95ED\uFF0Cterminal\u3001read_file \u672A\u8BBE\u7F6E\u65F6\u8DDF\u968F\u6280\u80FD\u3002\u5F00\u542F\u7EC8\u7AEF\u4ECD\u9700\u9010\u6761\u786E\u8BA4\u547D\u4EE4\u3002\u6210\u679C\u4FDD\u5B58\u5230\u672C\u8282\u70B9\u7684 outputs \u5B50\u76EE\u5F55\u3002\u7528 text\u3001files\u3001images \u4F20\u9012\u6B63\u6587\u3001\u4EA4\u4ED8\u6587\u4EF6\u548C\u56FE\u7247\u3002resources.knowledge \u586B\u77E5\u8BC6\u5E93 ID \u6570\u7EC4\uFF0C\u5176\u4ED6\u80FD\u529B\u53D6 resources \u6216 workflows\u3002max_steps 1\u2013100\uFF0Ctimeout_seconds 1\u20133600\u3002",
+  "dsh-agent": "\u7528 task\u3001instructions \u63D2\u5165\u4E0A\u6E38\u53D8\u91CF\u3002\u89C6\u89C9\u6A21\u578B\u53EF\u5F15\u7528 {{#sys.files#}} \u6216\u4E0A\u6E38 images \u770B\u56FE\u3002\u5E73\u53F0\u6C99\u76D2 sandbox_tools \u9ED8\u8BA4\u5F00\u542F terminal\u3001edit\u3001view_image\uFF0C\u6309\u9700\u5F00\u542F read_file\u3001team\uFF0C\u65E0\u9700\u6280\u80FD\u3002\u672C\u673A local_tools \u652F\u6301\u76F8\u540C\u4E94\u9879\u3002edit\u3001view_image \u9ED8\u8BA4\u5F00\u542F\uFF0Cteam \u9ED8\u8BA4\u5173\u95ED\uFF0Cterminal\u3001read_file \u672A\u8BBE\u7F6E\u65F6\u8DDF\u968F\u6280\u80FD\u3002\u5F00\u542F\u7EC8\u7AEF\u4ECD\u9700\u9010\u6761\u786E\u8BA4\u547D\u4EE4\u3002\u6210\u679C\u4FDD\u5B58\u5230\u672C\u8282\u70B9\u7684 outputs \u5B50\u76EE\u5F55\u3002\u7528 text\u3001files\u3001images \u4F20\u9012\u6B63\u6587\u3001\u4EA4\u4ED8\u6587\u4EF6\u548C\u56FE\u7247\u3002resources.knowledge \u586B\u77E5\u8BC6\u5E93 ID \u6570\u7EC4\uFF0C\u5176\u4ED6\u80FD\u529B\u53D6 resources \u6216 workflows\u3002\u6309\u9700\u5DE5\u5177\u628A\u5DF2\u6302\u8F7D\u7684 mcp\u3001tool \u6216 workflow \u7684 ID \u540C\u65F6\u586B\u8FDB deferred_resources \u6570\u7EC4\u3002\u5171\u7528 functions_exec\uFF0C\u53EF\u5B9E\u65F6\u67E5\u627E\u548C\u8C03\u7528\uFF0C\u672A\u5217\u5165\u7684\u4FDD\u6301\u76F4\u63A5\u8C03\u7528\u3002max_steps 1\u2013100\uFF0Ctimeout_seconds 1\u20133600\u3002",
   "knowledge-retrieval": "query_variable_selector \u9009\u5B57\u7B26\u4E32\u3002dataset_ids \u586B collections \u8FD4\u56DE\u7684\u5B57\u7B26\u4E32 ID\u3002multiple_retrieval_config \u53EF\u8BBE top_k\u3001score_threshold \u548C\u91CD\u6392\u3002context \u7528\u4E8E\u56DE\u7B54\uFF0Cresult \u4FDD\u7559\u539F\u59CB\u547D\u4E2D\uFF0Csources \u63D0\u4F9B\u5B9A\u4F4D\uFF0Cdiagnostics \u63D0\u4F9B\u5206\u6570\u3002",
   "if-else": "cases[] \u6309\u987A\u5E8F\u5339\u914D\uFF0C\u542B case_id\u3001logical_operator \u548C conditions[]\u3002\u6761\u4EF6\u586B variable_selector\u3001comparison_operator\u3001value\u3002\u51FA\u8FB9 sourceHandle \u5BF9\u5E94 case_id\uFF0C\u515C\u5E95\u4E3A false\u3002",
   code: "variables[] \u5C06 variable \u6620\u5C04\u5230 value_selector\u3002main \u8FD4\u56DE\u4E0E outputs \u540C\u540D\u540C\u7C7B\u578B\u7684\u5BF9\u8C61\u3002\u6587\u4EF6\u5165\u53C2\u7528 data_base64 \u8BFB\u53D6\uFF0C\u672C\u673A\u8FD8\u53EF\u7528 path\u3002\u4EA4\u4ED8\u6587\u4EF6\u53EF\u989D\u5916\u8FD4\u56DE __files \u6570\u7EC4\uFF0C\u6BCF\u9879\u542B name\u3001data_base64\uFF0C\u81EA\u52A8\u751F\u6210 files \u548C images\u3002data.dsh.execution \u4E3A local\uFF08\u9ED8\u8BA4\uFF0C\u7528\u6237\u540C\u610F\u540E\u5728\u7535\u8111\u6267\u884C\uFF09\u6216 sandbox\uFF08\u5E73\u53F0\u6C99\u76D2\uFF09\u3002\u6258\u7BA1\u526F\u672C\u56FA\u5B9A\u4F7F\u7528\u5E73\u53F0\u6C99\u76D2\u3002",
@@ -543,7 +543,7 @@ var hints = {
 function describe(type, data, groups) {
   const spec = nodeSpec(type);
   if (!spec) throw Error("\u672A\u627E\u5230\u8282\u70B9\u7C7B\u578B\uFF0C\u8BF7\u7528 nodes \u67E5\u770B\u53EF\u7528\u7C7B\u578B");
-  const defaults = { type, ...spec.defaults() };
+  const defaults = { type, ...spec.defaults(), ...type === "dsh-agent" ? { deferred_resources: [] } : {} };
   const config = data ?? defaults;
   const inputs = spec.references(config).map((selector2) => ({
     selector: selector2,
@@ -900,13 +900,13 @@ function previewFiles(run, graph, uploads, inputs, pool) {
         url: "data:" + file.mediaType + ";base64," + bytes.toString("base64")
       }));
     },
-    async text(path, parser, request2, signal) {
+    async text(path, parser, request3, signal) {
       const entry = entries.get(path);
       if (!entry) throw Error("\u6587\u4EF6\u672A\u4E0A\u4F20\u5230\u672C\u6B21\u8FD0\u884C");
       const { file, bytes } = entry;
       if (workflowPlainText(file.name)) return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       if (["audio", "video"].includes(file.type)) throw Error("\u6587\u6863\u63D0\u53D6\u4E0D\u652F\u6301\u97F3\u9891\u548C\u89C6\u9891\u6587\u4EF6");
-      const parsed = await request2("/workflows/parse-document", "POST", { name: file.name, data: bytes.toString("base64"), parser }, signal);
+      const parsed = await request3("/workflows/parse-document", "POST", { name: file.name, data: bytes.toString("base64"), parser }, signal);
       return z2.string().parse(parsed.text);
     },
     async agent(inputs2, host, remote, signal, authorize) {
@@ -1070,7 +1070,7 @@ async function waitLocal(run, wait, signal) {
     if (signal.aborted) abort();
   });
 }
-async function remoteTrace(path, request2, signal, wait, detail) {
+async function remoteTrace(path, request3, signal, wait, detail) {
   const deadline = AbortSignal.timeout(wait);
   const combined = AbortSignal.any([signal, deadline]);
   const steps = /* @__PURE__ */ new Map();
@@ -1091,7 +1091,7 @@ async function remoteTrace(path, request2, signal, wait, detail) {
     steps.set(key2, step);
   } });
   try {
-    const stream = await request2(path + "/events", "GET", null, combined, true);
+    const stream = await request3(path + "/events", "GET", null, combined, true);
     for await (const text3 of stream.pipeThrough(new TextDecoderStream())) {
       bytes += text3.length;
       if (bytes > 16e6) throw Error("\u4E8B\u4EF6\u8BB0\u5F55\u8FC7\u5927\uFF0C\u8BF7\u6309\u8FD0\u884C ID \u5728\u8FD0\u884C\u65E5\u5FD7\u67E5\u770B");
@@ -1101,10 +1101,10 @@ async function remoteTrace(path, request2, signal, wait, detail) {
     signal.throwIfAborted();
     if (!deadline.aborted) throw e;
   }
-  if (!status || active(status.state)) status = await request2(path, "GET", null, signal);
+  if (!status || active(status.state)) status = await request3(path, "GET", null, signal);
   return { ...status, ...detail && { steps: [...steps.values()], trace_incomplete: deadline.aborted } };
 }
-async function runOperation(input, { invoke, request: request2, signal, readFiles, runs, approve }) {
+async function runOperation(input, { invoke, request: request3, signal, readFiles, runs, approve }) {
   const id3 = uuid.parse(input.id);
   const hosted = z3.enum(["local", "hosted"]).default("local").parse(input.target) === "hosted";
   const path = "/workflow-apps/" + id3 + "/runs";
@@ -1114,8 +1114,8 @@ async function runOperation(input, { invoke, request: request2, signal, readFile
     const before = uuid.optional().parse(input.before);
     const conversation = uuid.optional().parse(input.conversation_id);
     const params = { limit: limit2, ...before && { before }, ...conversation && { conversation_id: conversation } };
-    const page2 = hosted ? await request2(path + "?" + new URLSearchParams(params), "GET", null, signal) : await invoke("logs", { id: id3, ...params });
-    const items = page2.items.map((row) => {
+    const page3 = hosted ? await request3(path + "?" + new URLSearchParams(params), "GET", null, signal) : await invoke("logs", { id: id3, ...params });
+    const items = page3.items.map((row) => {
       const { id: id4, state: state2, conversation_id: conversation_id2, created_at, finished_at, error: error2, version_id: version_id2, inputs, outputs: outputs2, question, answer } = row;
       return {
         id: id4,
@@ -1130,7 +1130,7 @@ async function runOperation(input, { invoke, request: request2, signal, readFile
         answer: JSON.stringify(answer ?? outputs2)?.slice(0, 600)
       };
     });
-    return input.limit === void 0 && !before ? items : { items, more: page2.more, next: page2.next };
+    return input.limit === void 0 && !before ? items : { items, more: page3.more, next: page3.next };
   }
   let runId = input.run_id, result;
   if (input.action === "run") {
@@ -1141,7 +1141,7 @@ async function runOperation(input, { invoke, request: request2, signal, readFile
     if (hosted) {
       if (input.node || input.history || input.pool) throw Error("\u6258\u7BA1\u8FD0\u884C\u6309\u5B8C\u6574\u5DE5\u4F5C\u6D41\u6267\u884C\uFF0C\u7EED\u804A\u8BF7\u4F20 previous_run_id");
       const key2 = uuid.parse(input.request_key ?? randomUUID2());
-      result = await request2(path, "POST", {
+      result = await request3(path, "POST", {
         inputs,
         files,
         request_key: key2,
@@ -1168,20 +1168,20 @@ async function runOperation(input, { invoke, request: request2, signal, readFile
   const run = hosted ? null : runs.get(runId);
   if (run && run.draft !== id3) throw Error("\u8FD0\u884C\u8BB0\u5F55\u4E0D\u5C5E\u4E8E\u8BE5\u5DE5\u4F5C\u6D41");
   if (input.action === "cancel") {
-    if (hosted) return request2(endpoint + "/cancel", "POST", {}, signal);
+    if (hosted) return request3(endpoint + "/cancel", "POST", {}, signal);
     if (!run || !active(run.result.state)) throw Error("\u6CA1\u6709\u6B63\u5728\u8FD0\u884C\u7684\u9884\u89C8");
     await invoke("stop", { run: runId });
     return { run_id: runId, cancel_requested: true };
   }
   if (input.action === "costs") {
     if (!hosted) throw Error("\u8D39\u7528\u660E\u7EC6\u4EC5\u9002\u7528\u4E8E\u6258\u7BA1\u8FD0\u884C");
-    return request2(endpoint + "/costs?page=" + z3.number().int().positive().default(1).parse(input.page), "GET", null, signal);
+    return request3(endpoint + "/costs?page=" + z3.number().int().positive().default(1).parse(input.page), "GET", null, signal);
   }
   const detail = input.action === "trace";
   if (hosted) {
     try {
-      if (wait && (detail || !result || active(result.state))) result = await remoteTrace(endpoint, request2, signal, wait, detail);
-      else result ??= await request2(endpoint, "GET", null, signal);
+      if (wait && (detail || !result || active(result.state))) result = await remoteTrace(endpoint, request3, signal, wait, detail);
+      else result ??= await request3(endpoint, "GET", null, signal);
     } catch (e) {
       if (input.action !== "run" || signal.aborted) throw e;
       return { run_id: runId, state: result.state, warning: "\u8FD0\u884C\u5DF2\u63D0\u4EA4\uFF0C\u67E5\u8BE2\u65F6\u8BF7\u4F7F\u7528\u6B64 run_id\u3002" + e.message };
@@ -1220,7 +1220,7 @@ function knowledgeApi(call) {
   return {
     config: () => get("/knowledge/config"),
     storage: () => get("/storage"),
-    datasets: (q, page2) => get(`/knowledge/collections${query({ q, page: page2, page_size: 30 })}`),
+    datasets: (q, page3) => get(`/knowledge/collections${query({ q, page: page3, page_size: 30 })}`),
     dataset: (id3) => get(`/knowledge/collections/${id3}`),
     wiki: (id3, options) => get(`/knowledge/collections/${id3}/wiki${query(options)}`),
     wikiGraph: (id3, after) => get(`/knowledge/collections/${id3}/wiki/graph${query({ after })}`),
@@ -1248,7 +1248,7 @@ function knowledgeApi(call) {
     deleteField: (id3) => remove(`/knowledge/metadata/${id3}`),
     setMetadata: (datasetId, items) => post(`/knowledge/collections/${datasetId}/documents/metadata`, { items: items.map((item) => ({ ...item, document_id: Number(item.document_id) })) }),
     search: (q, options) => post("/knowledge/search", { query: q, ...options }).then((result) => result.items),
-    queries: (id3, page2) => get(`/knowledge/collections/${id3}/queries${query({ page: page2 })}`)
+    queries: (id3, page3) => get(`/knowledge/collections/${id3}/queries${query({ page: page3 })}`)
   };
 }
 
@@ -1260,8 +1260,8 @@ var text = z4.string().min(1);
 var page = z4.number().int().positive().max(1e5).default(1);
 var object = z4.record(z4.string(), z4.json()).default({});
 var done = async (operation) => await operation ?? { ok: true };
-async function libraryOperation(input, { invoke, request: request2, signal, approve, readFiles }) {
-  const api = knowledgeApi((method, path, body) => request2(path, method, body, signal));
+async function libraryOperation(input, { invoke, request: request3, signal, approve, readFiles }) {
+  const api = knowledgeApi((method, path, body) => request3(path, method, body, signal));
   const collection = () => decimal.parse(input.collection_id);
   const item = () => decimal.parse(input.id);
   const rev = () => revision.parse(input.revision);
@@ -1351,7 +1351,7 @@ async function libraryOperation(input, { invoke, request: request2, signal, appr
     case "cloud": {
       const kind = kinds.parse(input.kind);
       if (input.action === "cloud") return invoke("cloudList", { kind, page: num, query: q });
-      return request2("/resources?" + new URLSearchParams({ kind, page: num, q }), "GET", null, signal);
+      return request3("/resources?" + new URLSearchParams({ kind, page: num, q }), "GET", null, signal);
     }
     case "resource_detail": {
       const id3 = z4.uuid().parse(input.id);
@@ -1385,7 +1385,7 @@ async function libraryOperation(input, { invoke, request: request2, signal, appr
     case "resource_install":
     case "cloud_restore": {
       const id3 = item();
-      const row = await request2("/resources/" + id3, "GET", null, signal);
+      const row = await request3("/resources/" + id3, "GET", null, signal);
       await approve("\u4E0B\u8F7D\u5230\u672C\u5730 \xB7 " + row.name + " v" + row.version + " #" + id3 + "\uFF0C\u53EF\u80FD\u5207\u6362\u672C\u5730\u4F7F\u7528\u7248\u672C");
       const local = await invoke(input.action === "resource_install" ? "install" : "cloudRestore", { id: id3 });
       const installed = await invoke("resourceSummary", { id: local });
@@ -1411,7 +1411,7 @@ async function libraryOperation(input, { invoke, request: request2, signal, appr
     case "cloud_change": {
       const id3 = item();
       const operation = z4.enum(["submit", "unshare", "delete"]).parse(input.operation);
-      const row = await request2("/resources/" + id3, "GET", null, signal);
+      const row = await request3("/resources/" + id3, "GET", null, signal);
       if (row.revision !== rev()) throw Error("\u8D44\u6E90\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u83B7\u53D6");
       const plan = operation === "submit" && row.kind === "workflow" ? await invoke("cloudSharePlan", { id: id3 }) : null;
       const labels = [row, ...plan?.items ?? []].map((r) => r.name + " v" + r.version + " #" + r.id);
@@ -1736,13 +1736,13 @@ function permissions(ctx, exec, signal) {
   return { approve, readFiles };
 }
 async function operate(input, context, exec) {
-  const { ctx, signal, invoke, request: request2, edit, plan } = context;
+  const { ctx, signal, invoke, request: request3, edit, plan } = context;
   const { approve, readFiles } = permissions(ctx, exec, signal);
   const tools = { ...context, approve, readFiles };
   if (runActions.includes(input.action)) return runOperation(input, tools);
   const id3 = input.id;
   const hosted = async () => {
-    const items = (await request2("/workflow-apps", "GET", null, signal)).items;
+    const items = (await request3("/workflow-apps", "GET", null, signal)).items;
     const row = items.find((r) => r.id === uuid2.parse(id3));
     if (!row) throw Error("\u672A\u627E\u5230\u672C\u4EBA\u6258\u7BA1\u7684\u5E94\u7528");
     return row;
@@ -1803,7 +1803,7 @@ async function operate(input, context, exec) {
       const { local, plan: publication } = plan(args);
       const { confirmation, ...preview2 } = publication?.preview ?? {};
       const remote = ["owner", "signed-in"].includes(args.access);
-      const existing = remote && (await request2("/workflow-apps", "GET", null, signal)).items.find((row) => row.workflow_id === id3);
+      const existing = remote && (await request3("/workflow-apps", "GET", null, signal)).items.find((row) => row.workflow_id === id3);
       if (existing) args.current = existing.current_version_id;
       const access = existing?.access ?? args.access;
       if (input.action === "publish" && existing && args.access !== access) throw Error("\u539F\u5E94\u7528\u8BBF\u95EE\u8303\u56F4\u4E3A " + access + "\uFF0C\u8BF7\u6CBF\u7528\u539F\u8303\u56F4\u3002\u5355\u72EC\u8C03\u6574\u6743\u9650\u8BF7\u4F7F\u7528 host_change");
@@ -1822,7 +1822,7 @@ async function operate(input, context, exec) {
     case "host_read": {
       const row = await hosted();
       const version2 = uuid2.parse(input.version_id ?? row.current_version_id);
-      const data = await request2("/workflow-apps/" + row.id + "/versions/" + version2, "GET", null, signal);
+      const data = await request3("/workflow-apps/" + row.id + "/versions/" + version2, "GET", null, signal);
       const { workflow_id, editor_sources, source, resources, skills } = data.snapshot;
       return {
         id: id3,
@@ -1922,7 +1922,7 @@ function putResource(db, key2, family, info, content) {
 }
 function catalog(db, input) {
   const paged = input.page !== void 0 || input.limit !== void 0 || input.query !== void 0;
-  const page2 = z7.number().int().positive().max(1e7).default(1).parse(input.page);
+  const page3 = z7.number().int().positive().max(1e7).default(1).parse(input.page);
   const limit2 = pageLimit.default(paged ? 50 : 100).parse(input.limit);
   const query2 = z7.string().max(500).default("").parse(input.query).trim();
   const workflows = input.action === "workflows";
@@ -1932,14 +1932,14 @@ function catalog(db, input) {
   const order = workflows ? "updated DESC,rowid DESC" : "rowid DESC";
   const where = query2 ? ` WHERE instr(lower(${name2}),lower(?))>0` : "";
   const args = query2 ? [query2] : [];
-  const rows2 = db.prepare(`SELECT ${fields2} FROM ${table}${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit2, (page2 - 1) * limit2);
+  const rows2 = db.prepare(`SELECT ${fields2} FROM ${table}${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit2, (page3 - 1) * limit2);
   const items = workflows ? rows2 : rows2.map((row) => {
     const { name: name3, kind, version: version2, state, draftId, own } = JSON.parse(row.info);
     return { id: row.id, name: name3, kind, version: version2, state, draftId, source: own ? "local" : "market" };
   });
   if (!paged) return items;
   const total = db.prepare(`SELECT count(*) AS n FROM ${table}${where}`).get(...args).n;
-  return { items, page: page2, limit: limit2, total, more: page2 * limit2 < total };
+  return { items, page: page3, limit: limit2, total, more: page3 * limit2 < total };
 }
 function previewPage(db, args) {
   const draft = z7.uuid().parse(args.id);
@@ -1979,7 +1979,7 @@ import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname4, isAbsolute as isAbsolute4, join as join6 } from "node:path";
 import { parseDocument as parseDocument6 } from "yaml";
-import { z as z32 } from "zod";
+import { z as z33 } from "zod";
 import { unzipSync as unzipSync2 } from "fflate";
 
 // src/runtime/errors.ts
@@ -2161,6 +2161,10 @@ function remapSharedWorkflow(source, ids) {
     for (const [kind, values] of Object.entries(selected)) {
       document.setIn([...path, "resources", kind], values.map(remap));
     }
+    if (data.deferred_resources !== void 0) {
+      const deferred = z8.array(z8.string()).parse(data.deferred_resources);
+      document.setIn([...path, "deferred_resources"], [...new Set(deferred.map(remap))]);
+    }
     document.setIn([...path, "prompt_sources"], z8.array(z8.string()).parse(data.prompt_sources ?? []).map(remap));
     document.deleteIn([...path, "skill_assets"]);
   }
@@ -2269,7 +2273,7 @@ function contentHash(doc) {
   };
   return workflowDocumentHash({ app: doc.app, workflow: { ...doc.workflow, graph } });
 }
-function hostedWorkflows({ db, request: request2, pull, cleanDocument: cleanDocument2, create, draft }) {
+function hostedWorkflows({ db, request: request3, pull, cleanDocument: cleanDocument2, create, draft }) {
   const legacy = db.prepare(`SELECT h.draft,h.hash,CASE WHEN d.hash=h.hash THEN d.doc ELSE
     (SELECT doc FROM versions WHERE draft=h.draft AND hash=h.hash LIMIT 1) END AS doc
     FROM hosted_links h JOIN drafts d ON d.id=h.draft WHERE h.content_hash IS NULL AND h.hash IS NOT NULL`);
@@ -2293,7 +2297,7 @@ function hostedWorkflows({ db, request: request2, pull, cleanDocument: cleanDocu
   }
   const path = (args) => "/workflow-apps/" + id.parse(args.app) + "/versions";
   async function history(args, signal) {
-    return request2(path(args) + (args.before ? "?before=" + z10.number().int().positive().parse(args.before) : ""), "GET", null, signal);
+    return request3(path(args) + (args.before ? "?before=" + z10.number().int().positive().parse(args.before) : ""), "GET", null, signal);
   }
   async function restore(args, signal) {
     const key2 = id.parse(args.workflow), mode = z10.enum(["edit", "pull", "copy"]).parse(args.mode);
@@ -2301,7 +2305,7 @@ function hostedWorkflows({ db, request: request2, pull, cleanDocument: cleanDocu
     if (mode === "edit" && prior) return draft(key2);
     if (mode === "pull" && prior !== args.hash) conflict("\u8349\u7A3F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u786E\u8BA4");
     const version2 = id.parse(args.version);
-    const remote = await request2(path(args) + "/" + version2, "GET", null, signal);
+    const remote = await request3(path(args) + "/" + version2, "GET", null, signal);
     if (remote.id !== version2 || remote.workflow_id !== key2 || remote.current_version_id !== args.current)
       conflict("\u7EBF\u4E0A\u7248\u672C\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u5DE5\u4F5C\u6D41\u5217\u8868");
     const snapshot = remote.snapshot;
@@ -2447,12 +2451,12 @@ function publicationPlan(root, access, { resource: resource2, childSnapshot, loc
           }
           const info = row.resource;
           if (kind === "mcp" || kind === "tool") {
-            const definition2 = JSON.parse(row.content);
-            checkPublic(definition2, true);
-            const servers = Object.values(definition2.mcpServers ?? {});
+            const definition3 = JSON.parse(row.content);
+            checkPublic(definition3, true);
+            const servers = Object.values(definition3.mcpServers ?? {});
             if (info.headerNames?.length || servers.some((s) => s.transport === "sse" || Object.keys(s.headers ?? {}).length))
               fail(row.name + " \u4F7F\u7528\u672C\u673A\u8BA4\u8BC1\u6216 SSE\uFF0C\u4EC5\u652F\u6301\u672C\u5730\u8FD0\u884C");
-            if (kind === "tool" && Object.keys(definition2.request.headers ?? {}).some((name2) => /auth|cookie|token|secret|credential|api[-_]key/i.test(name2)))
+            if (kind === "tool" && Object.keys(definition3.request.headers ?? {}).some((name2) => /auth|cookie|token|secret|credential|api[-_]key/i.test(name2)))
               fail(row.name + " \u542B\u6709\u4E2A\u4EBA\u8BA4\u8BC1\u8BF7\u6C42\u5934\uFF0C\u8BF7\u5148\u79FB\u9664");
           }
           if (!row.studio && (sharing ? info.state !== "published" : !info.id)) {
@@ -2541,7 +2545,7 @@ function publicationPlan(root, access, { resource: resource2, childSnapshot, loc
 // src/runtime/workflow-graph.ts
 import { parseDocument as parseDocument4 } from "yaml";
 import { Script } from "node:vm";
-import { z as z17 } from "zod";
+import { z as z18 } from "zod";
 
 // src/runtime/workflow-failure.ts
 import { z as z12 } from "zod";
@@ -2568,39 +2572,134 @@ var WorkflowNodeFailure = class extends Error {
 var WorkflowOutputLimitError = class extends Error {
 };
 
+// src/runtime/workflow-deferred-tools.ts
+import { z as z13 } from "zod";
+var deferredResourcesSchema = z13.array(z13.string().min(1).max(200)).max(300).optional();
+function validateDeferredResources(node2, ctx) {
+  if (!node2.deferred_resources?.length) return;
+  const allowed = /* @__PURE__ */ new Set([...node2.resources.mcp, ...node2.resources.tool, ...node2.resources.workflow]);
+  for (const id3 of node2.deferred_resources) {
+    if (!allowed.delete(id3)) {
+      ctx.addIssue({ code: "custom", path: ["deferred_resources"], message: "\u6309\u9700\u8C03\u7528\u53EA\u80FD\u9009\u62E9\u5DF2\u6302\u8F7D\u7684 MCP\u3001\u5DE5\u5177\u6216\u5DE5\u4F5C\u6D41\uFF0C\u4E14\u4E0D\u80FD\u91CD\u590D\u3002" });
+      break;
+    }
+  }
+}
+var DeferredToolError = class extends Error {
+};
+var selection = z13.string().min(1).max(200);
+var pagination = { query: z13.string().trim().max(256).optional(), offset: z13.number().int().nonnegative().default(0) };
+var request = z13.discriminatedUnion("action", [
+  z13.strictObject({ action: z13.literal("list"), ...pagination }),
+  z13.strictObject({ action: z13.literal("search"), resource: selection, ...pagination }),
+  z13.strictObject({ action: z13.literal("schema"), resource: selection, tool: selection.optional() }),
+  z13.strictObject({ action: z13.literal("call"), resource: selection, tool: selection.optional(), arguments: z13.record(z13.string(), z13.json()) })
+]);
+var definition = {
+  name: "functions_exec",
+  description: "Access additional MCP servers, HTTP tools and workflows selected for this task. Start with list to find resource IDs. Use search with one resource ID for live tool names, schema for its current input parameters, then call with arguments. Use the exact tool name for MCP. Only call executes a tool. Use next_offset to page results.",
+  parameters: { type: "object", additionalProperties: false, required: ["action"], properties: {
+    action: { type: "string", enum: ["list", "search", "schema", "call"] },
+    resource: { type: "string", description: "Resource ID from list. Required except for list." },
+    tool: { type: "string", description: "MCP tool name from search for schema or call." },
+    arguments: { type: "object", description: "Input object for call. Use {} for no inputs." },
+    query: { type: "string", description: "Optional substring for list or search." },
+    offset: { type: "integer", minimum: 0 }
+  } }
+};
+function page2(matches2, offset) {
+  const items = matches2.slice(offset, offset + 20);
+  const end = offset + items.length;
+  return { items, total: matches2.length, ...end < matches2.length ? { next_offset: end } : {} };
+}
+function createDeferredTools(resources) {
+  const selected = new Map(resources.map((item) => [item.id, item]));
+  if (selected.size !== resources.length) throw new Error("Duplicate deferred resource");
+  return { definition, async call(input, signal) {
+    signal.throwIfAborted();
+    const args = request.parse(input);
+    if (args.action === "list") {
+      const query2 = args.query?.toLowerCase() ?? "";
+      return page2(resources.filter((item) => (item.name + " " + item.kind).toLowerCase().includes(query2)).map((item) => ({ resource: item.id, name: item.name, kind: item.kind })), args.offset);
+    }
+    const resource2 = selected.get(args.resource);
+    if (!resource2) throw new DeferredToolError("Unknown resource. Use list to find a selected resource ID.");
+    if (resource2.kind === "mcp" && args.action !== "search" && !args.tool) {
+      throw new DeferredToolError("Specify an MCP tool name from search.");
+    }
+    const tools = await resource2.list(signal);
+    signal.throwIfAborted();
+    if (args.action === "search") {
+      const query2 = args.query?.toLowerCase() ?? "";
+      const hits = tools.filter((tool2) => (tool2.name + " " + (tool2.description ?? "")).toLowerCase().includes(query2));
+      return page2(hits.map((tool2) => ({ resource: resource2.id, tool: tool2.name, description: tool2.description?.slice(0, 240) ?? "" })), args.offset);
+    }
+    const matches2 = args.tool ? tools.filter((tool2) => tool2.name === args.tool) : tools;
+    if (matches2.length !== 1) throw new DeferredToolError("Tool unavailable or ambiguous. Use search to check the current catalog.");
+    const tool = matches2[0];
+    if (args.action === "schema") {
+      return { resource: resource2.id, tool: tool.name, description: tool.description ?? "", parameters: tool.parameters };
+    }
+    return resource2.call(tool.name, args.arguments, signal);
+  } };
+}
+function deferredWorkflowParameters(fields2, chat) {
+  const variables = z13.array(z13.object({
+    variable: z13.string(),
+    type: z13.string(),
+    required: z13.boolean().optional(),
+    label: z13.string().nullish(),
+    default: z13.json().optional(),
+    options: z13.array(z13.string()).nullish()
+  })).parse(fields2 ?? []);
+  const types2 = new Map(Object.entries({ number: "number", checkbox: "boolean", array: "array", json_object: "object", file: "object", "file-list": "array" }));
+  const properties = Object.fromEntries(variables.map((field) => [field.variable, {
+    type: types2.get(field.type) ?? "string",
+    description: field.label ?? field.variable,
+    ...field.default != null ? { default: field.default } : {},
+    ...field.type === "select" && field.options?.length ? { enum: field.options } : {}
+  }]));
+  const required = variables.filter((field) => field.required && field.default == null).map((field) => field.variable);
+  if (chat) {
+    properties["sys.query"] = { type: "string", description: "User question" };
+    required.push("sys.query");
+  }
+  return { type: "object", properties, required, additionalProperties: false };
+}
+
 // src/runtime/workflow-agent.ts
-import { z as z15 } from "zod";
+import { z as z16 } from "zod";
 
 // src/runtime/workflow-context.ts
-import { z as z13 } from "zod";
-var workflowContextSchema = z13.object({
-  safetyRatio: z13.number().min(0).max(0.25).default(0.05),
-  turns: z13.number().int().min(1).max(500).optional(),
-  enabled: z13.boolean().default(false),
-  thresholdRatio: z13.number().min(0.1).max(0.95).default(0.8),
-  retainRatio: z13.number().min(0.01).max(0.5).default(0.16),
-  maxSummaryTokens: z13.number().int().min(128).max(32768).default(4096),
-  thresholdTokens: z13.number().int().positive().optional(),
-  outputReserveTokens: z13.number().int().positive().optional()
+import { z as z14 } from "zod";
+var workflowContextSchema = z14.object({
+  safetyRatio: z14.number().min(0).max(0.25).default(0.05),
+  turns: z14.number().int().min(1).max(500).optional(),
+  enabled: z14.boolean().default(false),
+  thresholdRatio: z14.number().min(0.1).max(0.95).default(0.8),
+  retainRatio: z14.number().min(0.01).max(0.5).default(0.16),
+  maxSummaryTokens: z14.number().int().min(128).max(32768).default(4096),
+  thresholdTokens: z14.number().int().positive().optional(),
+  outputReserveTokens: z14.number().int().positive().optional()
 }).strict().prefault({});
 
 // src/runtime/workflow-sandbox-tools.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { join as join2, posix } from "node:path";
-import { z as z14 } from "zod";
-var sandboxToolsSchema = z14.object({
-  terminal: z14.boolean().default(true),
-  edit: z14.boolean().default(true),
-  view_image: z14.boolean().default(true),
-  read_file: z14.boolean().default(false),
-  team: z14.boolean().default(false)
+import { z as z15 } from "zod";
+var sandboxToolsSchema = z15.object({
+  terminal: z15.boolean().default(true),
+  edit: z15.boolean().default(true),
+  view_image: z15.boolean().default(true),
+  read_file: z15.boolean().default(false),
+  team: z15.boolean().default(false)
 }).strict().prefault({});
-var localToolsSchema = z14.strictObject({
-  terminal: z14.boolean().optional(),
-  edit: z14.boolean().optional(),
-  view_image: z14.boolean().optional(),
-  read_file: z14.boolean().optional(),
-  team: z14.boolean().optional()
+var localToolsSchema = z15.strictObject({
+  terminal: z15.boolean().optional(),
+  edit: z15.boolean().optional(),
+  view_image: z15.boolean().optional(),
+  read_file: z15.boolean().optional(),
+  team: z15.boolean().optional()
 }).optional();
 function resolveLocalTools(settings, skillCount) {
   return {
@@ -2691,7 +2790,7 @@ function sandboxToolEnabled(options, name2) {
       return false;
   }
 }
-var pathField = z14.string().min(1).max(4096).refine((path) => !path.includes("\0"));
+var pathField = z15.string().min(1).max(4096).refine((path) => !path.includes("\0"));
 async function executeSandboxTool(name2, args, io, signal) {
   signal.throwIfAborted();
   const resolve3 = (path2) => {
@@ -2702,15 +2801,15 @@ async function executeSandboxTool(name2, args, io, signal) {
     return absolute;
   };
   if (name2 === "exec_command") {
-    const value = z14.strictObject({
-      command: z14.string().trim().min(1).max(16e3),
+    const value = z15.strictObject({
+      command: z15.string().trim().min(1).max(16e3),
       cwd: pathField.optional(),
-      timeout_seconds: z14.number().int().positive().max(86400).optional()
+      timeout_seconds: z15.number().int().positive().max(86400).optional()
     }).parse(args);
     return { result: await io.command(value.command, signal, resolve3(value.cwd ?? "."), value.timeout_seconds) };
   }
   if (name2 === "apply_patch") {
-    const value = z14.strictObject({ path: pathField, old_text: z14.string().min(1).optional(), new_text: z14.string() }).parse(args);
+    const value = z15.strictObject({ path: pathField, old_text: z15.string().min(1).optional(), new_text: z15.string() }).parse(args);
     const path2 = resolve3(value.path);
     if (!io.resolvePath && !path2.startsWith(io.cwd + "/") && !path2.startsWith(io.cwd.replace("/outputs/", "/temp/") + "/"))
       throw new Error("Save changes to the current output or temporary directory");
@@ -2724,44 +2823,46 @@ async function executeSandboxTool(name2, args, io, signal) {
     await io.patch(path2, next, original, signal);
     return { result: { path: path2, action: original === null ? "created" : "updated" } };
   }
-  const path = resolve3(z14.strictObject({ path: pathField }).parse(args).path);
+  const path = resolve3(z15.strictObject({ path: pathField }).parse(args).path);
   if (name2 === "view_image") return { result: { path }, image: await io.image(path, signal) };
   if (name2 === "read_file") return { result: await io.read(path, signal) };
   throw new Error("Unknown sandbox tool");
 }
 
 // src/runtime/workflow-agent.ts
-var agentNodeSchema = z15.object({
+var agentNodeSchema = z16.object({
+  deferred_resources: deferredResourcesSchema,
   sandbox_tools: sandboxToolsSchema,
   local_tools: localToolsSchema,
   context: workflowContextSchema,
-  instructions: z15.string().max(64e3).optional(),
-  task: z15.string().trim().min(1).max(64e3),
-  model: z15.object({ provider: z15.string().min(1), name: z15.string().min(1), completion_params: z15.object({
-    temperature: z15.number().min(0).max(2).optional(),
-    max_tokens: z15.number().int().positive().optional(),
-    reasoning_effort: z15.string().optional()
+  instructions: z16.string().max(64e3).optional(),
+  task: z16.string().trim().min(1).max(64e3),
+  model: z16.object({ provider: z16.string().min(1), name: z16.string().min(1), completion_params: z16.object({
+    temperature: z16.number().min(0).max(2).optional(),
+    max_tokens: z16.number().int().positive().optional(),
+    reasoning_effort: z16.string().optional()
   }).optional() }),
-  max_steps: z15.number().int().min(1).max(100),
-  timeout_seconds: z15.number().int().min(1).max(3600),
-  approval: z15.enum(["ask", "allow"]),
-  ask_user: z15.boolean().optional(),
-  execution: z15.object({ environment: z15.enum(["sandbox", "local"]), sandbox: z15.enum(["platform", "configured"]).optional() }),
-  resources: z15.object({
-    skill: z15.array(z15.string()).max(100),
-    tool: z15.array(z15.string()).max(100),
-    mcp: z15.array(z15.string()).max(100),
-    prompt: z15.array(z15.string()).max(0),
-    workflow: z15.array(z15.string()).max(100),
+  max_steps: z16.number().int().min(1).max(100),
+  timeout_seconds: z16.number().int().min(1).max(3600),
+  approval: z16.enum(["ask", "allow"]),
+  ask_user: z16.boolean().optional(),
+  execution: z16.object({ environment: z16.enum(["sandbox", "local"]), sandbox: z16.enum(["platform", "configured"]).optional() }),
+  resources: z16.object({
+    skill: z16.array(z16.string()).max(100),
+    tool: z16.array(z16.string()).max(100),
+    mcp: z16.array(z16.string()).max(100),
+    prompt: z16.array(z16.string()).max(0),
+    workflow: z16.array(z16.string()).max(100),
     // Platform knowledge bases searched with each one's own settings, through the knowledge_search tool.
-    knowledge: z15.array(z15.string().regex(/^\d{1,18}$/)).max(50).optional()
+    knowledge: z16.array(z16.string().regex(/^\d{1,18}$/)).max(50).optional()
   }),
-  skill_assets: z15.record(z15.string(), z15.object({
-    id: z15.uuid(),
-    sha256: z15.string().regex(/^[a-f0-9]{64}$/),
-    workflow_id: z15.uuid()
+  skill_assets: z16.record(z16.string(), z16.object({
+    id: z16.uuid(),
+    sha256: z16.string().regex(/^[a-f0-9]{64}$/),
+    workflow_id: z16.uuid()
   })).optional()
 }).loose().superRefine((node2, ctx) => {
+  validateDeferredResources(node2, ctx);
   if (node2.mode) ctx.addIssue({ code: "custom", message: "Workflow Agents do not use chat modes; remove mode" });
   const tools = node2.execution.environment === "sandbox" ? node2.sandbox_tools : resolveLocalTools(node2.local_tools, node2.resources.skill.length);
   if (node2.resources.skill.length && !tools.terminal && !tools.read_file) {
@@ -2771,30 +2872,30 @@ var agentNodeSchema = z15.object({
 });
 
 // src/runtime/workflow-node-registry.ts
-import { z as z16 } from "zod";
+import { z as z17 } from "zod";
 var fields = (names) => () => names;
 var none = () => [];
-var selector = z16.array(z16.string()).min(2);
-var mappings2 = (value) => z16.array(z16.object({ value_selector: selector }).loose()).parse(value ?? []).map((item) => item.value_selector);
+var selector = z17.array(z17.string()).min(2);
+var mappings2 = (value) => z17.array(z17.object({ value_selector: selector }).loose()).parse(value ?? []).map((item) => item.value_selector);
 var REFERENCE2 = /\{\{#([A-Za-z0-9_-]{1,50}(?:\.[A-Za-z0-9_]{1,30}){1,10})#\}\}/g;
 function workflowTextReferences(...texts) {
   return texts.filter((text3) => typeof text3 === "string").flatMap((text3) => [...text3.matchAll(REFERENCE2)].map((match) => match[1].split(".")));
 }
 function declaredWorkflowOutputs(data) {
-  return z16.array(z16.object({ variable: z16.string() })).parse(data.variables).map((field) => field.variable);
+  return z17.array(z17.object({ variable: z17.string() })).parse(data.variables).map((field) => field.variable);
 }
 var anywhere = () => "any";
-var environment = (data) => z16.object({ environment: z16.enum(["local", "sandbox"]) }).loose().parse(data.execution).environment === "local" ? "local" : "platform";
+var environment = (data) => z17.object({ environment: z17.enum(["local", "sandbox"]) }).loose().parse(data.execution).environment === "local" ? "local" : "platform";
 function workflowCodeEnvironment(data) {
   if ("execution" in data) throw new Error("Use data.dsh.execution for code placement");
-  return z16.object({ execution: z16.enum(["local", "sandbox"]).default("local") }).loose().parse(data.dsh ?? {}).execution;
+  return z17.object({ execution: z17.enum(["local", "sandbox"]).default("local") }).loose().parse(data.dsh ?? {}).execution;
 }
-var conditions2 = (value) => z16.array(z16.object({ variable_selector: selector }).loose()).parse(value ?? []).map((item) => item.variable_selector);
+var conditions2 = (value) => z17.array(z17.object({ variable_selector: selector }).loose()).parse(value ?? []).map((item) => item.variable_selector);
 var native = (outputs, references = none) => ({ services: [], recoverable: false, outputs, references, placement: anywhere });
 function workflowVision(data) {
-  const vision2 = z16.object({
-    enabled: z16.boolean(),
-    configs: z16.object({ variable_selector: z16.array(z16.string()).nullish() }).loose().nullish()
+  const vision2 = z17.object({
+    enabled: z17.boolean(),
+    configs: z17.object({ variable_selector: z17.array(z17.string()).nullish() }).loose().nullish()
   }).loose().optional().parse(data.vision);
   return vision2?.enabled ? vision2.configs?.variable_selector ?? [] : void 0;
 }
@@ -2805,28 +2906,28 @@ var workflowNodes = {
   // Dify's Answer node of chatflows: a template whose text is the reply.
   "answer": native(fields(["answer", "files"]), (data) => workflowTextReferences(data.answer)),
   "template-transform": native(fields(["output"]), (data) => mappings2(data.variables)),
-  "if-else": native(fields(["result", "selected_case_id"]), (data) => z16.array(z16.object({ conditions: z16.unknown() }).loose()).parse(data.cases).flatMap((item) => conditions2(item.conditions))),
-  "iteration": native(fields(["output"]), (data) => [z16.array(z16.string()).parse(data.iterator_selector)]),
+  "if-else": native(fields(["result", "selected_case_id"]), (data) => z17.array(z17.object({ conditions: z17.unknown() }).loose()).parse(data.cases).flatMap((item) => conditions2(item.conditions))),
+  "iteration": native(fields(["output"]), (data) => [z17.array(z17.string()).parse(data.iterator_selector)]),
   "iteration-start": native(none),
-  "loop": native((data) => z16.array(z16.object({ label: z16.string() }).loose()).parse(data.loop_variables ?? []).map((item) => item.label), (data) => [
-    ...z16.array(z16.object({ value_type: z16.string(), value: z16.unknown() }).loose()).parse(data.loop_variables ?? []).flatMap((item) => item.value_type === "variable" ? [selector.parse(item.value)] : []),
+  "loop": native((data) => z17.array(z17.object({ label: z17.string() }).loose()).parse(data.loop_variables ?? []).map((item) => item.label), (data) => [
+    ...z17.array(z17.object({ value_type: z17.string(), value: z17.unknown() }).loose()).parse(data.loop_variables ?? []).flatMap((item) => item.value_type === "variable" ? [selector.parse(item.value)] : []),
     ...conditions2(data.break_conditions)
   ]),
   "loop-start": native(none),
   "loop-end": native(none),
   "variable-aggregator": native((data) => {
-    const advanced = z16.object({ group_enabled: z16.boolean(), groups: z16.array(z16.object({ group_name: z16.string() }).loose()) }).loose().optional().parse(data.advanced_settings);
+    const advanced = z17.object({ group_enabled: z17.boolean(), groups: z17.array(z17.object({ group_name: z17.string() }).loose()) }).loose().optional().parse(data.advanced_settings);
     return advanced?.group_enabled ? advanced.groups.map((group) => group.group_name) : ["output"];
   }, (data) => {
-    const advanced = z16.object({ group_enabled: z16.boolean(), groups: z16.array(z16.object({ variables: z16.array(selector) }).loose()) }).loose().optional().parse(data.advanced_settings);
-    return advanced?.group_enabled ? advanced.groups.flatMap((group) => group.variables) : z16.array(selector).parse(data.variables ?? []);
+    const advanced = z17.object({ group_enabled: z17.boolean(), groups: z17.array(z17.object({ variables: z17.array(selector) }).loose()) }).loose().optional().parse(data.advanced_settings);
+    return advanced?.group_enabled ? advanced.groups.flatMap((group) => group.variables) : z17.array(selector).parse(data.variables ?? []);
   }),
-  "assigner": native(none, (data) => z16.array(z16.object({ variable_selector: selector, input_type: z16.string(), value: z16.unknown() }).loose()).parse(data.items).flatMap((item) => [item.variable_selector, ...item.input_type === "variable" ? [selector.parse(item.value)] : []])),
+  "assigner": native(none, (data) => z17.array(z17.object({ variable_selector: selector, input_type: z17.string(), value: z17.unknown() }).loose()).parse(data.items).flatMap((item) => [item.variable_selector, ...item.input_type === "variable" ? [selector.parse(item.value)] : []])),
   "code": {
     services: ["code"],
     recoverable: true,
     placement: (data) => workflowCodeEnvironment(data) === "sandbox" ? "platform" : "local",
-    outputs: (data) => [.../* @__PURE__ */ new Set([...Object.keys(z16.record(z16.string(), z16.unknown()).parse(data.outputs)), "files", "images"])],
+    outputs: (data) => [.../* @__PURE__ */ new Set([...Object.keys(z17.record(z17.string(), z17.unknown()).parse(data.outputs)), "files", "images"])],
     references: (data) => mappings2(data.variables)
   },
   "llm": {
@@ -2835,15 +2936,15 @@ var workflowNodes = {
     placement: anywhere,
     outputs: (data) => ["text", "reasoning_content", "usage", ...data.structured_output_enabled === true ? ["structured_output"] : []],
     references: (data) => {
-      const prompts = z16.union([
-        z16.array(z16.object({ text: z16.string().optional(), jinja2_text: z16.string().nullish() }).loose()),
-        z16.object({ text: z16.string().optional() }).loose()
+      const prompts = z17.union([
+        z17.array(z17.object({ text: z17.string().optional(), jinja2_text: z17.string().nullish() }).loose()),
+        z17.object({ text: z17.string().optional() }).loose()
       ]).parse(data.prompt_template);
-      const context = z16.object({ enabled: z16.boolean(), variable_selector: z16.array(z16.string()).nullish() }).loose().optional().parse(data.context);
-      const memory = z16.object({ query_prompt_template: z16.string().nullish() }).loose().nullish().parse(data.memory);
+      const context = z17.object({ enabled: z17.boolean(), variable_selector: z17.array(z17.string()).nullish() }).loose().optional().parse(data.context);
+      const memory = z17.object({ query_prompt_template: z17.string().nullish() }).loose().nullish().parse(data.memory);
       return [
         ...workflowTextReferences(...[prompts].flat().map((prompt) => prompt.text), memory?.query_prompt_template),
-        ...mappings2(z16.object({ jinja2_variables: z16.unknown() }).loose().optional().parse(data.prompt_config)?.jinja2_variables),
+        ...mappings2(z17.object({ jinja2_variables: z17.unknown() }).loose().optional().parse(data.prompt_config)?.jinja2_variables),
         ...context?.enabled && context.variable_selector?.length ? [context.variable_selector] : [],
         ...workflowVision(data)?.length ? [workflowVision(data)] : []
       ];
@@ -2864,8 +2965,8 @@ var workflowNodes = {
     placement: anywhere,
     outputs: fields(["result", "context", "sources", "diagnostics"]),
     references: (data) => {
-      const query2 = z16.array(z16.string()).optional().parse(data.query_variable_selector) ?? [];
-      const values = z16.object({ conditions: z16.array(z16.object({ value: z16.unknown() }).loose()).nullish() }).loose().nullish().parse(data.metadata_filtering_conditions)?.conditions?.flatMap((item) => [item.value].flat()) ?? [];
+      const query2 = z17.array(z17.string()).optional().parse(data.query_variable_selector) ?? [];
+      const values = z17.object({ conditions: z17.array(z17.object({ value: z17.unknown() }).loose()).nullish() }).loose().nullish().parse(data.metadata_filtering_conditions)?.conditions?.flatMap((item) => [item.value].flat()) ?? [];
       return [...query2.length ? [selector.parse(query2)] : [], ...workflowTextReferences(...values.filter((value) => typeof value === "string"))];
     }
   },
@@ -2875,10 +2976,10 @@ var workflowNodes = {
     placement: anywhere,
     outputs: fields(["body", "status_code", "headers", "files"]),
     references: (data) => {
-      const field = z16.object({ value: z16.string().optional(), file: z16.array(z16.string()).optional() }).loose();
-      const body = z16.object({ data: z16.union([z16.string(), z16.array(field)]) }).loose().optional().parse(data.body);
+      const field = z17.object({ value: z17.string().optional(), file: z17.array(z17.string()).optional() }).loose();
+      const body = z17.object({ data: z17.union([z17.string(), z17.array(field)]) }).loose().optional().parse(data.body);
       const items = typeof body?.data === "string" ? [{ value: body.data }] : body?.data ?? [];
-      const key2 = z16.object({ config: z16.object({ api_key: z16.string() }).loose().nullish() }).loose().optional().parse(data.authorization)?.config?.api_key;
+      const key2 = z17.object({ config: z17.object({ api_key: z17.string() }).loose().nullish() }).loose().optional().parse(data.authorization)?.config?.api_key;
       return [
         ...workflowTextReferences(data.url, data.headers, data.params, key2, ...items.map((item) => item.value)),
         ...items.flatMap((item) => item.file?.length ? [item.file] : [])
@@ -2892,8 +2993,8 @@ var workflowNodes = {
     references: (data) => mappings2(data.variables),
     placement: (data) => {
       if (environment(data) === "platform") return "platform";
-      const tools = z16.record(z16.string(), z16.boolean()).optional().parse(data.local_tools);
-      const skills = z16.object({ skill: z16.array(z16.string()) }).loose().parse(data.resources).skill;
+      const tools = z17.record(z17.string(), z17.boolean()).optional().parse(data.local_tools);
+      const skills = z17.object({ skill: z17.array(z17.string()) }).loose().parse(data.resources).skill;
       return skills.length || tools?.terminal || tools?.edit || tools?.view_image || tools?.read_file ? "local" : "any";
     }
   }
@@ -2903,33 +3004,33 @@ function workflowNode(type) {
 }
 
 // src/runtime/workflow-graph.ts
-var node = z17.object({
-  id: z17.string().min(1),
-  data: z17.object({ type: z17.string(), title: z17.string().max(200).optional() }).loose()
+var node = z18.object({
+  id: z18.string().min(1),
+  data: z18.object({ type: z18.string(), title: z18.string().max(200).optional() }).loose()
 }).loose();
 var VALUE_TYPES2 = ["string", "number", "boolean", "object", "array[string]", "array[number]", "array[object]", "array[boolean]"];
-var conversationVariable = z17.object({
-  name: z17.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(255),
-  value_type: z17.enum(VALUE_TYPES2),
-  value: z17.json().optional()
+var conversationVariable = z18.object({
+  name: z18.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(255),
+  value_type: z18.enum(VALUE_TYPES2),
+  value: z18.json().optional()
 }).loose();
-var schema = z17.object({
-  kind: z17.literal("app"),
-  version: z17.literal("0.7.0"),
-  app: z17.object({ mode: z17.enum(["workflow", "advanced-chat"]) }),
-  workflow: z17.object({
-    features: z17.object({ retriever_resource: z17.object({ enabled: z17.boolean().optional() }).nullish() }).nullish(),
-    conversation_variables: z17.array(conversationVariable).max(100).optional(),
-    graph: z17.object({
-      nodes: z17.array(node).min(2).max(100),
-      edges: z17.array(z17.object({ source: z17.string(), target: z17.string(), sourceHandle: z17.string().nullish() }).loose()).max(100)
+var schema = z18.object({
+  kind: z18.literal("app"),
+  version: z18.literal("0.7.0"),
+  app: z18.object({ mode: z18.enum(["workflow", "advanced-chat"]) }),
+  workflow: z18.object({
+    features: z18.object({ retriever_resource: z18.object({ enabled: z18.boolean().optional() }).nullish() }).nullish(),
+    conversation_variables: z18.array(conversationVariable).max(100).optional(),
+    graph: z18.object({
+      nodes: z18.array(node).min(2).max(100),
+      edges: z18.array(z18.object({ source: z18.string(), target: z18.string(), sourceHandle: z18.string().nullish() }).loose()).max(100)
     })
   })
 });
 function bindAgentText(item) {
   const data = item.data;
   if (data.type !== "dsh-agent") return;
-  const bindings2 = z17.array(z17.object({ variable: z17.string(), value_selector: z17.array(z17.string()) }).loose()).parse(data.variables ?? []);
+  const bindings2 = z18.array(z18.object({ variable: z18.string(), value_selector: z18.array(z18.string()) }).loose()).parse(data.variables ?? []);
   const selectors2 = new Set(bindings2.map((binding) => binding.value_selector.join(".")));
   for (const selector2 of workflowTextReferences(data.task, data.instructions)) {
     const path = selector2.join(".");
@@ -2948,7 +3049,7 @@ function ownerOf2(item) {
   return typeof owner2 === "string" ? owner2 : void 0;
 }
 var CONTAINERS = { "iteration": "iteration-start", "loop": "loop-start" };
-var COMPARISONS = z17.enum([
+var COMPARISONS = z18.enum([
   "contains",
   "not contains",
   "start with",
@@ -2971,13 +3072,13 @@ var COMPARISONS = z17.enum([
   "exists",
   "not exists"
 ]);
-var conditionSchema = z17.array(z17.object({
-  variable_selector: z17.array(z17.string()).min(2),
+var conditionSchema = z18.array(z18.object({
+  variable_selector: z18.array(z18.string()).min(2),
   comparison_operator: COMPARISONS,
-  value: z17.union([z17.string(), z17.array(z17.string()), z17.boolean(), z17.number(), z17.null()]).optional()
+  value: z18.union([z18.string(), z18.array(z18.string()), z18.boolean(), z18.number(), z18.null()]).optional()
 }).loose());
-var WRITE_MODES = z17.enum(["over-write", "clear", "append", "extend", "set", "+=", "-=", "*=", "/=", "remove-first", "remove-last"]);
-var HTTP_METHODS = z17.enum(["get", "post", "put", "patch", "delete", "head"]);
+var WRITE_MODES = z18.enum(["over-write", "clear", "append", "extend", "set", "+=", "-=", "*=", "/=", "remove-first", "remove-last"]);
+var HTTP_METHODS = z18.enum(["get", "post", "put", "patch", "delete", "head"]);
 function activationProof(routes) {
   const interned = /* @__PURE__ */ new Map();
   const intern = (key2, value) => {
@@ -3035,7 +3136,7 @@ function activationProof(routes) {
   };
 }
 function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { iterationItems: 1e3, iterationDepth: 3, parallelism: 4 }) {
-  const document = parseDocument4(z17.string().max(2 * 1024 * 1024).parse(content), { uniqueKeys: true });
+  const document = parseDocument4(z18.string().max(2 * 1024 * 1024).parse(content), { uniqueKeys: true });
   if (document.errors.length) throw new Error("Invalid workflow YAML");
   const parsed = schema.parse(document.toJS({ maxAliasCount: 0 }));
   const saved = parsed.workflow.graph, chat = parsed.app.mode === "advanced-chat";
@@ -3078,7 +3179,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
     const degrees = new Map(nodes.map((item) => [item.id, localIncoming(item.id).length]));
     const order = [];
     const routeChoices = new Map(nodes.filter((item) => item.data.type === "if-else" || item.data.error_strategy === "fail-branch").map((item) => {
-      const cases = z17.array(z17.object({ case_id: z17.string() })).safeParse(item.data.cases);
+      const cases = z18.array(z18.object({ case_id: z18.string() })).safeParse(item.data.cases);
       return [item.id, item.data.error_strategy === "fail-branch" ? ["source", "fail-branch"] : cases.success ? [...cases.data.map((value) => value.case_id), "false"] : []];
     }));
     const proof = activationProof(routeChoices);
@@ -3117,7 +3218,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
       if (item.id === entry ? localIncoming(item.id).length : !localIncoming(item.id).length) errors.push(`${item.id}: invalid incoming connections`);
       const edges = localOutgoing(item.id);
       if (item.data.type === "if-else") {
-        const cases = z17.array(z17.object({ case_id: z17.string() })).safeParse(item.data.cases);
+        const cases = z18.array(z18.object({ case_id: z18.string() })).safeParse(item.data.cases);
         const handles = cases.success ? [...cases.data.map((value) => value.case_id), "false"] : [];
         if (new Set(handles).size !== handles.length || edges.length !== handles.length || handles.some((handle) => edges.filter((edge) => edge.sourceHandle === handle).length !== 1)) {
           errors.push(`${item.id}: each condition case and false route requires exactly one connection`);
@@ -3158,7 +3259,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
     owners.set(item.id, chain);
     if (chain.size + (item.data.type in CONTAINERS ? 1 : 0) > limits.iterationDepth) errors.push(`${item.id}: container nesting exceeds limit`);
   }
-  const loopLabels = (id3) => z17.array(z17.object({ label: z17.string() }).loose()).catch([]).parse(byId.get(id3)?.data.loop_variables ?? []).map((item) => item.label);
+  const loopLabels = (id3) => z18.array(z18.object({ label: z18.string() }).loose()).catch([]).parse(byId.get(id3)?.data.loop_variables ?? []).map((item) => item.label);
   const containerFields = (id3) => byId.get(id3)?.data.type === "iteration" ? ["item", "index", "total"] : loopLabels(id3);
   const containers = graph.nodes.filter((item) => item.data.type in CONTAINERS).sort((a, b) => (owners.get(a.id)?.size ?? 0) - (owners.get(b.id)?.size ?? 0));
   for (const container of containers) {
@@ -3172,7 +3273,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
       fieldRoutes.get(container.id),
       iteration
     );
-    const output = z17.array(z17.string()).safeParse(container.data.output_selector);
+    const output = z18.array(z18.string()).safeParse(container.data.output_selector);
     if (iteration && terminal && output.success) {
       const producer = output.data[0];
       if (!guaranteed.get(terminal.id)?.has(producer)) errors.push(`${container.id}: iteration output must run on every branch`);
@@ -3197,7 +3298,7 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
     if (!fields2.includes(field)) throw new Error(`Unknown upstream output: ${selector2.join(".")}`);
   };
   const namedMappings = (value) => {
-    const mappings3 = z17.array(z17.object({ variable: z17.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/) }).loose()).parse(value ?? []);
+    const mappings3 = z18.array(z18.object({ variable: z18.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/) }).loose()).parse(value ?? []);
     if (new Set(mappings3.map((item) => item.variable)).size !== mappings3.length) throw new Error("Duplicate variable names");
     return mappings3;
   };
@@ -3210,27 +3311,27 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
   for (const item of graph.nodes) {
     try {
       const data = item.data;
-      const definition2 = workflowNode(data.type);
-      if (purpose !== "save" && !definition2) throw new Error(`Unsupported node type: ${data.type}`);
+      const definition3 = workflowNode(data.type);
+      if (purpose !== "save" && !definition3) throw new Error(`Unsupported node type: ${data.type}`);
       if (data.retry_config !== void 0) workflowRetrySchema.parse(data.retry_config);
       const strategy = data.error_strategy === "none" ? void 0 : data.error_strategy ?? void 0;
       if (strategy !== void 0) {
-        z17.enum(["fail-branch", "default-value"]).parse(strategy);
-        if (strategy === "default-value") z17.array(z17.object({ key: z17.string(), type: z17.string(), value: z17.unknown() })).min(1).parse(data.default_value);
+        z18.enum(["fail-branch", "default-value"]).parse(strategy);
+        if (strategy === "default-value") z18.array(z18.object({ key: z18.string(), type: z18.string(), value: z18.unknown() })).min(1).parse(data.default_value);
       }
-      if ((data.retry_config || strategy) && !definition2?.recoverable) throw new Error("Retry and error routes require a code, HTTP, LLM or Agent node");
+      if ((data.retry_config || strategy) && !definition3?.recoverable) throw new Error("Retry and error routes require a code, HTTP, LLM or Agent node");
       if (["dsh-agent", "llm"].includes(data.type) && !agentNodeSchema.shape.model.safeParse(data.model).success) {
         throw new Error("Select a model for this node before saving or running");
       }
       switch (data.type) {
         case "start":
         case "dsh-inputs": {
-          const fields2 = z17.array(z17.object({
-            variable: z17.string().min(1),
-            type: z17.enum(["text-input", "paragraph", "select", "number", "checkbox", "array", "file", "file-list", "json_object"]),
-            required: z17.boolean().optional(),
-            document_parser: z17.never().optional(),
-            dsh: z17.object({ document_parser: z17.enum(["anydoc", "mineru", "none"]).optional() }).loose().optional()
+          const fields2 = z18.array(z18.object({
+            variable: z18.string().min(1),
+            type: z18.enum(["text-input", "paragraph", "select", "number", "checkbox", "array", "file", "file-list", "json_object"]),
+            required: z18.boolean().optional(),
+            document_parser: z18.never().optional(),
+            dsh: z18.object({ document_parser: z18.enum(["anydoc", "mineru", "none"]).optional() }).loose().optional()
           }).loose()).parse(data.variables);
           if (new Set(fields2.map((field) => field.variable)).size !== fields2.length) throw new Error("Duplicate input names");
           for (const field of fields2) {
@@ -3241,15 +3342,15 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
             const value = (supplied ? inputs[field.variable] : void 0) ?? field.default;
             if (value == null && (!field.required || purpose === "save")) continue;
             if (field.type === "file-list" || field.type === "file") {
-              const file = z17.object({ name: z17.string(), size: z17.number().int().min(0), path: z17.string().regex(/^(attachments|inputs)\//) }).loose();
-              const files = field.type === "file" ? value === void 0 || value === null ? [] : [file.parse(value)] : z17.array(file).parse(value ?? []);
+              const file = z18.object({ name: z18.string(), size: z18.number().int().min(0), path: z18.string().regex(/^(attachments|inputs)\//) }).loose();
+              const files = field.type === "file" ? value === void 0 || value === null ? [] : [file.parse(value)] : z18.array(file).parse(value ?? []);
               if (field.required && !files.length) throw new Error(`Files are required: ${field.variable}`);
               checkWorkflowFiles(workflowFileSettings.parse(field), files.map((item2) => item2.name));
-            } else if (field.type === "json_object") z17.record(z17.string(), z17.json()).parse(value);
-            else if (field.type === "number") z17.number().parse(value);
-            else if (field.type === "checkbox") z17.boolean().parse(value);
-            else if (field.type === "array") z17.array(z17.json()).max(limits.iterationItems).parse(value);
-            else z17.string().parse(value);
+            } else if (field.type === "json_object") z18.record(z18.string(), z18.json()).parse(value);
+            else if (field.type === "number") z18.number().parse(value);
+            else if (field.type === "checkbox") z18.boolean().parse(value);
+            else if (field.type === "array") z18.array(z18.json()).max(limits.iterationItems).parse(value);
+            else z18.string().parse(value);
           }
           continue;
         }
@@ -3260,14 +3361,14 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
           childStart(item, "loop");
           continue;
         case "iteration": {
-          const config = z17.object({
-            start_node_id: z17.string().min(1),
-            iterator_selector: z17.array(z17.string()).min(2),
-            output_selector: z17.array(z17.string()).min(2),
-            is_parallel: z17.boolean().optional(),
-            parallel_nums: z17.number().int().positive().optional(),
-            flatten_output: z17.boolean().optional(),
-            error_handle_mode: z17.enum(["terminated", "remove-abnormal-output"]).optional()
+          const config = z18.object({
+            start_node_id: z18.string().min(1),
+            iterator_selector: z18.array(z18.string()).min(2),
+            output_selector: z18.array(z18.string()).min(2),
+            is_parallel: z18.boolean().optional(),
+            parallel_nums: z18.number().int().positive().optional(),
+            flatten_output: z18.boolean().optional(),
+            error_handle_mode: z18.enum(["terminated", "remove-abnormal-output"]).optional()
           }).parse(data);
           if (config.is_parallel && (config.parallel_nums === void 0 || config.parallel_nums > limits.parallelism)) {
             throw new Error("Parallel iteration concurrency must be explicit and within the configured limit");
@@ -3288,17 +3389,17 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
           continue;
         }
         case "loop": {
-          const config = z17.object({
-            start_node_id: z17.string().min(1),
-            loop_count: z17.number().int().min(1).max(limits.iterationItems),
-            logical_operator: z17.enum(["and", "or"]).optional(),
+          const config = z18.object({
+            start_node_id: z18.string().min(1),
+            loop_count: z18.number().int().min(1).max(limits.iterationItems),
+            logical_operator: z18.enum(["and", "or"]).optional(),
             break_conditions: conditionSchema.optional(),
-            error_handle_mode: z17.enum(["terminated", "continue-on-error"]).optional(),
-            loop_variables: z17.array(z17.object({
-              label: z17.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
-              var_type: z17.enum(VALUE_TYPES2),
-              value_type: z17.enum(["variable", "constant"]),
-              value: z17.unknown()
+            error_handle_mode: z18.enum(["terminated", "continue-on-error"]).optional(),
+            loop_variables: z18.array(z18.object({
+              label: z18.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+              var_type: z18.enum(VALUE_TYPES2),
+              value_type: z18.enum(["variable", "constant"]),
+              value: z18.unknown()
             }).loose()).optional()
           }).parse(data);
           const child = byId.get(config.start_node_id);
@@ -3311,16 +3412,16 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
           if (![...owners.get(item.id) ?? []].some((owner2) => byId.get(owner2)?.data.type === "loop")) throw new Error("Loop end must be inside a loop");
           break;
         case "if-else":
-          z17.array(z17.object({ case_id: z17.string().min(1), logical_operator: z17.enum(["and", "or"]), conditions: conditionSchema })).min(1).parse(data.cases);
+          z18.array(z18.object({ case_id: z18.string().min(1), logical_operator: z18.enum(["and", "or"]), conditions: conditionSchema })).min(1).parse(data.cases);
           break;
         case "variable-aggregator": {
-          const config = z17.object({
-            output_type: z17.string(),
-            variables: z17.array(z17.array(z17.string()).min(2)),
-            advanced_settings: z17.object({ group_enabled: z17.boolean(), groups: z17.array(z17.object({
-              group_name: z17.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
-              output_type: z17.string(),
-              variables: z17.array(z17.array(z17.string()).min(2)).min(1)
+          const config = z18.object({
+            output_type: z18.string(),
+            variables: z18.array(z18.array(z18.string()).min(2)),
+            advanced_settings: z18.object({ group_enabled: z18.boolean(), groups: z18.array(z18.object({
+              group_name: z18.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+              output_type: z18.string(),
+              variables: z18.array(z18.array(z18.string()).min(2)).min(1)
             }).loose()) }).loose().nullish()
           }).loose().parse(data);
           if (config.advanced_settings?.group_enabled) {
@@ -3330,11 +3431,11 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
           break;
         }
         case "assigner":
-          for (const assignment of z17.array(z17.object({
-            variable_selector: z17.array(z17.string()).min(2),
-            input_type: z17.enum(["variable", "constant"]),
+          for (const assignment of z18.array(z18.object({
+            variable_selector: z18.array(z18.string()).min(2),
+            input_type: z18.enum(["variable", "constant"]),
             operation: WRITE_MODES,
-            value: z17.unknown()
+            value: z18.unknown()
           }).loose()).min(1).parse(data.items)) {
             const [target = "", label = ""] = assignment.variable_selector;
             if (chat && target === "conversation") continue;
@@ -3349,67 +3450,67 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
           break;
         case "answer":
           if (!chat) throw new Error("Answer nodes belong to chatflows");
-          if (!z17.string().parse(data.answer).trim()) throw new Error("Write the answer");
+          if (!z18.string().parse(data.answer).trim()) throw new Error("Write the answer");
           break;
         case "template-transform":
-          z17.string().min(1).parse(data.template);
+          z18.string().min(1).parse(data.template);
           namedMappings(data.variables);
           break;
         case "code": {
-          z17.enum(["python3", "javascript"]).parse(data.code_language);
-          const code = z17.string().min(1).parse(data.code);
+          z18.enum(["python3", "javascript"]).parse(data.code_language);
+          const code = z18.string().min(1).parse(data.code);
           if (data.code_language === "javascript") new Script(code);
           namedMappings(data.variables);
           if (workflowCodeEnvironment(data) === "local" && purpose !== "save" && !allowLocal) throw new Error("Local code requires explicit confirmation");
-          if (!Object.keys(z17.record(z17.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z17.unknown()).parse(data.outputs)).length) throw new Error("Declare at least one code output");
-          z17.record(z17.string(), z17.object({ type: z17.enum(VALUE_TYPES2) }).loose()).parse(data.outputs);
+          if (!Object.keys(z18.record(z18.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z18.unknown()).parse(data.outputs)).length) throw new Error("Declare at least one code output");
+          z18.record(z18.string(), z18.object({ type: z18.enum(VALUE_TYPES2) }).loose()).parse(data.outputs);
           break;
         }
         case "llm":
-          z17.union([z17.array(z17.object({
-            role: z17.enum(["system", "user", "assistant"]),
-            text: z17.string(),
-            edition_type: z17.enum(["basic", "jinja2"]).optional()
-          }).loose()).min(1), z17.object({ text: z17.string() }).loose()]).parse(data.prompt_template);
+          z18.union([z18.array(z18.object({
+            role: z18.enum(["system", "user", "assistant"]),
+            text: z18.string(),
+            edition_type: z18.enum(["basic", "jinja2"]).optional()
+          }).loose()).min(1), z18.object({ text: z18.string() }).loose()]).parse(data.prompt_template);
           if (data.memory && !chat) throw new Error("Conversation memory is available in chatflows");
-          z17.object({
-            window: z17.object({ enabled: z17.boolean(), size: z17.number().int().min(1).max(500).nullish() }).loose(),
-            query_prompt_template: z17.string().nullish()
+          z18.object({
+            window: z18.object({ enabled: z18.boolean(), size: z18.number().int().min(1).max(500).nullish() }).loose(),
+            query_prompt_template: z18.string().nullish()
           }).loose().nullish().parse(data.memory);
           {
             const vision2 = workflowVision(data);
             if (vision2 && vision2.length < 2) throw new Error("Choose the file variable the model sees");
           }
           if (data.structured_output_enabled === true) {
-            z17.object({ schema: z17.object({ type: z17.literal("object"), properties: z17.record(z17.string(), z17.unknown()) }).loose() }).loose().parse(data.structured_output);
+            z18.object({ schema: z18.object({ type: z18.literal("object"), properties: z18.record(z18.string(), z18.unknown()) }).loose() }).loose().parse(data.structured_output);
           }
           break;
         case "http-request": {
-          z17.string().transform((method) => method.toLowerCase()).pipe(HTTP_METHODS).parse(data.method);
-          z17.string().min(1).parse(data.url);
-          const body = z17.object({
-            type: z17.enum(["none", "form-data", "x-www-form-urlencoded", "raw-text", "json", "binary"]),
-            data: z17.union([z17.string(), z17.array(z17.object({ type: z17.enum(["text", "file"]).optional() }).loose())]).optional()
+          z18.string().transform((method) => method.toLowerCase()).pipe(HTTP_METHODS).parse(data.method);
+          z18.string().min(1).parse(data.url);
+          const body = z18.object({
+            type: z18.enum(["none", "form-data", "x-www-form-urlencoded", "raw-text", "json", "binary"]),
+            data: z18.union([z18.string(), z18.array(z18.object({ type: z18.enum(["text", "file"]).optional() }).loose())]).optional()
           }).loose().optional().parse(data.body);
           if (body?.type === "binary" || Array.isArray(body?.data) && body.data.some((field) => field.type === "file")) {
             throw new Error("Sending files arrives with workflow files");
           }
-          const authorization = z17.object({ type: z17.enum(["no-auth", "api-key"]), config: z17.object({
-            type: z17.enum(["basic", "bearer", "custom"]),
-            api_key: z17.string(),
-            header: z17.string().nullish()
+          const authorization = z18.object({ type: z18.enum(["no-auth", "api-key"]), config: z18.object({
+            type: z18.enum(["basic", "bearer", "custom"]),
+            api_key: z18.string(),
+            header: z18.string().nullish()
           }).loose().nullish() }).loose().optional().parse(data.authorization);
           if (authorization?.type === "api-key" && !authorization.config?.api_key) throw new Error("Enter the API key, preferably as a secret environment variable");
           if (data.ssl_verify === false) throw new Error("Certificate verification cannot be disabled");
           break;
         }
         case "document-extractor":
-          z17.array(z17.string()).min(2).parse(data.variable_selector);
+          z18.array(z18.string()).min(2).parse(data.variable_selector);
           break;
         case "knowledge-retrieval":
           if (purpose !== "save") {
-            z17.array(z17.string()).min(2, "Knowledge retrieval needs a query variable").parse(data.query_variable_selector ?? []);
-            z17.array(z17.string().regex(/^\d{1,18}$/, "Choose platform knowledge bases for knowledge retrieval")).min(1, "Choose platform knowledge bases for knowledge retrieval").max(50).parse(data.dataset_ids ?? []);
+            z18.array(z18.string()).min(2, "Knowledge retrieval needs a query variable").parse(data.query_variable_selector ?? []);
+            z18.array(z18.string().regex(/^\d{1,18}$/, "Choose platform knowledge bases for knowledge retrieval")).min(1, "Choose platform knowledge bases for knowledge retrieval").max(50).parse(data.dataset_ids ?? []);
           }
           break;
         case "dsh-agent": {
@@ -3423,13 +3524,13 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
             agentNodeSchema.shape.local_tools.parse(data.local_tools);
           }
           const agent = purpose !== "save" ? agentNodeSchema.parse(data) : void 0;
-          if (agent && !allowLocal && definition2?.placement(data) === "local") throw new Error("Local Agent requires explicit confirmation");
+          if (agent && !allowLocal && definition3?.placement(data) === "local") throw new Error("Local Agent requires explicit confirmation");
           if (purpose === "run" && agent && agent.execution.environment === "sandbox" && agent.resources.skill.some((key2) => !agent.skill_assets?.[key2])) throw new Error("Upload selected remote skills before running");
           break;
         }
       }
       if (data.type === "dsh-agent") bindAgentText(item);
-      for (const selector2 of definition2?.references(data) ?? []) reference2(item, selector2);
+      for (const selector2 of definition3?.references(data) ?? []) reference2(item, selector2);
     } catch (error) {
       errors.push(`${item.data.title || item.id}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -3439,15 +3540,15 @@ function workflowGraph(content, inputs, allowLocal, purpose = "run", limits = { 
 }
 var NOT_SINGLE_STEP = /* @__PURE__ */ new Set(["start", "dsh-inputs", "end", "answer", "iteration", "iteration-start", "loop", "loop-start", "loop-end"]);
 function workflowNodeGraph(content, nodeId, allowLocal) {
-  const document = parseDocument4(z17.string().max(2 * 1024 * 1024).parse(content), { uniqueKeys: true });
+  const document = parseDocument4(z18.string().max(2 * 1024 * 1024).parse(content), { uniqueKeys: true });
   if (document.errors.length) throw new Error("Invalid workflow YAML");
   const item = schema.parse(document.toJS({ maxAliasCount: 0 })).workflow.graph.nodes.find((candidate) => candidate.id === nodeId);
   if (!item) throw new PlatformError(404, "The node is not in this workflow", "WORKFLOW_INVALID");
-  const definition2 = workflowNode(item.data.type);
-  if (!definition2 || NOT_SINGLE_STEP.has(item.data.type)) {
+  const definition3 = workflowNode(item.data.type);
+  if (!definition3 || NOT_SINGLE_STEP.has(item.data.type)) {
     throw new PlatformError(422, `${item.data.type} nodes run only as part of the whole workflow`, "WORKFLOW_INVALID");
   }
-  if (definition2.placement(item.data) === "local" && !allowLocal) throw new PlatformError(422, "Local execution requires explicit confirmation", "WORKFLOW_INVALID");
+  if (definition3.placement(item.data) === "local" && !allowLocal) throw new PlatformError(422, "Local execution requires explicit confirmation", "WORKFLOW_INVALID");
   bindAgentText(item);
   return { nodes: [item], edges: [] };
 }
@@ -3501,22 +3602,22 @@ function answerMemory(text3, knowledge) {
 // src/runtime/debug.js
 import { dirname as dirname3 } from "node:path";
 import { randomUUID as randomUUID9 } from "node:crypto";
-import { z as z30 } from "zod";
+import { z as z31 } from "zod";
 
 // src/runtime/http.js
 import Ajv from "ajv";
-import { z as z18 } from "zod";
-var strings = z18.record(z18.string(), z18.string()).default({});
-var definition = z18.strictObject({
-  name: z18.string().min(1).max(120),
-  description: z18.string().max(4e3),
-  input_schema: z18.object({ type: z18.literal("object") }).loose(),
-  request: z18.strictObject({
-    url: z18.url(),
-    method: z18.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
+import { z as z19 } from "zod";
+var strings = z19.record(z19.string(), z19.string()).default({});
+var definition2 = z19.strictObject({
+  name: z19.string().min(1).max(120),
+  description: z19.string().max(4e3),
+  input_schema: z19.object({ type: z19.literal("object") }).loose(),
+  request: z19.strictObject({
+    url: z19.url(),
+    method: z19.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
     headers: strings,
     query: strings,
-    body: z18.json().optional()
+    body: z19.json().optional()
   })
 });
 var placeholder = /\{\{([a-zA-Z_]\w*)\}\}/g;
@@ -3525,7 +3626,7 @@ function destination(value) {
   if (url.protocol !== "https:" || url.username || url.password || url.hash) throw new Error("\u9884\u89C8\u4EC5\u652F\u6301\u4E0D\u542B\u767B\u5F55\u4FE1\u606F\u7684 HTTPS \u5730\u5740");
   return url;
 }
-async function request(url, method, headers, body, signal, timeoutMs, limit2) {
+async function request2(url, method, headers, body, signal, timeoutMs, limit2) {
   for (const [key2, value] of headers) {
     if (/auth|cookie|token|secret|credential|api[-_]key|^(host|content-length|connection|transfer-encoding)$/i.test(key2) || value.includes("${")) throw new Error("\u8BE5\u8BF7\u6C42\u5934\u4E0D\u80FD\u7528\u4E8E\u5DE5\u4F5C\u6D41\u9884\u89C8\uFF1A" + key2);
   }
@@ -3559,12 +3660,12 @@ async function httpNode(payload, signal, approve, limit2) {
   }
   const timeout = payload.timeout?.length ? Math.min(9e4, Math.max(1, ...payload.timeout) * 1e3) : 3e4;
   const body = payload.body ? Buffer.from(payload.body, "base64") : void 0;
-  const result = await request(url, payload.method, headers, body, signal, timeout, limit2);
+  const result = await request2(url, payload.method, headers, body, signal, timeout, limit2);
   return { status: result.status, headers: result.headers, body: result.bytes.toString("base64") };
 }
 function bindHttp(record4, name2, signal, limit2) {
   if (record4.kind !== "tool") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684 HTTP \u5DE5\u5177");
-  const spec = definition.parse(JSON.parse(record4.content));
+  const spec = definition2.parse(JSON.parse(record4.content));
   const options = spec.request;
   const base = destination(options.url);
   if (base.search || base.origin.includes("{{")) throw new Error("HTTP \u6A21\u677F\u4E0D\u80FD\u4FEE\u6539\u670D\u52A1\u5730\u5740\uFF0C\u67E5\u8BE2\u53C2\u6570\u8BF7\u4F7F\u7528 query");
@@ -3606,7 +3707,7 @@ function bindHttp(record4, name2, signal, limit2) {
       for (const [k, v] of Object.entries(options.headers)) headers.set(k, render2(v));
       const body = JSON.stringify(substitute2(options.body));
       if (body && !headers.has("content-type")) headers.set("Content-Type", "application/json");
-      const result = await request(url, options.method, headers, body, signal, 3e4, limit2);
+      const result = await request2(url, options.method, headers, body, signal, 3e4, limit2);
       return { structuredContent: { status: result.status, body: result.bytes.toString("utf8") } };
     }
   };
@@ -3618,23 +3719,23 @@ import { setTimeout as delay } from "node:timers/promises";
 
 // src/runtime/workflow-native-nodes.ts
 import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
-import { z as z20 } from "zod";
+import { z as z21 } from "zod";
 
 // src/runtime/workflow-native-nodes-host.ts
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
 
 // src/runtime/workflow-native-nodes-values.ts
-import { z as z19 } from "zod";
-var recordSchema = z19.record(z19.string(), z19.json());
+import { z as z20 } from "zod";
+var recordSchema = z20.record(z20.string(), z20.json());
 function nodeRecord(value) {
   return recordSchema.parse(value);
 }
 function nodeRecords(value) {
   return recordSchema.array().parse(value ?? []);
 }
-function selection(value) {
-  return z19.array(z19.string()).parse(value);
+function selection2(value) {
+  return z20.array(z20.string()).parse(value);
 }
 function display(value) {
   return value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
@@ -3653,7 +3754,7 @@ function dynamic(value, read) {
   return m ? read(m[1].split(".")) ?? null : substitute(value, read);
 }
 function mapped(value, read) {
-  return Object.fromEntries(nodeRecords(value).map((item) => [String(item.variable), read(selection(item.value_selector)) ?? null]));
+  return Object.fromEntries(nodeRecords(value).map((item) => [String(item.variable), read(selection2(item.value_selector)) ?? null]));
 }
 
 // src/runtime/workflow-native-nodes-host.ts
@@ -3755,7 +3856,7 @@ async function modelNode(nodeId, d, ctx) {
     }
     return fields3.context;
   };
-  const source = context.enabled ? promptRead(selection(context.variable_selector)) : null;
+  const source = context.enabled ? promptRead(selection2(context.variable_selector)) : null;
   const knowledge = Array.isArray(source) ? source.map((item) => typeof item === "object" && item && !Array.isArray(item) ? display(item.content) : display(item)).join("\n") : display(source);
   const prompts = nodeRecords(Array.isArray(d.prompt_template) ? d.prompt_template : [d.prompt_template]);
   const messages = [];
@@ -3930,7 +4031,7 @@ function contains(haystack, needle) {
   return typeof haystack === "string" ? haystack.includes(display(needle)) : Array.isArray(haystack) ? haystack.some((item) => isDeepStrictEqual2(item, needle)) : haystack !== null && typeof haystack === "object" && Object.hasOwn(haystack, String(needle));
 }
 function matches(item, read) {
-  const actual = read(selection(item.variable_selector));
+  const actual = read(selection2(item.variable_selector));
   let expected = dynamic(item.value ?? null, read);
   if (typeof actual === "boolean" && typeof expected === "string") {
     const parsed = JSON.parse(expected);
@@ -3990,8 +4091,8 @@ function nativeConditions(conditions3, logic, read) {
   return logic === "or" ? group.some((item) => matches(item, read)) : group.every((item) => matches(item, read));
 }
 function assign(item, ctx) {
-  const selector2 = selection(item.variable_selector), old = ctx.read(selector2);
-  const value = item.input_type === "variable" ? ctx.read(selection(item.value)) : item.value;
+  const selector2 = selection2(item.variable_selector), old = ctx.read(selector2);
+  const value = item.input_type === "variable" ? ctx.read(selection2(item.value)) : item.value;
   const array = () => {
     if (!Array.isArray(old)) throw new Error("Expected an array assignment target");
     return old;
@@ -4016,7 +4117,7 @@ function assign(item, ctx) {
       break;
     case "set":
     case "over-write":
-      next = typeof old === "number" ? Number(value) : typeof old === "boolean" && typeof value === "string" ? value === "true" : (Array.isArray(old) || old !== null && typeof old === "object") && typeof value === "string" ? z20.json().parse(JSON.parse(value)) : value ?? null;
+      next = typeof old === "number" ? Number(value) : typeof old === "boolean" && typeof value === "string" ? value === "true" : (Array.isArray(old) || old !== null && typeof old === "object") && typeof value === "string" ? z21.json().parse(JSON.parse(value)) : value ?? null;
       break;
     case "+=":
       next = Number(old) + Number(value);
@@ -4083,7 +4184,7 @@ async function executeNativeNode(node2, ctx) {
       for (const i of nodeRecords(d.items)) assign(i, ctx);
       return { outputs: {} };
     case "variable-aggregator": {
-      const first = (selectors2) => z20.array(z20.array(z20.string())).parse(selectors2).map((s) => read(s)).find((v) => v != null);
+      const first = (selectors2) => z21.array(z21.array(z21.string())).parse(selectors2).map((s) => read(s)).find((v) => v != null);
       const advanced = nodeRecord(d.advanced_settings ?? {});
       if (advanced.group_enabled) return { outputs: Object.fromEntries(nodeRecords(advanced.groups).map((g) => [String(g.group_name), { output: first(g.variables) ?? null }])) };
       return { outputs: { output: first(d.variables) ?? null } };
@@ -4110,18 +4211,18 @@ async function executeNativeNode(node2, ctx) {
       return { inputs, outputs: nodeRecord(await ctx.call("agent", { inputs }, (text3) => ctx.publicText(text3))) };
     }
     case "document-extractor": {
-      const raw = read(selection(d.variable_selector)), files = Array.isArray(raw) ? raw : [raw];
+      const raw = read(selection2(d.variable_selector)), files = Array.isArray(raw) ? raw : [raw];
       const result = nodeRecord(await ctx.call("document", { files: files.map((v) => nodeRecord(v)), parser: String(d.parser ?? "anydoc") }));
-      const texts = z20.array(z20.string()).parse(result.texts);
+      const texts = z21.array(z21.string()).parse(result.texts);
       return { inputs: { variable_selector: raw ?? null }, outputs: { text: Array.isArray(raw) ? texts : texts[0] ?? "" } };
     }
     case "knowledge-retrieval": {
-      const query2 = display(read(selection(d.query_variable_selector)));
+      const query2 = display(read(selection2(d.query_variable_selector)));
       if (!query2.trim()) throw new Error("The query is empty");
       const filter = nodeRecord(d.metadata_filtering_conditions ?? {});
       const result = nodeRecord(await ctx.call("knowledge", {
         query: query2,
-        dataset_ids: z20.array(z20.string()).parse(d.dataset_ids ?? []),
+        dataset_ids: z21.array(z21.string()).parse(d.dataset_ids ?? []),
         config: nodeRecord(d.multiple_retrieval_config ?? {}),
         metadata_filtering_mode: String(d.metadata_filtering_mode ?? "disabled"),
         metadata_filtering_conditions: { logical_operator: filter.logical_operator ?? "and", conditions: nodeRecords(filter.conditions).map((i) => ({ ...i, value: dynamic(i.value ?? null, read) })) },
@@ -4465,36 +4566,36 @@ async function runNativeGraph(graph, options) {
 }
 
 // src/runtime/workflow-knowledge.ts
-import { z as z21 } from "zod";
-var multipleConfig = z21.object({
-  top_k: z21.number().int().min(1).max(20).nullish(),
-  score_threshold: z21.number().min(0).max(1).nullish(),
-  reranking_enable: z21.boolean().nullish(),
-  reranking_mode: z21.enum(["reranking_model", "weighted_score"]).nullish(),
-  reranking_model: z21.object({ provider: z21.string().nullish(), model: z21.string().max(200).nullish() }).loose().nullish(),
-  weights: z21.object({ vector_setting: z21.object({ vector_weight: z21.number().min(0).max(1) }).loose().nullish() }).loose().nullish()
+import { z as z22 } from "zod";
+var multipleConfig = z22.object({
+  top_k: z22.number().int().min(1).max(20).nullish(),
+  score_threshold: z22.number().min(0).max(1).nullish(),
+  reranking_enable: z22.boolean().nullish(),
+  reranking_mode: z22.enum(["reranking_model", "weighted_score"]).nullish(),
+  reranking_model: z22.object({ provider: z22.string().nullish(), model: z22.string().max(200).nullish() }).loose().nullish(),
+  weights: z22.object({ vector_setting: z22.object({ vector_weight: z22.number().min(0).max(1) }).loose().nullish() }).loose().nullish()
 }).loose();
-var condition = z21.object({
-  name: z21.string().min(1).max(60),
-  comparison_operator: z21.string().min(1).max(20),
-  value: z21.union([z21.string().max(1e3), z21.number(), z21.array(z21.union([z21.string().max(1e3), z21.number()])).max(50), z21.null()]).optional()
+var condition = z22.object({
+  name: z22.string().min(1).max(60),
+  comparison_operator: z22.string().min(1).max(20),
+  value: z22.union([z22.string().max(1e3), z22.number(), z22.array(z22.union([z22.string().max(1e3), z22.number()])).max(50), z22.null()]).optional()
 });
-var knowledgeCallSchema = z21.object({
-  scope: z21.enum(["auto", "wiki", "original"]).optional(),
-  query: z21.string().min(1).max(2e3),
-  dataset_ids: z21.array(z21.string()).max(50),
+var knowledgeCallSchema = z22.object({
+  scope: z22.enum(["auto", "wiki", "original"]).optional(),
+  query: z22.string().min(1).max(2e3),
+  dataset_ids: z22.array(z22.string()).max(50),
   config: multipleConfig.default({}),
-  metadata_filtering_mode: z21.enum(["disabled", "automatic", "manual"]).default("disabled"),
-  metadata_filtering_conditions: z21.object({
-    logical_operator: z21.enum(["and", "or"]).default("and"),
-    conditions: z21.array(condition).max(20).default([])
+  metadata_filtering_mode: z22.enum(["disabled", "automatic", "manual"]).default("disabled"),
+  metadata_filtering_conditions: z22.object({
+    logical_operator: z22.enum(["and", "or"]).default("and"),
+    conditions: z22.array(condition).max(20).default([])
   }).nullish(),
-  metadata_model: z21.string().max(200).nullish(),
-  source: z21.enum(["workflow", "agent"]).default("workflow")
+  metadata_model: z22.string().max(200).nullish(),
+  source: z22.enum(["workflow", "agent"]).default("workflow")
 });
 function knowledgeSearchBody(input) {
   const parsed = knowledgeCallSchema.safeParse(input);
-  if (!parsed.success) throw new WorkflowNodeFailure(`Invalid knowledge retrieval settings: ${z21.prettifyError(parsed.error)}`, false);
+  if (!parsed.success) throw new WorkflowNodeFailure(`Invalid knowledge retrieval settings: ${z22.prettifyError(parsed.error)}`, false);
   const call = parsed.data;
   const ids = call.dataset_ids.filter((id3) => /^\d{1,18}$/.test(id3)).map(Number);
   if (!ids.length) throw new WorkflowNodeFailure("Choose platform knowledge bases for knowledge retrieval", false);
@@ -4520,29 +4621,29 @@ function knowledgeSearchBody(input) {
     ...call.metadata_filtering_mode === "automatic" && call.metadata_model ? { metadata_model: call.metadata_model } : {}
   };
 }
-async function searchKnowledge(input, request2, outputBytes2, signal) {
+async function searchKnowledge(input, request3, outputBytes2, signal) {
   const body = knowledgeSearchBody(input);
-  if (!request2) throw new WorkflowNodeFailure("Sign in to the platform to retrieve knowledge", false);
+  if (!request3) throw new WorkflowNodeFailure("Sign in to the platform to retrieve knowledge", false);
   let response;
   try {
-    response = await request2("/knowledge/search", "POST", body, signal);
+    response = await request3("/knowledge/search", "POST", body, signal);
   } catch (error) {
     signal.throwIfAborted();
     throw new WorkflowNodeFailure(`Knowledge retrieval failed: ${error instanceof Error ? error.message : String(error)}`, true);
   }
-  const items = z21.object({ items: z21.array(z21.json()) }).loose().parse(response).items;
+  const items = z22.object({ items: z22.array(z22.json()) }).loose().parse(response).items;
   if (Buffer.byteLength(JSON.stringify(items)) > outputBytes2) throw new WorkflowNodeFailure("Retrieved chunks exceed the workflow output limit; lower Top K", false);
   return items;
 }
-var resource = z21.object({
-  dataset_id: z21.coerce.string().nullish(),
-  dataset_name: z21.string().nullish(),
-  document_id: z21.coerce.string().nullish(),
-  document_name: z21.string().nullish(),
-  segment_id: z21.coerce.string().nullish(),
-  segment_position: z21.number().nullish(),
-  score: z21.number().nullish(),
-  content: z21.string().nullish()
+var resource = z22.object({
+  dataset_id: z22.coerce.string().nullish(),
+  dataset_name: z22.string().nullish(),
+  document_id: z22.coerce.string().nullish(),
+  document_name: z22.string().nullish(),
+  segment_id: z22.coerce.string().nullish(),
+  segment_position: z22.number().nullish(),
+  score: z22.number().nullish(),
+  content: z22.string().nullish()
 }).loose();
 
 // src/runtime/evidence.js
@@ -4619,8 +4720,8 @@ function previewEvidence(graph, events, answer, enabled) {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { z as z22 } from "zod";
-async function resolveMcp(record4, grant, request2, signal) {
+import { z as z23 } from "zod";
+async function resolveMcp(record4, grant, request3, signal) {
   if (record4.kind !== "mcp") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684 MCP");
   const entries = Object.entries(JSON.parse(record4.content).mcpServers);
   if (entries.length !== 1) throw new Error("\u6BCF\u4E2A MCP \u8D44\u6E90\u9700\u8981\u6307\u5B9A\u4E00\u4E2A\u670D\u52A1");
@@ -4628,8 +4729,8 @@ async function resolveMcp(record4, grant, request2, signal) {
   if (Object.keys(server.headers ?? {}).length) throw new Error("\u5DE5\u4F5C\u6D41\u4E0D\u652F\u6301\u5E26\u4E2A\u4EBA\u51ED\u636E\u7684 MCP");
   const settings = { serverName, headerName: "", credentialRef: "", timeoutMs: 3e4 };
   if (server.authentication === "platform") {
-    const id3 = z22.string().regex(/^platform:\/\/[a-z][a-z0-9-]*$/).parse(server.url).slice(11);
-    const registry = await request2("/mcp", "GET", null, signal);
+    const id3 = z23.string().regex(/^platform:\/\/[a-z][a-z0-9-]*$/).parse(server.url).slice(11);
+    const registry = await request3("/mcp", "GET", null, signal);
     if (!registry.some((item) => item.id === id3)) throw new Error("\u8BE5 MCP \u672A\u5728\u5F53\u524D\u5E73\u53F0\u767B\u8BB0");
     return { ...settings, url: grant.base + "/" + id3 + "/mcp/", platformIdentity: true };
   }
@@ -4639,62 +4740,95 @@ async function resolveMcp(record4, grant, request2, signal) {
     ...settings,
     url: server.url,
     platformIdentity: false,
-    timeoutMs: z22.number().int().min(1e3).max(12e4).parse(server.timeoutMs ?? 3e4),
-    transport: z22.enum(["sse", "streamable-http"]).parse(server.transport ?? "streamable-http")
+    timeoutMs: z23.number().int().min(1e3).max(12e4).parse(server.timeoutMs ?? 3e4),
+    transport: z23.enum(["sse", "streamable-http"]).parse(server.transport ?? "streamable-http")
   };
 }
 function headerValues(rows2) {
   const headers = new Headers();
-  for (const { name: name2, value } of z22.array(z22.object({ name: z22.string().trim().min(1).max(100), value: z22.string().min(1).max(8192) })).max(16).parse(rows2)) {
+  for (const { name: name2, value } of z23.array(z23.object({ name: z23.string().trim().min(1).max(100), value: z23.string().min(1).max(8192) })).max(16).parse(rows2)) {
     if (!/^[a-z0-9_-]+$/i.test(name2) || /^(host|content-length|content-type|accept|connection|transfer-encoding|origin|proxy-.*|mcp-.*)$/i.test(name2) || headers.has(name2)) throw Error("\u8BF7\u6C42\u5934\u540D\u79F0\u65E0\u6548\u6216\u91CD\u590D");
     headers.set(name2, value);
   }
   return Object.fromEntries(headers);
 }
-async function discover(record4, grant, request2, signal) {
-  return withMcp(["test"], () => record4, grant, request2, signal, (tools) => [...tools.values()].map((x) => ({ ...x.definition, name: x.label.split(" \xB7 ").at(-1) })));
+async function discover(record4, grant, request3, signal) {
+  return withMcp(["test"], () => record4, grant, request3, signal, (tools) => [...tools.values()].map((x) => ({ ...x.definition, name: x.label.split(" \xB7 ").at(-1) })));
 }
-async function withMcp(keys, load, grant, request2, signal, invoke) {
-  const clients = [], tools = /* @__PURE__ */ new Map();
-  try {
-    for (const key2 of new Set(keys)) {
-      const record4 = load(key2);
-      const config = await resolveMcp(record4, grant, request2, signal);
-      if (!config.platformIdentity && !record4.resource?.own && !record4.tested && !record4.localApproved) throw Error("\u8BF7\u5148\u5728\u672C\u5730\u8D44\u6E90\u8BE6\u60C5\u4E2D\u6D4B\u8BD5\u5E76\u786E\u8BA4\u6B64 MCP \u670D\u52A1");
-      const privateHeaders = record4.readHeaders ? await record4.readHeaders() : {};
-      const Transport = config.transport === "sse" ? SSEClientTransport : StreamableHTTPClientTransport;
-      const client = new Client({ name: "zhishu", version: "1.0.0" });
-      clients.push(client);
-      const transport = new Transport(new URL(config.url), {
-        fetch: (url, init) => {
-          if (config.platformIdentity ? String(url) !== config.url : new URL(url).origin !== new URL(config.url).origin) throw new Error("MCP \u5730\u5740\u4E0D\u5339\u914D");
-          const headers = new Headers(init?.headers);
-          if (config.platformIdentity) headers.set("Authorization", "Bearer " + grant.token);
-          else for (const [name2, value] of Object.entries(privateHeaders)) headers.set(name2, value);
-          const combined = [signal, init?.signal, AbortSignal.timeout(config.timeoutMs)].filter(Boolean);
-          return fetch(url, { ...init, headers, redirect: "error", signal: AbortSignal.any(combined) });
-        }
-      });
-      await client.connect(transport, { signal, timeout: config.timeoutMs });
-      const options = { signal, timeout: config.timeoutMs };
-      let cursor;
-      do {
-        const page2 = await client.listTools(cursor ? { cursor } : {}, options);
-        for (const tool of page2.tools) {
-          const name2 = "mcp_" + clients.length + "_" + tool.name;
-          if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name2) || tools.has(name2)) throw new Error("\u5E73\u53F0 MCP \u5DE5\u5177\u540D\u79F0\u65E0\u6548\u6216\u91CD\u590D");
-          tools.set(name2, {
-            definition: { name: name2, description: tool.description ?? tool.name, parameters: tool.inputSchema },
-            label: config.serverName + " \xB7 " + tool.name,
-            call: (args) => client.callTool({ name: tool.name, arguments: args }, void 0, options)
-          });
-        }
-        if (tools.size > 1e3 || page2.nextCursor && page2.nextCursor === cursor) throw Error("MCP \u5DE5\u5177\u5217\u8868\u8D85\u51FA\u9650\u5236");
-        cursor = page2.nextCursor;
-        signal.throwIfAborted();
-      } while (cursor);
+async function catalog2(client, options) {
+  const names = /* @__PURE__ */ new Set(), cursors = /* @__PURE__ */ new Set(), tools = [];
+  let cursor;
+  do {
+    options.signal.throwIfAborted();
+    const page3 = await client.listTools(cursor ? { cursor } : {}, options);
+    for (const tool of page3.tools) {
+      if (!tool.name || names.has(tool.name)) throw Error("MCP \u5DE5\u5177\u540D\u7F3A\u5931\u6216\u91CD\u590D");
+      names.add(tool.name);
+      tools.push({ name: tool.name, description: tool.description ?? tool.name, parameters: tool.inputSchema });
     }
-    return await invoke(tools);
+    cursor = page3.nextCursor;
+    if (tools.length > 1e3 || cursor && cursors.has(cursor)) throw Error("MCP \u5DE5\u5177\u5217\u8868\u8D85\u51FA\u9650\u5236");
+    if (cursor) cursors.add(cursor);
+  } while (cursor);
+  return tools;
+}
+async function withMcp(keys, load, grant, request3, signal, invoke, deferred = /* @__PURE__ */ new Set()) {
+  const clients = [], tools = /* @__PURE__ */ new Map(), indirect = [];
+  async function connect(record4) {
+    signal.throwIfAborted();
+    const config = await resolveMcp(record4, grant, request3, signal);
+    if (!config.platformIdentity && !record4.resource?.own && !record4.tested && !record4.localApproved)
+      throw Error("\u8BF7\u5148\u5728\u672C\u5730\u8D44\u6E90\u8BE6\u60C5\u4E2D\u6D4B\u8BD5\u5E76\u786E\u8BA4\u6B64 MCP \u670D\u52A1");
+    const privateHeaders = record4.readHeaders ? await record4.readHeaders() : {};
+    const Transport = config.transport === "sse" ? SSEClientTransport : StreamableHTTPClientTransport;
+    const client = new Client({ name: "zhishu", version: "1.0.0" });
+    clients.push(client);
+    const transport = new Transport(new URL(config.url), {
+      fetch: (url, init) => {
+        if (config.platformIdentity ? String(url) !== config.url : new URL(url).origin !== new URL(config.url).origin) throw new Error("MCP \u5730\u5740\u4E0D\u5339\u914D");
+        const headers = new Headers(init?.headers);
+        if (config.platformIdentity) headers.set("Authorization", "Bearer " + grant.token);
+        else for (const [name2, value] of Object.entries(privateHeaders)) headers.set(name2, value);
+        const combined = [signal, init?.signal, AbortSignal.timeout(config.timeoutMs)].filter(Boolean);
+        return fetch(url, { ...init, headers, redirect: "error", signal: AbortSignal.any(combined) });
+      }
+    });
+    const options = { signal, timeout: config.timeoutMs };
+    await client.connect(transport, options);
+    return {
+      serverName: config.serverName,
+      list: () => catalog2(client, options),
+      call: (name2, args) => client.callTool({ name: name2, arguments: args }, void 0, options)
+    };
+  }
+  try {
+    for (const [index, key2] of [...new Set(keys)].entries()) {
+      const record4 = load(key2);
+      if (record4.kind !== "mcp") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684 MCP");
+      if (deferred.has(key2)) {
+        let pending;
+        const connection = () => pending ??= connect(record4).catch((error) => {
+          pending = void 0;
+          throw error;
+        });
+        indirect.push({
+          id: key2,
+          name: record4.name,
+          kind: "mcp",
+          list: async () => (await connection()).list(),
+          call: async (name2, args) => (await connection()).call(name2, args)
+        });
+        continue;
+      }
+      const server = await connect(record4);
+      for (const tool of await server.list()) {
+        const name2 = "mcp_" + (index + 1) + "_" + tool.name;
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name2) || tools.has(name2)) throw new Error("\u5E73\u53F0 MCP \u5DE5\u5177\u540D\u79F0\u65E0\u6548\u6216\u91CD\u590D");
+        tools.set(name2, { definition: { ...tool, name: name2 }, label: server.serverName + " \xB7 " + tool.name, call: (args) => server.call(tool.name, args) });
+        if (tools.size > 1e3) throw Error("MCP \u5DE5\u5177\u5217\u8868\u8D85\u51FA\u9650\u5236");
+      }
+    }
+    return await invoke(tools, indirect);
   } finally {
     await Promise.allSettled(clients.map((client) => client.close()));
   }
@@ -4702,7 +4836,7 @@ async function withMcp(keys, load, grant, request2, signal, invoke) {
 
 // src/runtime/local-code.js
 import { isAbsolute, join as join3 } from "node:path";
-import { z as z23 } from "zod";
+import { z as z24 } from "zod";
 var pythonMain = `import contextlib, json, sys
 request = json.load(sys.stdin)
 scope = {'__name__': 'workflow_node'}
@@ -4717,8 +4851,8 @@ console.log = console.info = console.debug = console.error
 const main = new Function('require', code + '\\n;return main;')(require)
 Promise.resolve(main(inputs)).then(result => process.stdout.write(JSON.stringify(result)))
 `;
-var jsonObject = z23.record(z23.string(), z23.json());
-var codeCall = z23.object({ language: z23.enum(["python3", "javascript"]), code: z23.string().min(1), inputs: jsonObject });
+var jsonObject = z24.record(z24.string(), z24.json());
+var codeCall = z24.object({ language: z24.enum(["python3", "javascript"]), code: z24.string().min(1), inputs: jsonObject });
 async function pythonPath(subprocess, python, signal) {
   if (python) return subprocess.resolveExecutable(python, void 0, signal);
   const windows = process.platform === "win32";
@@ -4790,7 +4924,7 @@ async function runLocalCode(options, payload) {
       }
       return { outputs, logs };
     } catch (error) {
-      if (!(error instanceof SyntaxError || error instanceof z23.ZodError)) throw error;
+      if (!(error instanceof SyntaxError || error instanceof z24.ZodError)) throw error;
       throw Object.assign(new WorkflowNodeFailure("main \u5FC5\u987B\u8FD4\u56DE\u5305\u542B\u8F93\u51FA\u53D8\u91CF\u7684 JSON \u5BF9\u8C61", true), { codeLogs: logs });
     }
   } finally {
@@ -4800,13 +4934,13 @@ async function runLocalCode(options, payload) {
 }
 
 // src/runtime/workflow-agent-prompt.ts
-import { z as z24 } from "zod";
-var bindings = z24.array(z24.object({ variable: z24.string(), value_selector: z24.array(z24.string()) }));
-var runtimeSchema = z24.object({
-  image: z24.string().max(256).nullable(),
-  python: z24.string().max(64).nullable(),
-  node: z24.string().max(64).nullable(),
-  timezone: z24.literal("Asia/Shanghai").nullable()
+import { z as z25 } from "zod";
+var bindings = z25.array(z25.object({ variable: z25.string(), value_selector: z25.array(z25.string()) }));
+var runtimeSchema = z25.object({
+  image: z25.string().max(256).nullable(),
+  python: z25.string().max(64).nullable(),
+  node: z25.string().max(64).nullable(),
+  timezone: z25.literal("Asia/Shanghai").nullable()
 });
 async function sandboxRuntime(load, signal) {
   try {
@@ -4875,7 +5009,7 @@ import { basename as basename4, dirname as dirname2, isAbsolute as isAbsolute3, 
 import { randomUUID as randomUUID7 } from "node:crypto";
 import { lstat as lstat3, rename, unlink, writeFile as writeFile2 } from "node:fs/promises";
 import { parse as parse3 } from "yaml";
-import { z as z26 } from "zod";
+import { z as z27 } from "zod";
 
 // src/runtime/skill-browser.js
 import { constants as constants2 } from "node:fs";
@@ -4883,12 +5017,12 @@ import { lstat as lstat2, open as open2, readdir, realpath as realpath2 } from "
 import { homedir } from "node:os";
 import { basename as basename3, dirname, isAbsolute as isAbsolute2, join as join4, relative, resolve, sep } from "node:path";
 import { parse as parse2 } from "yaml";
-import { z as z25 } from "zod";
+import { z as z26 } from "zod";
 var main = "SKILL.md";
 var limit = 512 * 1024;
 var unavailable = () => new PlatformError(422, "\u6280\u80FD\u6587\u4EF6\u4E0D\u53EF\u7528\uFF0C\u53EF\u80FD\u5DF2\u5220\u9664\u3001\u5305\u542B\u654F\u611F\u4FE1\u606F\u3001\u4E0D\u662F\u6587\u672C\u6216\u8D85\u8FC7 512 KiB");
-var session = z25.string().min(1).max(256).nullish();
-var name = z25.string().min(1).max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+var session = z26.string().min(1).max(256).nullish();
+var name = z26.string().min(1).max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 var hidden = /^(?:\.|node_modules$|__pycache__$)|(?:^|[._-])(?:credentials?|secrets?|passwords?|tokens?|api[_-]?key|private[_-]?key|id_rsa|id_ed25519)(?:[._-]|$)|\.(?:key|pem|p12|pfx|jks|kdbx|sqlite|db)$/i;
 function visible(part) {
   return !hidden.test(part) && !/[\\:\x00-\x1f]|[. ]$/.test(part);
@@ -4992,7 +5126,7 @@ async function supplement(rows2, root, source, signal) {
     });
   }
 }
-async function catalog2(ctx, sessionId, signal, selected) {
+async function catalog3(ctx, sessionId, signal, selected) {
   const presets = ctx.get?.("agentPresets");
   const agent = sessionId ? ctx.agents.get(sessionId) : void 0;
   const registry = (agent && presets?.serviceFor?.(agent, "skills")) ?? ctx.skills;
@@ -5029,19 +5163,19 @@ async function catalog2(ctx, sessionId, signal, selected) {
   return { rows: rows2, lookup, registry };
 }
 async function globalSkills(ctx, args, signal) {
-  const { rows: rows2 } = await catalog2(ctx, session.parse(args.sessionId), signal);
+  const { rows: rows2 } = await catalog3(ctx, session.parse(args.sessionId), signal);
   return [...rows2.values()].filter(Boolean);
 }
 async function skillPreview(ctx, installed, args, signal) {
-  const file = z25.string().max(1024).optional().parse(args.file) || main;
+  const file = z26.string().max(1024).optional().parse(args.file) || main;
   try {
     if (args.id !== void 0) {
-      const entry = installed.get(z25.uuid().parse(args.id));
+      const entry = installed.get(z26.uuid().parse(args.id));
       if (!entry || args.name !== void 0) throw unavailable();
       return await preview(entry.path, file, signal);
     }
     const key2 = name.parse(args.name);
-    const { rows: rows2, lookup, registry } = await catalog2(ctx, session.parse(args.sessionId), signal, key2);
+    const { rows: rows2, lookup, registry } = await catalog3(ctx, session.parse(args.sessionId), signal, key2);
     const row = rows2.get(key2);
     if (!row) throw unavailable();
     if (row.discoveredOnly) return await preview(row.path, file, signal);
@@ -5063,8 +5197,8 @@ var interpreter = process.platform === "win32" ? "PowerShell" : "Bash";
 function skillInfo(record4, directory2) {
   const header = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(record4.content ?? "");
   const meta2 = header ? parse3(header[1], { maxAliasCount: 0, logLevel: "error" }) : void 0;
-  const name2 = z26.string().trim().min(1).max(120).parse(meta2?.name ?? record4.resource?.slug ?? record4.name);
-  const description = z26.string().trim().max(2e3).parse(meta2?.description ?? record4.resource?.description ?? record4.description ?? "");
+  const name2 = z27.string().trim().min(1).max(120).parse(meta2?.name ?? record4.resource?.slug ?? record4.name);
+  const description = z27.string().trim().max(2e3).parse(meta2?.description ?? record4.resource?.description ?? record4.description ?? "");
   return { name: name2, description, directory: directory2 };
 }
 function localRuntimeInfo() {
@@ -5195,13 +5329,13 @@ async function localAgentTools({ ctx, cwd, session: session2, approve, signal, o
       }, io, abort);
     }
   };
-  for (const definition2 of sandboxToolDefinitions) {
-    if (!sandboxToolEnabled(tools, definition2.name) || definition2.name === "view_image" && !visual) continue;
-    available.set(definition2.name, { definition: definition2, label: definition2.name, async call(args) {
+  for (const definition3 of sandboxToolDefinitions) {
+    if (!sandboxToolEnabled(tools, definition3.name) || definition3.name === "view_image" && !visual) continue;
+    available.set(definition3.name, { definition: definition3, label: definition3.name, async call(args) {
       await checkWorkspace();
       await directory2.prepare();
       signal.throwIfAborted();
-      const { result, image } = await executeSandboxTool(definition2.name, args, io, signal);
+      const { result, image } = await executeSandboxTool(definition3.name, args, io, signal);
       signal.throwIfAborted();
       if (Buffer.byteLength(JSON.stringify(result)) > outputBytes2) throw Error("\u672C\u673A\u5DE5\u5177\u7ED3\u679C\u8FC7\u957F\uFF0C\u8BF7\u7F29\u5C0F\u8303\u56F4");
       return { structuredContent: result, image };
@@ -5243,26 +5377,26 @@ async function runCommand(ctx, subprocess, policy, command, cwd, signal, maxByte
 }
 
 // src/runtime/workspace.js
-import { z as z28 } from "zod";
+import { z as z29 } from "zod";
 import { createHash as createHash4 } from "node:crypto";
 
 // src/runtime/sandbox-transport.ts
 import { randomUUID as randomUUID8 } from "node:crypto";
 import { setTimeout as delay2 } from "node:timers/promises";
-import { z as z27 } from "zod";
-var contextSchema = z27.object({
-  id: z27.uuid(),
-  revision: z27.number().int(),
-  pending: z27.boolean(),
-  desired_state: z27.string(),
-  observed_state: z27.string(),
-  policy: z27.object({ command_seconds: z27.number().int().positive() })
+import { z as z28 } from "zod";
+var contextSchema = z28.object({
+  id: z28.uuid(),
+  revision: z28.number().int(),
+  pending: z28.boolean(),
+  desired_state: z28.string(),
+  observed_state: z28.string(),
+  policy: z28.object({ command_seconds: z28.number().int().positive() })
 });
-var taskSchema = z27.object({
-  id: z27.uuid(),
-  state: z27.enum(["queued", "running", "finished", "cancelled", "unknown"]),
-  uncertain: z27.boolean(),
-  result: z27.unknown()
+var taskSchema = z28.object({
+  id: z28.uuid(),
+  state: z28.enum(["queued", "running", "finished", "cancelled", "unknown"]),
+  uncertain: z28.boolean(),
+  result: z28.unknown()
 });
 var SandboxUncertainError = class extends Error {
 };
@@ -5386,28 +5520,28 @@ var SandboxTransport = class {
   }
 };
 function fileResult(value) {
-  const result = z27.object({ file: z27.record(z27.string(), z27.unknown()) }).parse(value).file;
+  const result = z28.object({ file: z28.record(z28.string(), z28.unknown()) }).parse(value).file;
   if (typeof result.error === "string") throw new PlatformError(409, String(result.message), `SANDBOX_FILE_${result.error}`);
   return result;
 }
-var commandResultSchema = z27.object({
-  exit_code: z27.number().int().nullable(),
-  timed_out: z27.boolean(),
-  cancelled: z27.boolean(),
-  truncated: z27.boolean(),
-  stdout: z27.base64(),
-  stderr: z27.base64()
+var commandResultSchema = z28.object({
+  exit_code: z28.number().int().nullable(),
+  timed_out: z28.boolean(),
+  cancelled: z28.boolean(),
+  truncated: z28.boolean(),
+  stdout: z28.base64(),
+  stderr: z28.base64()
 });
 
 // src/runtime/workspace.js
-var assetSchema = z28.object({
-  id: z28.uuid(),
-  workflow_id: z28.uuid(),
-  sha256: z28.string(),
-  files: z28.array(z28.object({ path: z28.string().min(1).max(240), data: z28.base64() })).max(100)
+var assetSchema = z29.object({
+  id: z29.uuid(),
+  workflow_id: z29.uuid(),
+  sha256: z29.string(),
+  files: z29.array(z29.object({ path: z29.string().min(1).max(240), data: z29.base64() })).max(100)
 });
-function previewWorkspace(request2, runId) {
-  const transport = new SandboxTransport((path, signal, body) => request2(path, body ? "POST" : "GET", body, signal), "zhishu-preview:" + runId, 150, 1e4);
+function previewWorkspace(request3, runId) {
+  const transport = new SandboxTransport((path, signal, body) => request3(path, body ? "POST" : "GET", body, signal), "zhishu-preview:" + runId, 150, 1e4);
   const staged = /* @__PURE__ */ new Map();
   let runtime;
   function stage(ref, signal) {
@@ -5415,8 +5549,8 @@ function previewWorkspace(request2, runId) {
     return staged.get(ref.id);
   }
   async function upload(ref, signal) {
-    const path = "/workflows/" + z28.uuid().parse(ref.workflow_id) + "/skills/" + z28.uuid().parse(ref.id);
-    const asset = assetSchema.parse(await request2(path, "GET", null, signal));
+    const path = "/workflows/" + z29.uuid().parse(ref.workflow_id) + "/skills/" + z29.uuid().parse(ref.id);
+    const asset = assetSchema.parse(await request3(path, "GET", null, signal));
     if (asset.id !== ref.id || asset.workflow_id !== ref.workflow_id || asset.sha256 !== ref.sha256) {
       throw new Error("\u6280\u80FD\u5FEB\u7167\u4E0E\u5DE5\u4F5C\u6D41\u7248\u672C\u4E0D\u4E00\u81F4");
     }
@@ -5435,7 +5569,7 @@ function previewWorkspace(request2, runId) {
     }
   }
   return {
-    runtime: (signal) => runtime ??= sandboxRuntime((abort) => request2("/sandboxes/runtime?conversation_id=" + encodeURIComponent("zhishu-preview:" + runId), "GET", void 0, abort), signal),
+    runtime: (signal) => runtime ??= sandboxRuntime((abort) => request3("/sandboxes/runtime?conversation_id=" + encodeURIComponent("zhishu-preview:" + runId), "GET", void 0, abort), signal),
     release: () => transport.release(),
     async write(path, bytes, signal) {
       fileResult(await transport.execute({
@@ -5463,7 +5597,7 @@ function previewWorkspace(request2, runId) {
         max_entries: 200,
         max_bytes: 262144
       }, signal));
-      return z28.array(z28.object({ name: z28.string(), kind: z28.string(), size: z28.number().int().nonnegative() })).parse(result.entries);
+      return z29.array(z29.object({ name: z29.string(), kind: z29.string(), size: z29.number().int().nonnegative() })).parse(result.entries);
     },
     async read(path, limit2, signal) {
       const result = fileResult(await transport.execute({ kind: "file", action: "read", path: "/workspace/" + path, max_bytes: limit2 }, signal));
@@ -5508,12 +5642,12 @@ function previewWorkspace(request2, runId) {
           return sandboxCommandOutput(result, io, abort);
         }
       };
-      for (const definition2 of sandboxToolDefinitions) {
-        if (!sandboxToolEnabled(node2.sandbox_tools, definition2.name) || !visual && definition2.name === "view_image") continue;
-        tools.set(definition2.name, { definition: definition2, label: definition2.name, async call(args) {
+      for (const definition3 of sandboxToolDefinitions) {
+        if (!sandboxToolEnabled(node2.sandbox_tools, definition3.name) || !visual && definition3.name === "view_image") continue;
+        tools.set(definition3.name, { definition: definition3, label: definition3.name, async call(args) {
           await directory2.prepare();
           for (const key2 of node2.resources.skill) await stage(node2.skill_assets[key2], signal);
-          const { result, image } = await executeSandboxTool(definition2.name, args, io, signal);
+          const { result, image } = await executeSandboxTool(definition3.name, args, io, signal);
           return { structuredContent: result, image };
         } });
       }
@@ -5522,7 +5656,7 @@ function previewWorkspace(request2, runId) {
 }
 
 // src/runtime/workflow-sandbox-team.ts
-import { z as z29 } from "zod";
+import { z as z30 } from "zod";
 var sandboxTeamTool = {
   name: "run_team",
   description: "Delegate 1\u20133 independent tasks in parallel. Children share your files and available tools but cannot delegate further. Give each a self-contained task and distinct output names. Review their results.",
@@ -5531,7 +5665,7 @@ var sandboxTeamTool = {
   } }
 };
 async function runSandboxTeam(args, signal, run) {
-  const { tasks } = z29.strictObject({ tasks: z29.array(z29.string().trim().min(1).max(8192)).min(1).max(3) }).parse(args);
+  const { tasks } = z30.strictObject({ tasks: z30.array(z30.string().trim().min(1).max(8192)).min(1).max(3) }).parse(args);
   signal.throwIfAborted();
   const results = await Promise.allSettled(tasks.map(async (task) => run(task, signal)));
   signal.throwIfAborted();
@@ -5607,48 +5741,55 @@ async function model2(grant, payload, signal, chunk, delivery) {
   if (payload.json_schema) {
     const reply = text3.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
     try {
-      result.structured_output = z30.record(z30.string(), z30.json()).parse(JSON.parse(reply));
+      result.structured_output = z31.record(z31.string(), z31.json()).parse(JSON.parse(reply));
     } catch {
       throw new WorkflowNodeFailure("\u6A21\u578B\u672A\u8FD4\u56DE\u6709\u6548\u7684 JSON \u5BF9\u8C61", true);
     }
   }
   return result;
 }
-async function previewAgent(node2, inputs, grant, request2, resource2, abort, chunk, workspace, nested, history, trace, refs, localTools, delivery) {
+async function previewAgent(node2, inputs, grant, request3, resource2, abort, chunk, workspace, nested, history, trace, refs, localTools, delivery) {
   const { tool, mcp, workflow } = node2.resources;
   if (node2.model.provider !== "platform") throw new Error("\u8BF7\u9009\u62E9\u667A\u67A2\u5E73\u53F0\u6A21\u578B");
   const signal = AbortSignal.any([abort, AbortSignal.timeout(node2.timeout_seconds * 1e3)]);
-  return withMcp(mcp, resource2, grant, request2, signal, async (available) => {
+  const deferred = new Set(node2.deferred_resources);
+  return withMcp(mcp, resource2, grant, request3, signal, async (available, indirect) => {
+    function register(key2, record4, target) {
+      if (deferred.has(key2)) {
+        indirect.push({
+          id: key2,
+          name: record4.name,
+          kind: record4.kind,
+          list: async () => [target.definition],
+          call: (_, args) => target.call(args)
+        });
+      } else available.set(target.definition.name, target);
+    }
     for (const [i, key2] of tool.entries()) {
-      const name2 = "http_tool_" + (i + 1);
-      available.set(name2, bindHttp(resource2(key2), name2, signal, outputBytes));
+      const record4 = resource2(key2);
+      register(key2, record4, bindHttp(record4, "http_tool_" + (i + 1), signal, outputBytes));
     }
     for (const [i, key2] of workflow.entries()) {
       const record4 = resource2(key2);
       if (record4.kind !== "workflow") throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684\u5B50\u5DE5\u4F5C\u6D41");
       const doc = normalizeWorkflowDocument(readWorkflowDsl(record4.content).raw);
-      const fields2 = doc.workflow.graph.nodes.find((n) => n.data.type === "start")?.data.variables ?? [];
-      const properties = Object.fromEntries(fields2.map((field) => [field.variable, {
-        type: { number: "number", checkbox: "boolean", array: "array", json_object: "object" }[field.type] ?? "string",
-        ...field.default != null ? { default: field.default } : {},
-        description: field.label ?? field.variable,
-        ...field.type === "select" ? { enum: field.options } : {}
-      }]));
-      const required = fields2.filter((field) => field.required && field.default == null).map((field) => field.variable);
-      if (doc.app.mode === "advanced-chat") {
-        properties["sys.query"] = { type: "string", description: "User question" };
-        required.push("sys.query");
-      }
-      const name2 = "workflow_" + (i + 1);
-      available.set(name2, {
+      const fields2 = doc.workflow.graph.nodes.find((n) => n.data.type === "start")?.data.variables;
+      register(key2, record4, {
         label: record4.name,
         definition: {
-          name: name2,
+          name: "workflow_" + (i + 1),
           description: record4.name + ": " + (doc.app.description ?? ""),
-          parameters: { type: "object", properties, required, additionalProperties: false }
+          parameters: deferredWorkflowParameters(fields2, doc.app.mode === "advanced-chat")
         },
         call: async (args) => ({ structuredContent: await nested(key2, doc, args, signal) })
       });
+    }
+    if (indirect.length) {
+      const router = createDeferredTools(indirect);
+      available.set(router.definition.name, { definition: router.definition, label: router.definition.name, call: async (args) => {
+        const result2 = await router.call(args, signal);
+        return args.action === "call" ? result2 : { structuredContent: result2 };
+      } });
     }
     const local = node2.execution.environment === "local";
     const tools = local ? resolveLocalTools(node2.local_tools, node2.resources.skill.length) : node2.sandbox_tools;
@@ -5700,7 +5841,7 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
           node2,
           inputs,
           grant,
-          request2,
+          request3,
           lifetime,
           void 0,
           childTools,
@@ -5719,12 +5860,12 @@ async function previewAgent(node2, inputs, grant, request2, resource2, abort, ch
         call: async (args) => ({ structuredContent: await runSandboxTeam(args, signal, run) })
       });
     }
-    const result = await agentLoop(node2, inputs, grant, request2, signal, chunk, available, history, trace, refs, environment2, pictures);
+    const result = await agentLoop(node2, inputs, grant, request3, signal, chunk, available, history, trace, refs, environment2, pictures);
     const files = directory2 ? await directory2.collect() : [];
     return { ...result, files, images: files.filter((file) => file.mediaType.startsWith("image/")) };
-  });
+  }, deferred);
 }
-async function agentLoop(node2, inputs, grant, request2, signal, chunk, available, history, trace, refs, environment2, pictures, task) {
+async function agentLoop(node2, inputs, grant, request3, signal, chunk, available, history, trace, refs, environment2, pictures, task) {
   const { knowledge = [] } = node2.resources;
   const prompt = agentTask(task === void 0 ? node2 : { ...node2, task }, inputs, task !== void 0);
   const tools = [...available.values()].map((tool) => tool.definition);
@@ -5796,7 +5937,7 @@ async function agentLoop(node2, inputs, grant, request2, signal, chunk, availabl
       const invoked = { id: call.id, name: call.name, arguments: call.arguments, started: Date.now() };
       round.calls.push(invoked);
       try {
-        const args = z30.record(z30.string(), z30.json()).parse(JSON.parse(call.arguments));
+        const args = z31.record(z31.string(), z31.json()).parse(JSON.parse(call.arguments));
         const target = available.get(call.name);
         if (target) {
           signal.throwIfAborted();
@@ -5809,8 +5950,8 @@ async function agentLoop(node2, inputs, grant, request2, signal, chunk, availabl
           }
           if (Buffer.byteLength(JSON.stringify(result)) > outputBytes) throw new Error("\u5DE5\u5177\u7ED3\u679C\u8FC7\u957F");
         } else if (knowledge.length && call.name === "knowledge_search") {
-          const { query: query2 } = z30.strictObject({ query: z30.string().trim().min(1).max(2e3) }).parse(args);
-          result = await searchKnowledge({ query: query2, dataset_ids: knowledge, source: "agent" }, request2, outputBytes, signal);
+          const { query: query2 } = z31.strictObject({ query: z31.string().trim().min(1).max(2e3) }).parse(args);
+          result = await searchKnowledge({ query: query2, dataset_ids: knowledge, source: "agent" }, request3, outputBytes, signal);
         } else throw new Error("Agent \u8BF7\u6C42\u4E86\u672A\u914D\u7F6E\u7684\u5DE5\u5177");
       } catch (error) {
         invoked.error = String(error.message).slice(0, 350);
@@ -5832,12 +5973,12 @@ async function agentLoop(node2, inputs, grant, request2, signal, chunk, availabl
   }
   throw new Error("Agent \u8FBE\u5230\u6700\u5927\u6B65\u6570");
 }
-async function debugGraph(local, args, grant, request2, runs, resource2, attachSkills, record4, options) {
+async function debugGraph(local, args, grant, request3, runs, resource2, attachSkills, record4, options) {
   const started = Date.now();
-  const inputs = z30.record(z30.string(), z30.json()).parse(args.inputs);
-  const history = z30.array(z30.object({ query: z30.string(), answer: z30.string() })).max(100).parse(args.history ?? []);
+  const inputs = z31.record(z31.string(), z31.json()).parse(args.inputs);
+  const history = z31.array(z31.object({ query: z31.string(), answer: z31.string() })).max(100).parse(args.history ?? []);
   const id3 = randomUUID9();
-  const pool = z30.array(z30.object({ selector: z30.array(z30.string()).min(2), value: z30.json() })).parse(args.pool ?? []);
+  const pool = z31.array(z31.object({ selector: z31.array(z31.string()).min(2), value: z31.json() })).parse(args.pool ?? []);
   const delivery = previewFiles(id3, local.document.workflow.graph, args.files, inputs, args.node ? pool : null);
   const { files, captures } = delivery;
   const source = await attachSkills(local.id, platformWorkflowSource(workflowEngineSource(local.document), false), args.node);
@@ -5848,7 +5989,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
     if (runs.size < 8) break;
     if (entry.result.state !== "running") runs.delete(id4);
   }
-  const conversation = args.node ? id3 : z30.uuid().parse(args.conversation ?? id3);
+  const conversation = args.node ? id3 : z31.uuid().parse(args.conversation ?? id3);
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(3e5)]);
   const events = [];
@@ -5856,7 +5997,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
   const requests = /* @__PURE__ */ new Map();
   const values = /* @__PURE__ */ new Map();
   const result = { state: "running" };
-  const workspace = previewWorkspace(request2, id3);
+  const workspace = previewWorkspace(request3, id3);
   const approvals = /* @__PURE__ */ new Map();
   const listeners = /* @__PURE__ */ new Set();
   const notify = () => {
@@ -5962,13 +6103,13 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
           const abort = childSignal ?? signal2;
           if (service === "document") {
             const texts = [];
-            for (const file of payload.files) texts.push(await delivery.text(file.path, payload.parser, request2, abort));
+            for (const file of payload.files) texts.push(await delivery.text(file.path, payload.parser, request3, abort));
             return { texts };
           }
           if (service === "http") return await httpNode(payload, abort, approve, outputBytes);
           if (service === "knowledge") {
             trace.inputs = payload;
-            return { result: await searchKnowledge(payload, request2, outputBytes, abort) };
+            return { result: await searchKnowledge(payload, request3, outputBytes, abort) };
           }
           if (service === "code") {
             const data = nodes.get(nodeId);
@@ -5976,7 +6117,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
             trace.environment = workflowCodeEnvironment(data);
             if (trace.environment === "sandbox") {
               const inputs4 = workflowCodeFileInputs(payload.inputs, delivery.data);
-              const result3 = await request2("/code/execute", "POST", { ...payload, inputs: inputs4 }, abort);
+              const result3 = await request3("/code/execute", "POST", { ...payload, inputs: inputs4 }, abort);
               return await withWorkflowCodeFiles(result3.outputs, (items) => delivery.code(items, null, abort));
             }
             const host = await localHost();
@@ -6009,7 +6150,7 @@ async function debugGraph(local, args, grant, request2, runs, resource2, attachS
               data,
               payload.inputs,
               grant,
-              request2,
+              request3,
               resource2,
               abort,
               chunk,
@@ -6244,22 +6385,22 @@ function expandCalls(doc, load, chain, budget = { left: 100 }) {
 }
 
 // src/runtime/resources.js
-import { z as z31 } from "zod";
+import { z as z32 } from "zod";
 import { unzipSync } from "fflate";
 import { parseDocument as parseDocument5 } from "yaml";
 import { randomUUID as randomUUID10 } from "node:crypto";
 function fail2(message) {
   throw new PlatformError(422, message);
 }
-var meta = z31.object({
-  kind: z31.enum(["skill", "mcp", "tool", "prompt", "workflow"]),
-  slug: z31.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
-  name: z31.string().trim().min(1).max(120),
-  description: z31.string().max(2e3),
-  version: z31.string().regex(/^\d+\.\d+\.\d+$/)
+var meta = z32.object({
+  kind: z32.enum(["skill", "mcp", "tool", "prompt", "workflow"]),
+  slug: z32.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
+  name: z32.string().trim().min(1).max(120),
+  description: z32.string().max(2e3),
+  version: z32.string().regex(/^\d+\.\d+\.\d+$/)
 });
 function manifest(zip) {
-  const bytes = Buffer.from(z31.string().max(28e5).base64().parse(zip), "base64");
+  const bytes = Buffer.from(z32.string().max(28e5).base64().parse(zip), "base64");
   let found = false;
   const files = unzipSync(bytes, { filter: (entry) => {
     if (!/(^|\/)SKILL\.md$/i.test(entry.name)) return false;
@@ -6272,9 +6413,9 @@ function manifest(zip) {
   const header = content.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
   if (!header) fail2("SKILL.md \u7F3A\u5C11\u540D\u79F0\u548C\u63CF\u8FF0");
   const parsed = parseDocument5(header[1]).toJS({ maxAliasCount: 0 });
-  return { content, slug: z31.string().min(1).parse(parsed?.name), description: z31.string().trim().min(1).max(2e3).parse(parsed?.description) };
+  return { content, slug: z32.string().min(1).parse(parsed?.name), description: z32.string().trim().min(1).max(2e3).parse(parsed?.description) };
 }
-function localResources({ db, grant, request: request2, resource: resource2, bindSkill, storeHeaders, workflow }) {
+function localResources({ db, grant, request: request3, resource: resource2, bindSkill, storeHeaders, workflow }) {
   const busy = /* @__PURE__ */ new Set();
   function archive(key2) {
     db.prepare("INSERT OR REPLACE INTO resource_versions(local,version,info,content,extra,created) SELECT id,json_extract(info,'$.version'),info,content,extra,? FROM installed WHERE id=?").run(Date.now(), key2);
@@ -6290,7 +6431,7 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
     history,
     restore(key2, version2) {
       if (busy.has(key2)) fail2("\u8D44\u6E90\u6B63\u5728\u66F4\u65B0");
-      const row = db.prepare("SELECT * FROM resource_versions WHERE local=? AND version=?").get(key2, z31.string().parse(version2));
+      const row = db.prepare("SELECT * FROM resource_versions WHERE local=? AND version=?").get(key2, z32.string().parse(version2));
       if (!row) fail2("\u627E\u4E0D\u5230\u6B64\u7248\u672C");
       const info = { ...JSON.parse(row.info), ...JSON.parse(row.extra) };
       archive(key2);
@@ -6303,8 +6444,8 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
       if (!info.own || !info.id || busy.has(key2)) fail2("\u8D44\u6E90\u4E0D\u53EF\u64A4\u56DE");
       busy.add(key2);
       try {
-        const { revision: revision2 } = await request2("/resources/" + info.id, "GET");
-        await request2("/resources/" + info.id + "/unshare", "POST", { revision: revision2 });
+        const { revision: revision2 } = await request3("/resources/" + info.id, "GET");
+        await request3("/resources/" + info.id + "/unshare", "POST", { revision: revision2 });
         info.state = "withdrawn";
         db.prepare("UPDATE installed SET info=? WHERE id=?").run(resourceMetadata(info), key2);
         return true;
@@ -6366,18 +6507,18 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
         if (templateFingerprint) info.templateFingerprint = templateFingerprint;
         content = capturedWorkflow ?? workflow(args.draftId);
       } else {
-        content = z31.string().trim().min(1).max(2e6).parse(args.content);
+        content = z32.string().trim().min(1).max(2e6).parse(args.content);
         const item = { kind: info.kind, content };
         if (info.kind === "tool") bindHttp(item, info.slug, grant.controller.signal, 2e5);
         if (info.kind === "mcp") {
-          const config = await resolveMcp(item, grant, request2, grant.controller.signal);
+          const config = await resolveMcp(item, grant, request3, grant.controller.signal);
           if (config.platformIdentity) fail2("\u5185\u7F6E\u670D\u52A1\u8BF7\u4ECE\u5E02\u573A\u5B89\u88C5");
           info.transport = config.transport;
           info.tools = args.tools ?? void 0;
           info.toolCount = info.tools?.length;
           if (args.headers?.length) info.headerNames = await storeHeaders(key2, content, args.headers, info.version);
         }
-        if (info.kind === "tool" && args.schema) info.schema = z31.string().max(2e6).parse(args.schema);
+        if (info.kind === "tool" && args.schema) info.schema = z32.string().max(2e6).parse(args.schema);
       }
       grant.controller.signal.throwIfAborted();
       if (prior) archive(key2);
@@ -6394,22 +6535,22 @@ function localResources({ db, grant, request: request2, resource: resource2, bin
       const save = () => db.prepare("UPDATE installed SET info=? WHERE id=?").run(resourceMetadata(info), key2);
       try {
         const { kind, name: name2, slug, description, version: version2 } = info;
-        const result = info.id ? await request2("/resources/" + info.id, "GET") : await request2(
+        const result = info.id ? await request3("/resources/" + info.id, "GET") : await request3(
           "/resources?reuse=true",
           "POST",
           { kind, name: name2, slug, description, version: version2, ...kind === "skill" ? { zip_base64: info.zip } : { content: publication?.content ?? row.content } }
         );
         if (publication && info.id && (String(result.id) !== info.id || result.sha256 !== info.sha256))
           fail2("\u5E73\u53F0\u8D44\u6E90\u5DF2\u53D8\u5316\uFF0C\u8BF7\u6838\u5BF9\u7248\u672C\u540E\u91CD\u65B0\u53D1\u5E03");
-        info.id = z31.string().regex(/^\d+$/).parse(String(result.id));
+        info.id = z32.string().regex(/^\d+$/).parse(String(result.id));
         info.state = result.state;
         info.revision = result.revision;
         info.sha256 = result.sha256;
         info.resource_id = result.resource_id;
         save();
         if (!privateOnly && !inspectOnly && ["ready", "withdrawn", "rejected", "pending"].includes(info.state)) {
-          const submitted = await request2("/resources/" + info.id + "/submit", "POST", { revision: info.revision });
-          info.state = submitted == null ? "pending" : z31.enum(["pending", "published"]).parse(submitted.state);
+          const submitted = await request3("/resources/" + info.id + "/submit", "POST", { revision: info.revision });
+          info.state = submitted == null ? "pending" : z32.enum(["pending", "published"]).parse(submitted.state);
           info.revision = submitted?.revision ?? info.revision + 1;
           save();
         }
@@ -6442,9 +6583,9 @@ function appIcon(value) {
 function fail3(message) {
   throw new PlatformError(422, message);
 }
-var id2 = z32.uuid();
-var title = z32.string().trim().min(1).max(120);
-var decimal2 = z32.string().regex(/^[1-9]\d{0,17}$/);
+var id2 = z33.uuid();
+var title = z33.string().trim().min(1).max(120);
+var decimal2 = z33.string().regex(/^[1-9]\d{0,17}$/);
 var cleanDocument = (value) => {
   const { document, secrets } = extractWorkflowSecrets(normalizeWorkflowDocument(value));
   if (secrets.size) fail3("\u8BF7\u79FB\u9664\u660E\u6587\u5BC6\u94A5\u540E\u518D\u4FDD\u5B58\u6216\u5BFC\u5165");
@@ -6456,7 +6597,7 @@ var cleanDocument = (value) => {
   return document;
 };
 function verifiedPayload(record4) {
-  const payload = z32.strictObject({ content: z32.string().max(8e6), zip_base64: z32.string().max(28e5).optional() }).parse(record4.payload);
+  const payload = z33.strictObject({ content: z33.string().max(8e6), zip_base64: z33.string().max(28e5).optional() }).parse(record4.payload);
   const canonical2 = "{" + Object.keys(payload).sort().map((k) => JSON.stringify(k) + ": " + JSON.stringify(payload[k])).join(", ") + "}";
   if (createHash5("sha256").update(canonical2).digest("hex") !== record4.sha256) fail3("\u8D44\u6E90\u6458\u8981\u6821\u9A8C\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
   if (record4.kind === "skill" !== Boolean(payload.zip_base64)) fail3("\u8D44\u6E90\u7C7B\u578B\u4E0E\u6587\u4EF6\u683C\u5F0F\u4E0D\u5339\u914D");
@@ -6612,7 +6753,7 @@ function openStudio(ctx, grant, expire) {
       loadIssues.set(row.id, error.message);
     }
   }
-  async function request2(path, method, body, signal = grant.controller.signal, stream = false) {
+  async function request3(path, method, body, signal = grant.controller.signal, stream = false) {
     const result = await fetch(grant.base + path, {
       method,
       redirect: "error",
@@ -6643,24 +6784,24 @@ function openStudio(ctx, grant, expire) {
     }
     return doc;
   }
-  const localStore = localResources({ db, grant, request: request2, resource: resource2, bindSkill, storeHeaders, workflow(key2) {
+  const localStore = localResources({ db, grant, request: request3, resource: resource2, bindSkill, storeHeaders, workflow(key2) {
     const doc = draft(key2);
     const source = exportWorkflowDsl(executable(doc));
     workflowGraph(platformWorkflowSource(source), {}, false, "save");
     return source;
   } });
   async function pull(key2, cloud = false) {
-    const record5 = await request2("/resources/" + decimal2.parse(key2) + "/pull", "POST", {});
-    const info = z32.object({
+    const record5 = await request3("/resources/" + decimal2.parse(key2) + "/pull", "POST", {});
+    const info = z33.object({
       id: decimal2,
       resource_id: decimal2,
-      slug: z32.string(),
+      slug: z33.string(),
       name: title,
-      kind: z32.enum(["workflow", "tool", "mcp", "prompt", "skill"]),
-      state: cloud ? z32.enum(["ready", "published", "pending", "withdrawn", "rejected"]) : z32.literal("published"),
-      description: z32.string(),
-      sha256: z32.string().regex(/^[a-f0-9]{64}$/),
-      version: z32.string()
+      kind: z33.enum(["workflow", "tool", "mcp", "prompt", "skill"]),
+      state: cloud ? z33.enum(["ready", "published", "pending", "withdrawn", "rejected"]) : z33.literal("published"),
+      description: z33.string(),
+      sha256: z33.string().regex(/^[a-f0-9]{64}$/),
+      version: z33.string()
     }).parse(record5);
     if (cloud && String(record5.owner_id) === String(grant.user.id)) info.own = true;
     if (info.id !== key2) fail3("\u5E73\u53F0\u8FD4\u56DE\u7684\u7248\u672C\u4E0D\u5339\u914D");
@@ -6668,7 +6809,7 @@ function openStudio(ctx, grant, expire) {
     if (zip_base64) info.zip = zip_base64;
     return { info, content };
   }
-  const hosted = hostedWorkflows({ db, request: request2, pull, cleanDocument, create, draft });
+  const hosted = hostedWorkflows({ db, request: request3, pull, cleanDocument, create, draft });
   async function install(key2, cloud = false) {
     const { info, content } = await pull(key2, cloud);
     if (cloud && !info.own) fail3("\u53EA\u80FD\u6062\u590D\u81EA\u5DF1\u7684\u4E91\u7AEF\u7248\u672C");
@@ -6759,12 +6900,12 @@ function openStudio(ctx, grant, expire) {
           if (record5.kind !== "skill") fail3("\u8BF7\u91CD\u65B0\u9009\u62E9\u6280\u80FD");
           const version2 = Number(record5.resource.id);
           if (!Number.isSafeInteger(version2)) fail3("\u65E0\u6548\u7684\u6280\u80FD\u7248\u672C");
-          const asset = z32.object({
+          const asset = z33.object({
             id: id2,
-            sha256: z32.string().regex(/^[0-9a-f]{64}$/),
-            workflow_id: z32.literal(workflowId),
-            source_version_id: z32.coerce.number().pipe(z32.literal(version2))
-          }).parse(await request2("/workflows/" + workflowId + "/skills", "POST", { source_version_id: version2 }));
+            sha256: z33.string().regex(/^[0-9a-f]{64}$/),
+            workflow_id: z33.literal(workflowId),
+            source_version_id: z33.coerce.number().pipe(z33.literal(version2))
+          }).parse(await request3("/workflows/" + workflowId + "/skills", "POST", { source_version_id: version2 }));
           bound.set(key2, asset);
         }
         assets[key2] = bound.get(key2);
@@ -6792,7 +6933,7 @@ function openStudio(ctx, grant, expire) {
     } };
   }
   async function configure(record5) {
-    const config = await resolveMcp(record5, grant, request2, grant.controller.signal);
+    const config = await resolveMcp(record5, grant, request3, grant.controller.signal);
     if (record5.resource.headerNames?.length || config.transport === "sse") fail3("\u542B\u672C\u673A\u8BA4\u8BC1\u6216 SSE \u7684 MCP \u4EC5\u652F\u6301\u672C\u5730\u8FD0\u884C");
     const { transport, ...settings } = config;
     record5.settings = settings;
@@ -6809,8 +6950,8 @@ function openStudio(ctx, grant, expire) {
     const compiled = executable(local);
     const source = exportWorkflowDsl(compiled);
     workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, "save");
-    const access = z32.enum(["local", "owner", "signed-in", "market", "cloud"]).parse(args.access);
-    const share = access === "market" || z32.boolean().default(false).parse(args.share);
+    const access = z33.enum(["local", "owner", "signed-in", "market", "cloud"]).parse(args.access);
+    const share = access === "market" || z33.boolean().default(false).parse(args.share);
     if (share && ["local", "cloud"].includes(access)) fail3("\u4EC5\u5E73\u53F0\u6258\u7BA1\u7684\u5DE5\u4F5C\u6D41\u53EF\u4EE5\u540C\u65F6\u5206\u4EAB\u6A21\u677F");
     if (["owner", "signed-in"].includes(access) && local.document.app.mode !== "advanced-chat") fail3("\u5E73\u53F0\u6258\u7BA1\u4EC5\u652F\u6301\u5BF9\u8BDD\u5DE5\u4F5C\u6D41");
     const plan = access === "local" ? null : publicationPlan({
@@ -6827,7 +6968,7 @@ function openStudio(ctx, grant, expire) {
     const hosting = ["owner", "signed-in"].includes(access);
     let existing, sources;
     const snapshot = await plan?.execute(args.confirmation, hosting ? async () => {
-      const listing = await request2("/workflow-apps", "GET");
+      const listing = await request3("/workflow-apps", "GET");
       existing = listing.items.find((row) => row.workflow_id === local.id);
       const base = hosted.link(local.id);
       if (base && existing && (existing.id !== base.app || existing.current_version_id !== base.version))
@@ -6852,7 +6993,7 @@ function openStudio(ctx, grant, expire) {
       snapshot: { ...snapshot, editor_sources: sources, icon: appIcon(local.document.app), local_version_id: version2, document_hash: local.hash },
       ...existing ? { expected_version_id: existing.current_version_id } : { access }
     };
-    const published = existing ? await request2("/workflow-apps/" + id2.parse(existing.id) + "/versions", "POST", body) : await request2("/workflow-apps", "POST", { ...body, name: local.name, description: local.document.app.description || "" });
+    const published = existing ? await request3("/workflow-apps/" + id2.parse(existing.id) + "/versions", "POST", body) : await request3("/workflow-apps", "POST", { ...body, name: local.name, description: local.document.app.description || "" });
     const url = published.web_url ?? existing?.web_url ?? null;
     const appId = existing?.id ?? published.id;
     const current = existing ? published.id : published.current_version_id ?? published.version?.id;
@@ -6864,8 +7005,8 @@ function openStudio(ctx, grant, expire) {
   }
   function templateDocument(args) {
     const doc = blankWorkflowDocument("advanced-chat", title.parse(args.name));
-    const template = z32.enum(["basicChat", "agentChat", "knowledgeChat", "blankChat", "webChat", "docChat"]).default("basicChat").parse(args.template);
-    doc.app.description = z32.string().trim().max(400).default("").parse(args.description);
+    const template = z33.enum(["basicChat", "agentChat", "knowledgeChat", "blankChat", "webChat", "docChat"]).default("basicChat").parse(args.template);
+    doc.app.description = z33.string().trim().max(400).default("").parse(args.description);
     const icon = appIcon(args.icon);
     Object.assign(doc.app, { icon_type: icon.type, icon: icon.value, icon_background: icon.background });
     const model3 = doc.workflow.graph.nodes.find((node2) => node2.id === "llm").data.model;
@@ -6992,7 +7133,7 @@ function openStudio(ctx, grant, expire) {
     const row = input.id ? draft(input.id) : null;
     const source = input.action === "restore" ? db.prepare("SELECT doc FROM versions WHERE draft=? AND id=?").get(id2.parse(input.id), id2.parse(input.version_id))?.doc : input.source;
     if (input.action === "restore" && !source) fail3("\u672A\u627E\u5230\u672C\u5730\u7248\u672C");
-    const document = source !== void 0 ? cleanDocument(readWorkflowDsl(z32.string().min(1).max(2e5).parse(source)).raw) : row?.document;
+    const document = source !== void 0 ? cleanDocument(readWorkflowDsl(z33.string().min(1).max(2e5).parse(source)).raw) : row?.document;
     if (!document) fail3("\u8BF7\u63D0\u4F9B\u5DE5\u4F5C\u6D41 YAML \u6216\u8349\u7A3F ID");
     const compiled = expandCalls(structuredClone(document), (key2) => draft(key2).document, row ? [row.id] : []);
     const execution = platformWorkflowSource(workflowEngineSource(compiled), false);
@@ -7003,7 +7144,7 @@ function openStudio(ctx, grant, expire) {
       saveable: true,
       hash,
       nodes: compiled.workflow.graph.nodes.length,
-      ...preflight(compiled, execution, z32.record(z32.string(), z32.json()).parse(input.inputs ?? {}))
+      ...preflight(compiled, execution, z33.record(z33.string(), z33.json()).parse(input.inputs ?? {}))
     };
     if (!row || !source || row.hash !== input.hash) fail3("\u8BF7\u63D0\u4F9B\u5B8C\u6574 source \u5E76\u6838\u5BF9\u8349\u7A3F hash");
     if (hash === row.hash) return { id: row.id, hash, changed: false };
@@ -7030,20 +7171,20 @@ function openStudio(ctx, grant, expire) {
         case "workflow_guide":
           return { guide: readFileSync(new URL("./skills/zhishu-platform/references/workflows.md", import.meta.url), "utf8") };
         case "collections": {
-          const page2 = z32.number().int().min(1).max(1e4).default(1).parse(input.page);
-          const result = await request2("/knowledge/collections?page_size=50&page=" + page2, "GET", null, signal);
-          return { page: page2, total: result.total, items: result.items.map(({ id: id3, name: name2, document_count }) => ({ id: id3, name: name2, document_count })) };
+          const page3 = z33.number().int().min(1).max(1e4).default(1).parse(input.page);
+          const result = await request3("/knowledge/collections?page_size=50&page=" + page3, "GET", null, signal);
+          return { page: page3, total: result.total, items: result.items.map(({ id: id3, name: name2, document_count }) => ({ id: id3, name: name2, document_count })) };
         }
         case "wiki": {
           const id3 = decimal2.parse(input.collection_id);
-          const page2 = z32.number().int().min(1).max(1e4).default(1).parse(input.page);
-          const topic = z32.string().max(80).default("").parse(input.topic);
-          const params = new URLSearchParams({ topic, offset: String((page2 - 1) * 30) });
-          const data = await request2("/knowledge/collections/" + id3 + "/wiki?" + params, "GET", null, signal);
-          return { ...data, page: page2, sources: data.sources?.map(({ content, ...source }) => source) };
+          const page3 = z33.number().int().min(1).max(1e4).default(1).parse(input.page);
+          const topic = z33.string().max(80).default("").parse(input.topic);
+          const params = new URLSearchParams({ topic, offset: String((page3 - 1) * 30) });
+          const data = await request3("/knowledge/collections/" + id3 + "/wiki?" + params, "GET", null, signal);
+          return { ...data, page: page3, sources: data.sources?.map(({ content, ...source }) => source) };
         }
         case "hosted": {
-          const result = await request2("/workflow-apps", "GET", null, signal);
+          const result = await request3("/workflow-apps", "GET", null, signal);
           return result.items.map(({ id: id3, name: name2, description, web_url, workflow_id, current_version_id, access, enabled, revision: revision2, version: version2 }) => ({ id: id3, name: name2, description, web_url, workflow_id, current_version_id, access, enabled, revision: revision2, number: version2?.number }));
         }
         case "search":
@@ -7051,8 +7192,8 @@ function openStudio(ctx, grant, expire) {
             query: input.query,
             source: "agent",
             scope: input.scope,
-            dataset_ids: z32.array(decimal2).min(1).max(10).parse(input.collection_ids)
-          }, request2, 2e5, signal);
+            dataset_ids: z33.array(decimal2).min(1).max(10).parse(input.collection_ids)
+          }, request3, 2e5, signal);
         case "workflows":
         case "resources":
           return catalog(db, input);
@@ -7074,7 +7215,7 @@ function openStudio(ctx, grant, expire) {
           };
         }
         case "create": {
-          const doc = cleanDocument(readWorkflowDsl(z32.string().min(1).max(2e5).parse(input.source)).raw);
+          const doc = cleanDocument(readWorkflowDsl(z33.string().min(1).max(2e5).parse(input.source)).raw);
           const compiled = expandCalls(doc, (key2) => draft(key2).document, []);
           workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, "save");
           const { id: id3, name: name2, hash } = create(doc);
@@ -7085,7 +7226,7 @@ function openStudio(ctx, grant, expire) {
             ctx,
             signal: AbortSignal.any([signal, grant.controller.signal]),
             runs,
-            request: request2,
+            request: request3,
             edit,
             plan: preparePublication,
             invoke: (action, args, options) => this.invoke({ ...args, action }, signal, { ...options, session: exec?.agent?.session })
@@ -7121,7 +7262,7 @@ function openStudio(ctx, grant, expire) {
         case "create":
           return create(templateDocument(args));
         case "import":
-          return create(cleanDocument(readWorkflowDsl(z32.string().max(8e6).parse(args.source)).raw));
+          return create(cleanDocument(readWorkflowDsl(z33.string().max(8e6).parse(args.source)).raw));
         case "export":
           return exportWorkflowDsl(draft(args.id).document);
         case "hostHistory":
@@ -7138,7 +7279,7 @@ function openStudio(ctx, grant, expire) {
         case "save": {
           const doc = cleanDocument(args.document);
           const hash = workflowDocumentHash(doc);
-          const result = db.prepare("UPDATE drafts SET doc=?,name=?,updated=?,hash=? WHERE id=? AND hash=?").run(JSON.stringify(doc), title.parse(doc.app.name), Date.now(), hash, id2.parse(args.id), z32.string().parse(args.hash));
+          const result = db.prepare("UPDATE drafts SET doc=?,name=?,updated=?,hash=? WHERE id=? AND hash=?").run(JSON.stringify(doc), title.parse(doc.app.name), Date.now(), hash, id2.parse(args.id), z33.string().parse(args.hash));
           if (!result.changes) throw new PlatformError(409, "\u8349\u7A3F\u5DF2\u88AB\u5176\u4ED6\u7A97\u53E3\u4FEE\u6539\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D");
           return { hash };
         }
@@ -7171,13 +7312,13 @@ function openStudio(ctx, grant, expire) {
         case "publish":
           return publish(args);
         case "mcpTest": {
-          const item = args.id ? resource2(id2.parse(args.id)) : { kind: "mcp", content: z32.string().max(1e4).parse(args.content) };
+          const item = args.id ? resource2(id2.parse(args.id)) : { kind: "mcp", content: z33.string().max(1e4).parse(args.content) };
           if (item.kind !== "mcp") fail3("\u8BF7\u9009\u62E9 MCP");
           if (args.headers) {
             const values = headerValues(args.headers);
             item.readHeaders = async () => values;
           }
-          const tools = await discover({ ...item, tested: true }, grant, request2, AbortSignal.any([signal ?? grant.controller.signal, grant.controller.signal]));
+          const tools = await discover({ ...item, tested: true }, grant, request3, AbortSignal.any([signal ?? grant.controller.signal, grant.controller.signal]));
           if (args.id) {
             const key2 = item.id;
             const current = db.prepare("SELECT content,info FROM installed WHERE id=?").get(key2);
@@ -7205,7 +7346,7 @@ function openStudio(ctx, grant, expire) {
         case "resourceRestore":
           return localStore.restore(id2.parse(args.id), args.version);
         case "deleteResourceVersion": {
-          const key2 = id2.parse(args.id), version2 = z32.string().min(1).parse(args.version);
+          const key2 = id2.parse(args.id), version2 = z33.string().min(1).parse(args.version);
           if (localStore.busy.has(key2)) fail3("\u8D44\u6E90\u6B63\u5728\u66F4\u65B0");
           const saved = db.prepare(`SELECT v.content,v.info FROM resource_versions v JOIN installed i ON i.id=v.local
             WHERE v.local=? AND v.version=? AND v.version<>json_extract(i.info,'$.version')`).get(key2, version2);
@@ -7240,7 +7381,7 @@ function openStudio(ctx, grant, expire) {
         case "localReferences": {
           if (!args.knowledge) return localReferences(id2.parse(args.id));
           const key2 = decimal2.parse(args.id);
-          const remote = await request2("/knowledge/collections/" + key2 + "/references", "GET", null, signal);
+          const remote = await request3("/knowledge/collections/" + key2 + "/references", "GET", null, signal);
           return [...localReferences(key2, true), ...remote.items];
         }
         case "cloudUpload": {
@@ -7249,15 +7390,15 @@ function openStudio(ctx, grant, expire) {
           return localStore.submit(key2, false, void 0, true);
         }
         case "cloudList": {
-          const kind = z32.enum(["skill", "mcp", "tool", "prompt", "workflow"]).parse(args.kind);
+          const kind = z33.enum(["skill", "mcp", "tool", "prompt", "workflow"]).parse(args.kind);
           const query2 = new URLSearchParams({
             mine: "true",
             owner_id: String(grant.user.id),
             kind,
-            page: String(z32.number().int().positive().parse(args.page)),
-            q: z32.string().max(120).parse(args.query)
+            page: String(z33.number().int().positive().parse(args.page)),
+            q: z33.string().max(120).parse(args.query)
           });
-          const result = await request2("/resources?" + query2, "GET", null, signal);
+          const result = await request3("/resources?" + query2, "GET", null, signal);
           const items = result.items.filter((row) => String(row.owner_id) === String(grant.user.id));
           const states = JSON.stringify(Object.fromEntries(items.map((row) => [row.id, row.state])));
           for (const table of ["installed", "resource_versions"]) {
@@ -7270,19 +7411,19 @@ function openStudio(ctx, grant, expire) {
         case "cloudRestore":
           return install(decimal2.parse(args.id), true);
         case "cloudReferences":
-          return request2("/resources/" + decimal2.parse(args.id) + "/references", "GET", null, signal);
+          return request3("/resources/" + decimal2.parse(args.id) + "/references", "GET", null, signal);
         case "cloudSharePlan":
-          return request2("/resources/" + decimal2.parse(args.id) + "/share-plan", "GET", null, signal);
+          return request3("/resources/" + decimal2.parse(args.id) + "/share-plan", "GET", null, signal);
         case "cloudChange": {
           const vid = decimal2.parse(args.id);
-          const revision2 = z32.number().int().positive().parse(args.revision);
-          const op = z32.enum(["unshare", "submit", "delete"]).parse(args.operation);
+          const revision2 = z33.number().int().positive().parse(args.revision);
+          const op = z33.enum(["unshare", "submit", "delete"]).parse(args.operation);
           const path = "/resources/" + vid;
           if (op === "delete") {
-            await request2(path + "?revision=" + revision2, "DELETE");
+            await request3(path + "?revision=" + revision2, "DELETE");
             syncVersion(vid, "deleted");
           } else {
-            const reply = await request2(path + "/" + op, "POST", { revision: revision2 });
+            const reply = await request3(path + "/" + op, "POST", { revision: revision2 });
             syncVersion(vid, op === "unshare" ? "withdrawn" : reply.state);
             if (op === "submit") return reply.state;
           }
@@ -7290,11 +7431,11 @@ function openStudio(ctx, grant, expire) {
         }
         case "hostChange": {
           const path = "/workflow-apps/" + id2.parse(args.id);
-          const revision2 = z32.number().int().positive().parse(args.revision);
-          const operation = z32.enum(["enable", "pause", "remove", "owner", "signed-in"]).parse(args.operation);
-          if (operation === "remove") return request2(path, "DELETE", { revision: revision2 });
-          if (["owner", "signed-in"].includes(operation)) return request2(path + "/access", "PUT", { revision: revision2, access: operation });
-          return request2(path + "/availability", "POST", { revision: revision2, enabled: operation === "enable" });
+          const revision2 = z33.number().int().positive().parse(args.revision);
+          const operation = z33.enum(["enable", "pause", "remove", "owner", "signed-in"]).parse(args.operation);
+          if (operation === "remove") return request3(path, "DELETE", { revision: revision2 });
+          if (["owner", "signed-in"].includes(operation)) return request3(path + "/access", "PUT", { revision: revision2, access: operation });
+          return request3(path + "/availability", "POST", { revision: revision2, enabled: operation === "enable" });
         }
         case "install":
           return install(args.id);
@@ -7333,7 +7474,7 @@ function openStudio(ctx, grant, expire) {
             local,
             args,
             grant,
-            request2,
+            request3,
             runs,
             resource2,
             (key2, source, node2) => attachSkills(key2, source, resource2, { node: node2 }),
@@ -7385,7 +7526,7 @@ function openStudio(ctx, grant, expire) {
         case "decide": {
           const pending = runs.get(id2.parse(args.run))?.approvals.get(id2.parse(args.approval));
           if (!pending) throw new PlatformError(409, "\u5BA1\u6279\u5DF2\u5904\u7406\u6216\u5931\u6548");
-          pending.decide(z32.boolean().parse(args.allowed));
+          pending.decide(z33.boolean().parse(args.allowed));
           return true;
         }
         case "stop":
@@ -7406,7 +7547,7 @@ function mountStudio(ctx, capture, expire) {
     async execute(input, exec) {
       const grant = await capture();
       if (!grant?.studio) fail3("\u8BF7\u5148\u5728\u667A\u67A2\u7684\u300C\u5E73\u53F0\u8D26\u53F7\u300D\u767B\u5F55");
-      const data = await grant.studio.operate(z32.object({ action: z32.string() }).loose().parse(input), exec.signal, exec);
+      const data = await grant.studio.operate(z33.object({ action: z33.string() }).loose().parse(input), exec.signal, exec);
       grant.controller.signal.throwIfAborted();
       const text3 = toolResult(data, input);
       if (text3.length > 2e5) fail3("\u5185\u5BB9\u8FC7\u957F\uFF0C\u8BF7\u5728\u667A\u67A2\u9762\u677F\u4E2D\u67E5\u770B");
@@ -7417,17 +7558,17 @@ function mountStudio(ctx, capture, expire) {
     path: "/api/zhishu/studio",
     methods: ["POST"],
     requestBody: "buffered",
-    async fetch(request2) {
-      if (request2.headers.get("content-type") !== "application/json") return new Response(null, { status: 415 });
+    async fetch(request3) {
+      if (request3.headers.get("content-type") !== "application/json") return new Response(null, { status: 415 });
       const grant = await capture();
       if (!grant?.studio) return new Response(null, { status: 401 });
       try {
-        const result = await grant.studio.invoke(await request2.json(), request2.signal);
+        const result = await grant.studio.invoke(await request3.json(), request3.signal);
         grant.controller.signal.throwIfAborted();
         if (result instanceof Response) return result;
         return Response.json(result, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
-        const message = error instanceof z32.ZodError ? error.issues[0]?.message : error.message;
+        const message = error instanceof z33.ZodError ? error.issues[0]?.message : error.message;
         return Response.json({ message: String(message).slice(0, 350) }, { status: error instanceof PlatformError ? error.status : 422 });
       }
     }
