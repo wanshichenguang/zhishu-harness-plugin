@@ -87,7 +87,9 @@ export function createAdapter(grant, catalog, expire) {
     return model
   }
   async function* stream(options) {
-    const signal = AbortSignal.any([grant.controller.signal, AbortSignal.timeout(300000), ...(options.signal ? [options.signal] : [])])
+    // Workflow requests already have the node and run deadlines, including time spent on tools.
+    const signal = options.workflow && options.signal ? AbortSignal.any([grant.controller.signal, options.signal])
+      : AbortSignal.any([grant.controller.signal, AbortSignal.timeout(300000), ...(options.signal ? [options.signal] : [])])
     signal.throwIfAborted()
     const messages = options.messages.map(message)
     if (options.system) messages.unshift({ role: 'system', content: options.system })

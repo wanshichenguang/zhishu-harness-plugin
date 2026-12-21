@@ -54,6 +54,13 @@ const graph = {
 const draft = {id:'qa',name:'报表助手',document:{kind:'app',version:'0.7.0',app:{name:'报表助手',mode:'advanced-chat'},
   workflow:{graph,environment_variables:[],conversation_variables:[],features:{file_upload:{enabled:true}}}}}
 const result = {state:'succeeded',events:[],outputs:{answer:'报告生成完毕。'},artifacts:files}
+const versions=[{id:'latest',created:1700000000000},{id:'earlier',created:1600000000000}]
+const running={state:'running',events:[
+  {name:'NodeRunStartedEvent',time:Date.now()-2000,data:{id:'first',node_id:'start',node_title:'开始'}},
+  {name:'NodeRunSucceededEvent',time:Date.now()-1998,data:{id:'first',node_id:'start',node_title:'开始',node_run_result:{outputs:{}}}},
+  {name:'NodeRunStartedEvent',time:Date.now()-1995,data:{id:'second',node_id:'agent',node_title:'Agent'}},
+  {name:'NodeActivity',data:{id:'second',phase:'callingTool',round:2,limit:20,tool:'read_file'}},
+]}
 const record = {id:'r1',conversation_id:'test',created_at:123,question:'生成月报',state:'succeeded',answer:result.outputs.answer}
 const reportPath = 'outputs/第一轮/汇总 #1.xlsx'
 await page.route('https://test.local/**', async route=>{
@@ -76,6 +83,7 @@ await page.route('https://test.local/**', async route=>{
       {local:'demo',name:'报表技能',kind:'skill'}, {local:'stats',name:'统计服务',kind:'mcp'},
       {local:'docs',name:'文档服务',kind:'mcp'}, {local:'http',name:'月度数据',kind:'tool'},
     ],drafts:[draft,{id:'report',name:'生成图表'}]},
+    versions,openVersion:{...draft,version:body.version},runVersion:'local',open:draft,
     plugins:[],debug:'r'+requests.filter(item=>item.action==='debug').length,
     artifact:{id:body.file,data},logs:{items:[record]},trace:{...record,...result},revealArtifact:{directory:'output'},
   }[body.action] ?? {items:[],rerank_models:[]}})
@@ -235,6 +243,41 @@ try {
   assert.deepEqual(savedAgent.data.resources.tool,['http'])
   assert.deepEqual(savedAgent.data.resources.workflow,[])
   assert.deepEqual(savedAgent.data.deferred_resources,['stats'])
+  await page.locator('.zs-debug').getByRole('button',{name:'关闭',exact:true}).click()
+  await page.locator('.zs-bar').getByText('预览',{exact:true}).click()
+  await page.evaluate(frame=>{
+    const original=window.fetch
+    window.fetch=(url,init)=>{
+      if(url==='/api/zhishu/studio' && JSON.parse(init.body).action==='stream'){
+        window.fetch=original
+        return new Response(new ReadableStream({start(controller){
+          controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(frame)+'\n\n'))
+          window.endRun=()=>controller.close()
+        }}))
+      }
+      return original(url,init)
+    }
+  },running)
+  await composer.locator('textarea').fill('进度测试')
+  await composer.locator('textarea').press('Enter')
+  await page.locator('.zs-trace').getByText(/轮次 2\/20 · 调用工具 · read_file/).waitFor()
+  await page.locator('[data-run-edge="running"]').waitFor({state:'attached'})
+  if(process.env.ZHISHU_SCREENSHOTS)await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'flow-preview.png')})
+  await page.getByRole('button',{name:'展开预览'}).click()
+  assert((await page.locator('.zs-debug').boundingBox()).width>1100)
+  await page.getByRole('button',{name:'收起预览'}).click()
+  await page.evaluate(()=>window.endRun())
+  await page.locator('[data-run-edge="failed"]').waitFor({state:'attached'})
+  await page.locator('.zs-bar').getByRole('button',{name:'返回'}).click()
+  await page.locator('.zs-workflow-card').first().getByRole('button',{name:'本地运行'}).click()
+  await page.getByLabel('选择本地版本').selectOption('earlier')
+  await page.locator('.zs-local-app[data-version=earlier]').waitFor()
+  await page.locator('.zs-local-app .zs-write textarea').fill('运行旧版本')
+  await page.locator('.zs-local-app .zs-write textarea').press('Enter')
+  await page.locator('.zs-local-app').getByText(result.outputs.answer).waitFor()
+  assert((await page.locator('.zs-local-app .zs-debug').boundingBox()).width>780)
+  assert.equal(requests.find(item=>item.action==='runVersion').version,'earlier')
+  if(process.env.ZHISHU_SCREENSHOTS)await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'local-version.png')})
   await page.evaluate(()=>window.hosted())
   const hostedZip = page.waitForEvent('download')
   await logs.getByRole('button',{name:'全部下载'}).click()

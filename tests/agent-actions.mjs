@@ -92,6 +92,10 @@ try{
   route.edges=[['start','source','check'],['check','yes','match'],['check','false','fallback']].map(([source,sourceHandle,target])=>
     ({id:source+target,type:'custom',source,sourceHandle,target,targetHandle:'target'}))
   const routeDraft=await call('create',{source:stringify(branch)})
+  const localVersion=await grant.studio.invoke({action:'publish',id:routeDraft.id,hash:routeDraft.hash,access:'local'})
+  const savedRun=await call('run',{id:routeDraft.id,version_id:localVersion.version,inputs:{'sys.query':'invoice'}})
+  assert.equal(savedRun.version_id,localVersion.version)
+  assert.equal(savedRun.outputs.answer,'invoice')
   const routeSchema=await call('node_schema',{id:routeDraft.id,node:'check'})
   assert.equal(routeSchema.inputs[0].type,'string')
   assert(routeSchema.outputs.some(v=>v.name==='selected_case_id'))

@@ -91,7 +91,9 @@ export async function withMcp(keys, load, grant, request, signal, invoke, deferr
       if (deferred.has(key)) {
         let pending
         const connection = () => pending ??= connect(record).catch(error=>{pending=undefined;throw error})
-        indirect.push({id:key,name:record.name,kind:'mcp',list:async()=> (await connection()).list(),
+        indirect.push({id:key,name:record.name,kind:'mcp',
+          description:record.resource?.description?.trim() || record.resource?.slug,
+          list:async()=> (await connection()).list(),
           call:async(name,args)=> (await connection()).call(name,args)})
         continue
       }

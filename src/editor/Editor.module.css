@@ -21,6 +21,14 @@
 .node[data-run-state=succeeded] { outline: 2px solid #17b26a; }
 .node[data-run-state=failed] { outline: 2px solid #f04438; }
 .node[data-run-state=exception] { outline: 2px solid #f79009; }
+.node[data-run-state=cancelled] {outline:2px solid #98a2b3}
+.node[data-run-state=running] {box-shadow:0 0 0 6px color-mix(in srgb,var(--accent) 12%,transparent)}
+[data-run-state=running] .runBadge {color:var(--accent)}
+[data-run-state=succeeded] .runBadge {color:#039855}
+[data-run-state=failed] .runBadge {color:#e5484d}
+.activePath {stroke-dasharray:4 8}
+@keyframes flowDash {to {stroke-dashoffset:-24}}
+@media(prefers-reduced-motion:no-preference){.activePath {animation:flowDash 1s linear infinite}}
 .node[data-waiting=true] { opacity: .7; }
 .nodeHeader { display: flex; align-items: center; gap: 8px; padding: 9px 10px 6px; }
 .glyph { display: inline-grid; place-items: center; width: 24px; height: 24px; flex-shrink: 0; color: white; background: var(--node-color); border-radius: 8px; }

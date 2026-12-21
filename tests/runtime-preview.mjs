@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { mountStudio } from '../studio.js'
+import { runTrace } from '../src/run-trace.js'
 import { parse } from 'yaml'
 import { zipSync, strToU8 } from 'fflate'
 
@@ -30,6 +31,57 @@ async function readRun(draft, inputs, observe, options) {
 }
 
 try {
+  {
+    const draft=await call('create',{name:'Agent version',template:'agentChat'})
+    const graph=draft.document.workflow.graph,agent=graph.nodes[1].data
+    agent.model.completion_params={temperature:0,max_tokens:30000}
+    agent.sandbox_tools={terminal:false,edit:false,view_image:false,read_file:false,team:false}
+    agent.timeout_seconds=1
+    draft.hash=(await call('save',draft)).hash
+    const {version}=await call('publish',{id:draft.id,hash:draft.hash,access:'local'})
+    agent.model.completion_params.temperature=1
+    draft.hash=(await call('save',draft)).hash
+    const activity=[]
+    adapter.prepareCall=async()=>({async *stream({signal,temperature,maxTokens,workflow}){
+      assert.deepEqual([temperature,maxTokens,workflow],[0,30000,true])
+      yield {type:'reasoning-delta',text:'hidden reasoning'}
+      await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+    }})
+    const timer=setTimeout(()=>{},3000)
+    const {run,result}=await readRun({action:'runVersion',id:draft.id,version},{'sys.query':'wait'},frame=>activity.push(...frame.events))
+    clearTimeout(timer)
+    assert.match(result.error,/Agent 节点超时（1 秒）/)
+    assert(activity.some(event=>event.data.phase==='thinkingModel'))
+    assert(!JSON.stringify(activity).includes('hidden reasoning'))
+    const recorded=await call('trace',{id:draft.id,run})
+    assert.equal(recorded.version_id,version)
+    assert(recorded.steps.at(-1).elapsed>=900)
+    const projection=runTrace([...activity,...result.events],result.state,result.error,result.finishedAt,graph)
+    assert.equal(projection.states.get('agent'),'failed')
+    assert(projection.traces.at(-1).elapsed>=900)
+    assert.equal((await call('open',{id:draft.id})).hash,draft.hash)
+    await call('deleteVersion',{id:draft.id,version})
+    await assert.rejects(call('runVersion',{id:draft.id,version,inputs:{}}),/版本不存在/)
+    agent.timeout_seconds=60
+    draft.hash=(await call('save',draft)).hash
+    adapter.prepareCall=async()=>({async *stream(){
+      for(let i=0;i<12001;i++) yield {type:'text-delta',text:'字'}
+    }})
+    const long=await readRun(draft,{'sys.query':'long'})
+    assert.equal(long.result.outputs?.answer.length,12001,long.result.error)
+    const replay=await studio.invoke({action:'stream',run:long.run},AbortSignal.timeout(5000))
+    const packet=JSON.parse((await replay.text()).slice(6))
+    assert.equal(packet.events.filter(e=>e.name==='AnswerChunk').map(e=>e.data.text).join(''),long.result.outputs.answer)
+  }
+  {
+    const graph={nodes:[{id:'branch',data:{type:'if-else'}},{id:'join',data:{type:'answer'}}],
+      edges:['yes','false'].map(port=>({id:port,source:'branch',sourceHandle:port,target:'join'}))}
+    const projected=runTrace([
+      {name:'NodeRunSucceededEvent',time:10,data:{id:'a',node_id:'branch',node_run_result:{outputs:{selected_case_id:null}}}},
+      {name:'NodeRunStartedEvent',time:11,data:{id:'b',node_id:'join'}},
+    ],'running',null,null,graph)
+    assert.deepEqual([...projected.edges],[['false','running']])
+  }
   for (const template of ['basicChat', 'agentChat']) {
     const draft = await call('create', { name: template, template })
     const node = draft.document.workflow.graph.nodes[1]
@@ -84,6 +136,53 @@ try {
   const { result } = await readRun(saved, {})
   assert.equal(result.outputs?.answer, 'Count: 0 / 0 / 99', result.error)
   console.log('Preview first chunk, partial text, fallback, history and typed child defaults passed')
+  {
+    const api=await call('localCreate',{name:'Submit',kind:'tool',slug:'submit',description:'Submit a report',version:'1.0.0',
+      content:JSON.stringify({name:'submit',description:'Submit a report',input_schema:{type:'object'},
+        request:{url:'https://example.test/submit',method:'POST'}})})
+    for (const kind of ['direct','indirect','error','metadata','team','empty']) {
+      const draft=await call('create',{name:'Retry '+kind,template:'agentChat'})
+      const agent=draft.document.workflow.graph.nodes[1].data
+      agent.resources.tool=[api]
+      agent.retry_config={retry_enabled:true,max_retries:1,retry_interval:0}
+      agent.error_strategy='default-value'
+      agent.default_value=[{key:'text',type:'string',value:'fallback'}]
+      agent.sandbox_tools={terminal:false,edit:false,view_image:false,read_file:false,team:kind==='team'}
+      if (kind==='indirect'||kind==='metadata') agent.deferred_resources=[api]
+      draft.hash=(await call('save',draft)).hash
+      let dispatches=0,attempts=0
+      globalThis.fetch=async(url,init)=>{
+        assert.equal(String(url),'https://example.test/submit')
+        assert.equal(init.method,'POST')
+        dispatches++
+        if(kind==='error') throw Error('No confirmation')
+        return Response.json({accepted:true})
+      }
+      adapter.prepareCall=async()=>({async *stream({messages,tools}){
+        const delegated=kind==='team'&&!tools.some(t=>t.name==='run_team')
+        if(messages.at(-1).role==='tool') {
+          if(delegated)yield {type:'text-delta',text:'submitted'}
+          yield {type:'finish',reason:{kind:'stop'}}
+          return
+        }
+        if(!delegated)attempts++
+        if(kind==='empty'){
+          yield {type:'finish',reason:{kind:'stop'}}
+          return
+        }
+        const [name,args]=delegated?['http_tool_1',{}]:kind==='team'?['run_team',{tasks:['submit']}]:
+          kind==='indirect'?['functions_exec',{action:'call',resource:api,arguments:{}}]:
+          kind==='metadata'?['functions_exec',{action:'schema',resource:api}]:['http_tool_1',{}]
+        yield {type:'tool-call-delta',name,id:'submit',argumentsDelta:JSON.stringify(args)}
+        yield {type:'finish',reason:{kind:'tool-calls'}}
+      }})
+      const {result}=await readRun(draft,{'sys.query':'send'})
+      assert.equal(result.outputs?.answer,'fallback',result.error)
+      const readOnly=kind==='metadata'||kind==='empty'
+      assert.deepEqual({dispatches,attempts},readOnly?{dispatches:0,attempts:2}:{dispatches:1,attempts:1},kind)
+    }
+    console.log('Automatic retries only before external effects, including tool errors and delegated tasks')
+  }
   const machine = await call('create',{name:'Legacy Python placement'})
   machine.document.workflow.graph.nodes[1].data={type:'code',title:'Local',code_language:'python3',
     code:'def main():\n    return {"text":"hello"}',variables:[],outputs:{text:{type:'string'}}}
@@ -234,7 +333,13 @@ try {
       yield {type:'text-delta',text:'complete'}
     }
   }})
-  const localTeam=await readRun(localDraft,{'sys.query':'parallel'},undefined,{...options,approve:async label=>{localApprovals.push(label);return true}})
+  const {version}=await call('publish',{id:localDraft.id,hash:localDraft.hash,access:'local'})
+  const phases=[]
+  const localTeam=await readRun({action:'runVersion',id:localDraft.id,version},{'sys.query':'parallel'},frame=>{
+    phases.push(...frame.events.filter(event=>event.name==='NodeActivity').map(event=>event.data))
+  },{...options,approve:async label=>{localApprovals.push(label);return true}})
+  assert(phases.some(item=>item.phase==='callingTool'&&item.tool==='run_team'))
+  assert(phases.some(item=>item.phase==='waitingModel'&&item.round===2))
   assert.equal(localTeam.result.state,'succeeded',localTeam.result.error)
   assert.equal(localApprovals.length,1)
   assert.deepEqual(localTeam.result.artifacts.map(item=>item.name).sort(),['one.txt','two.txt'])

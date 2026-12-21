@@ -26,6 +26,8 @@
 
 ## 节点选型和数据
 
+改写检索用 `["改写节点ID","text"]` 绑定查询词。LLM 的推理片段保存在 `reasoning_content`，只有正文参与结构化 JSON 解析。Agent 一旦尝试调用可能写入数据的工具，后续模型失败时不会自动重跑整个节点。重试前从运行记录确认外部操作是否已经完成。
+
 | 节点 | 配置及读入 | 输出及注意事项 |
 | --- | --- | --- |
 | start | variables 定义文本、数字、选择、文件、文件列表等，required 控制必填 | 以变量名暴露字段。聊天消息是 sys.query，附件区图片是 sys.files |
@@ -62,7 +64,7 @@ resources:
 deferred_resources: [reports-id]
 ```
 
-按需资源共用 `functions_exec`。用 `action=list` 查看资源，`search` 按 resource 和可选 query 查工具。列表每页 20 条，下一页传 offset=next_offset。用 `schema` 按 resource 和 tool 读实时参数。用 `call` 传 resource、tool 和 arguments 对象执行，空参数传 {}。HTTP 工具和子工作流可省略 tool。搜索、查询参数和调用前都会重新查询对应 MCP，参数由服务端校验。只有 call 会执行目标工具。查询也消耗 Agent 步数，按任务复杂度设置 max_steps。运行日志中的 functions_exec 调用包含动作和资源 ID。
+按需资源共用 `functions_exec`。系统提示中的目录中每条记录包含资源 ID、类型、名称和简介。已知 ID 时可直接 `search` 查询 MCP 工具，或用 `schema` 查看参数，无需先调用 `list`。目录正文上限 4 KiB。需要补查时用 `action=list`，query 可匹配名称、类型或简介。用 `search` 按 resource 和可选 query 查工具。列表每页 20 条，下一页传 offset=next_offset。用 `schema` 按 resource 和 tool 读实时参数。用 `call` 传 resource、tool 和 arguments 对象执行，空参数传 {}。HTTP 工具和子工作流可省略 tool。搜索、查询参数和调用前都会重新查询对应 MCP，参数由服务端校验。只有 call 会执行目标工具。查询也消耗 Agent 步数，按任务复杂度设置 max_steps。运行日志中的 functions_exec 调用包含动作和资源 ID。
 
 ## 文件和 Agent 工具
 
@@ -95,7 +97,9 @@ def main(docs):
 
 文件审查可用 docChat 起步，files 传工作区文件和开始节点变量，抽取后先校验内容。金额、数量、是否缺项等确定性判断可用代码或条件节点，模型负责解释和结构化抽取。测试正常文件、空文件、同名记录、缺字段、单位不一致和边界值。没有实际运行证据时只标为待测。
 
-运行可传 inputs、files、history。子节点调试可传 node 与 pool。读代理任务的运行状态时复用同一个 run_id，避免重复执行。trace 指定 node 检查首个偏离预期的输入输出。evaluate 对已记录的结果执行断言。对已知不通过的样本，保留原记录，修复后用同样输入复测并检查曾通过的样本。按风险和用户预算决定迭代次数。
+运行可传 inputs、files、history。本地 run 指定 version_id 时按保存的主工作流版本整图运行，不改草稿。调试草稿可传 hash，单节点调试可传 node 与 pool。Agent 的 max_tokens 限制单轮模型调用，temperature 可设为 0；max_steps 和 timeout_seconds 分别限制节点轮数和总耗时。本地整次运行最多一小时。
+
+读代理任务的运行状态时复用同一个 run_id，避免重复执行。trace 指定 node 检查首个偏离预期的输入输出。evaluate 对已记录的结果执行断言。对已知不通过的样本，保留原记录，修复后用同样输入复测并检查曾通过的样本。按风险和用户预算决定迭代次数。
 
 ```json
 {"action":"evaluate","id":"草稿 UUID","run_id":"运行 UUID","checks":[{"path":["outputs","answer"],"op":"contains","value":"缺少材料"},{"path":["outputs","answer"],"op":"excludes","value":"参考来源"}]}

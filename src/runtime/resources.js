@@ -30,8 +30,12 @@ function manifest(zip) {
 
 export function localResources({db,grant,request,resource,bindSkill,storeHeaders,workflow}) {
   const busy=new Set()
-  function archive(key){
-    db.prepare("INSERT OR REPLACE INTO resource_versions(local,version,info,content,extra,created) SELECT id,json_extract(info,'$.version'),info,content,extra,? FROM installed WHERE id=?").run(Date.now(),key)
+  // A version belongs either to the active installation or to history. Call inside the swap transaction.
+  function archive(key,nextVersion){
+    db.prepare(`INSERT OR REPLACE INTO resource_versions(local,version,info,content,extra,created)
+      SELECT id,json_extract(info,'$.version'),info,content,extra,? FROM installed
+      WHERE id=? AND json_extract(info,'$.version')<>?`).run(Date.now(),key,nextVersion)
+    db.prepare('DELETE FROM resource_versions WHERE local=? AND version=?').run(key,nextVersion)
   }
   function history(key){
     return db.prepare(`SELECT v.version,v.created,json_extract(v.info,'$.state') AS state
@@ -42,13 +46,18 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
     busy,archive,history,
     restore(key,version){
       if(busy.has(key))fail('资源正在更新')
-      const row=db.prepare('SELECT * FROM resource_versions WHERE local=? AND version=?').get(key,z.string().parse(version))
-      if(!row)fail('找不到此版本')
-      const info={...JSON.parse(row.info),...JSON.parse(row.extra)}
-      archive(key)
-      bindSkill(key,info,row.content)
-      db.prepare('UPDATE installed SET info=?,content=?,extra=? WHERE id=?').run(row.info,row.content,row.extra,key)
-      return true
+      db.exec('BEGIN IMMEDIATE')
+      try{
+        const row=db.prepare(`SELECT v.info,v.extra,v.content FROM resource_versions v JOIN installed i ON i.id=v.local
+          WHERE v.local=? AND v.version=? AND v.version<>json_extract(i.info,'$.version')`).get(key,z.string().parse(version))
+        if(!row)fail('找不到此历史版本')
+        const info={...JSON.parse(row.info),...JSON.parse(row.extra)}
+        archive(key,version)
+        db.prepare('UPDATE installed SET info=?,content=?,extra=? WHERE id=?').run(row.info,row.content,row.extra,key)
+        bindSkill(key,info,row.content)
+        db.exec('COMMIT')
+        return true
+      }catch(error){db.exec('ROLLBACK');throw error}
     },
     async withdraw(key){
       const info=resource(key).resource
@@ -122,9 +131,13 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
         if(info.kind==='tool'&&args.schema)info.schema=z.string().max(2000000).parse(args.schema)
       }
       grant.controller.signal.throwIfAborted()
-      if(prior)archive(key)
-      putResource(db,key,family,info,content)
-      return key
+      db.exec('BEGIN IMMEDIATE')
+      try{
+        if(prior)archive(key,info.version)
+        putResource(db,key,family,info,content)
+        db.exec('COMMIT')
+        return key
+      }catch(error){db.exec('ROLLBACK');throw error}
     },
     async submit(key,inspectOnly=false,publication,privateOnly=false){
       const row=resource(key), info=row.resource

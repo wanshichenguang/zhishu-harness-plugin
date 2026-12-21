@@ -40,11 +40,6 @@ function contentHash(doc){
 }
 
 export function hostedWorkflows({db,request,pull,cleanDocument,create,draft}){
-  const legacy=db.prepare(`SELECT h.draft,h.hash,CASE WHEN d.hash=h.hash THEN d.doc ELSE
-    (SELECT doc FROM versions WHERE draft=h.draft AND hash=h.hash LIMIT 1) END AS doc
-    FROM hosted_links h JOIN drafts d ON d.id=h.draft WHERE h.content_hash IS NULL AND h.hash IS NOT NULL`)
-  const backfill=db.prepare('UPDATE hosted_links SET content_hash=? WHERE draft=? AND hash=? AND content_hash IS NULL')
-  for(const row of legacy.all())if(row.doc)backfill.run(contentHash(JSON.parse(row.doc)),row.draft,row.hash)
   const drafts=db.prepare(`SELECT d.id,d.name,d.updated,d.hash,h.hash AS hostedHash,h.version AS hostedVersion,
     json_extract(d.doc,'$.app') AS app,h.content_hash,
     CASE WHEN d.hash<>h.hash AND h.content_hash IS NOT NULL THEN d.doc END AS compare

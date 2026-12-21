@@ -59,6 +59,7 @@ export function bindHttp(record, name, signal, limit) {
   if (base.search || base.origin.includes('{{')) throw new Error('HTTP 模板不能修改服务地址，查询参数请使用 query')
   const validate = new Ajv({strict:false,ownProperties:true}).compile(spec.input_schema)
   return {
+    description:spec.description,
     definition:{name,description:spec.name + ': ' + spec.description,parameters:spec.input_schema},
     label:spec.name + ' · ' + options.method + ' ' + base.origin,
     async call(args) {

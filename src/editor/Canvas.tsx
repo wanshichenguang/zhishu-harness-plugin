@@ -22,12 +22,13 @@ import { text } from './values.ts'
 import { chatModelDefaults } from '../chat-defaults.ts'
 
 /** Live state of one node during a run, for canvas colors. */
-export type NodeRunState = 'waiting' | 'running' | 'succeeded' | 'failed' | 'exception'
+export type NodeRunState = 'waiting' | 'running' | 'succeeded' | 'failed' | 'exception' | 'cancelled'
 
 interface CanvasContext {
   graph: EditorGraph
   readonly: boolean
   run: ReadonlyMap<string, NodeRunState>
+  paths?: ReadonlyMap<string, NodeRunState> | undefined
   t: (key: EditorKey) => string
   openPicker: (anchor: { x: number; y: number }, at: InsertAt) => void
   note: (id: string, text: string) => void
@@ -151,13 +152,17 @@ const NoteNode = memo(function NoteNode({ id, data, selected }: NodeProps<{ node
 
 function InsertEdge(props: EdgeProps) {
   const { id, source, target, sourceHandleId, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected } = props
-  const { openPicker, readonly, run, t } = useCanvas()
+  const { openPicker, readonly, paths, t } = useCanvas()
   const [path, labelX, labelY] = getBezierPath({ sourceX: sourceX - 8, sourceY, targetX: targetX + 8, targetY,
     sourcePosition, targetPosition, curvature: 0.16 })
-  const done = run.get(source) === 'succeeded' && run.has(target) && run.get(target) !== 'waiting'
-  const stroke = selected ? 'var(--accent)' : sourceHandleId === 'fail-branch' ? '#f79009' : done ? '#17b26a' : '#d0d5dd'
+  const state=paths?.get(id)
+  const stroke = selected || state==='running' ? 'var(--accent)' : state==='failed' ? '#f04438'
+    : state==='exception' || (state && sourceHandleId==='fail-branch') ? '#f79009' : state==='succeeded' ? '#17b26a' : '#d0d5dd'
   return <>
-    <BaseEdge id={id} path={path} style={{ stroke, strokeWidth: 2 }} />
+    <BaseEdge id={id} path={path} style={{ stroke, strokeWidth: state ? 3 : 2 }} />
+    {state==='running' && <path d={path} className={css.activePath} fill="none" stroke="var(--dsw-alias-bg-module-platform, #f2f4f7)" strokeWidth={3} pointerEvents="none"/>}
+    {state && <path d="M-4,-5 L2,0 L-4,5" transform={`translate(${targetX-11},${targetY})`}
+      fill="none" stroke={stroke} strokeWidth={2.5} strokeLinecap="round" pointerEvents="none" data-run-edge={state} />}
     {!readonly && <EdgeLabelRenderer>
       <div className={`${css.edgeLabel} ${css.edgePlus} nodrag nopan`} style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
         <button type="button" className={css.plus} aria-label={t('insertHere')} onClick={(event) => {
@@ -182,6 +187,8 @@ export interface CanvasProps {
   readonly: boolean
   /** Node states of the run being shown. */
   run?: ReadonlyMap<string, NodeRunState> | undefined
+  paths?: ReadonlyMap<string, NodeRunState> | undefined
+  preview?: boolean | undefined
   t: (key: EditorKey) => string
   /** "Run this step" from a node's menu; absent where single-step runs are unavailable. */
   runStep?: ((id: string) => void) | undefined
@@ -201,7 +208,7 @@ export function Canvas(props: CanvasProps) {
   return <ReactFlowProvider><Inner {...props} /></ReactFlowProvider>
 }
 
-function Inner({ store, snapshot, readonly, run, t, runStep, children, plugins }: CanvasProps) {
+function Inner({ store, snapshot, readonly, run, paths, preview, t, runStep, children, plugins }: CanvasProps) {
   const flow = useReactFlow()
   const graph = snapshot.document.workflow.graph
   const [measured, setMeasured] = useState<ReadonlyMap<string, { width: number; height: number }>>(new Map())
@@ -235,8 +242,8 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children, plugins }
 
   const openPicker = useCallback((anchor: { x: number; y: number }, at: InsertAt) => { setMenu(null); setPicker({ anchor, at }) }, [])
   const note = useCallback((id: string, text: string) => { store.updateNode(id, data => ({ ...data, text })) }, [store])
-  const context = useMemo((): CanvasContext => ({ graph, readonly, run: runStates, t, openPicker, note }),
-    [graph, readonly, runStates, t, openPicker, note])
+  const context = useMemo((): CanvasContext => ({ graph, readonly, run: runStates, paths, t, openPicker, note }),
+    [graph, readonly, runStates, paths, t, openPicker, note])
 
   const onNodesChange = (changes: NodeChange[]) => {
     const moved = new Map<string, { x: number; y: number }>()
@@ -326,6 +333,14 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children, plugins }
     window.addEventListener('keydown', jump)
     return () => { window.removeEventListener('keydown', jump) }
   }, [])
+  useEffect(()=>{
+    if(!preview) return
+    setLibrary(false)
+    let frame=requestAnimationFrame(()=>{
+      frame=requestAnimationFrame(()=>{ void flow.fitView({padding:0.16,maxZoom:1}) })
+    })
+    return ()=>cancelAnimationFrame(frame)
+  },[preview])
   // A node selected elsewhere — the checklist, the run panel, the search palette — scrolls into view when it is not.
   useEffect(() => {
     const id = snapshot.selected
@@ -383,7 +398,7 @@ function Inner({ store, snapshot, readonly, run, t, runStep, children, plugins }
         onEdgeClick={(_event, edge) => { setSelectedEdge(edge.id); store.select(null) }}
         onPaneClick={() => { setSelectedEdge(null); setMenu(null); store.select(null) }}
         onPaneContextMenu={(event) => { contextMenu(event) }} onNodeContextMenu={(event, node) => { contextMenu(event, node.id) }}
-        onMoveEnd={(_event, viewport) => { store.setViewport(viewport) }}
+        onMoveEnd={(_event, viewport) => { if (!preview) store.setViewport(viewport) }}
         defaultViewport={graph.viewport ?? { x: 0, y: 0, zoom: 0.8 }} minZoom={0.25} maxZoom={2}
         deleteKeyCode={null} selectionKeyCode={null} multiSelectionKeyCode={null} selectNodesOnDrag={false}
         panOnDrag={hand ? true : [1, 2]} selectionOnDrag={!hand} selectionMode={SelectionMode.Partial} panOnScroll={!hand}

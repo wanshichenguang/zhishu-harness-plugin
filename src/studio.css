@@ -24,6 +24,16 @@
 .zs-studio :is(.zs-bar,.zs-debug,dialog) button.zs-primary { background:#245dc4; border-color:transparent; color:white }
 .zs-debug { width:min(360px,42%); padding:14px; overflow:auto; overflow-wrap:anywhere; border-left:1px solid var(--zs-line); background:Canvas; color:CanvasText }
 .zs-debug .zs-row { justify-content:space-between; margin-bottom:12px }
+.zs-debug>.zs-row>strong {margin-right:auto}
+.zs-main .zs-studio .zs-debug[data-expanded=true] {position:absolute;inset:0;z-index:30;width:100%;max-width:none;border:0;background:var(--zs-paper)}
+.zs-main .zs-studio.zs-local-app>.zs-debug {margin:0 auto;flex:1;width:min(100%,920px);border:0;color:inherit;background:transparent}
+.zs-local-app .zs-bar strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zs-placement {padding:10px 14px;text-align:center;color:var(--zs-muted)}
+.zs-local-app .zs-placement {display:block}
+.zs-main .zs-workflow-card>.zs-local-launch {align-self:stretch;margin:0 14px 14px;color:var(--zs-accent);background:var(--zs-tint);border:0}
+.zs-debug[data-expanded=true] .zs-composer {width:min(920px,calc(100% - 28px));margin-inline:auto}
+.zs-debug[data-expanded=true] .zs-transcript>* {max-width:920px;margin-inline:auto}
+.zs-debug .zs-trace {overflow-wrap:anywhere}
 .zs-trace { margin-top:10px; border-bottom:1px solid var(--zs-line); padding-block:8px }
 .zs-trace summary { cursor:pointer }
 .zs-trace pre { white-space:pre-wrap; font-size:12px; overflow:auto; max-height:40vh }

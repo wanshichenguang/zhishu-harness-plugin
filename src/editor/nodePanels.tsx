@@ -66,7 +66,7 @@ function ModelSettings() {
         value={typeof params.temperature === 'number' ? params.temperature : editing==='temperature'?'':defaults.temperature}
         onBlur={()=>setEditing('')} onChange={e=>{setEditing('temperature');setParam('temperature',e.target.valueAsNumber)}}/>
     </label>
-    <label className={css.field}>{t('maxTokens')}
+    <label className={css.field}>{t(node.data.type==='dsh-agent'?'agentMaxTokens':'maxTokens')}
       <input className={css.input} type="number" min="1" max={choice?.maxTokens} readOnly={readonly}
         value={typeof params.max_tokens === 'number' ? params.max_tokens : editing==='max_tokens'?'':defaults.max_tokens}
         onBlur={()=>setEditing('')} onChange={e=>{setEditing('max_tokens');setParam('max_tokens',e.target.valueAsNumber)}}/>
@@ -147,9 +147,6 @@ function LlmPanel() {
       {structured && <JsonField value={record(node.data.structured_output).schema ?? {}} label={t('structuredOutput')}
         change={(schema) => { update(data => ({ ...data, structured_output: { schema } })) }} />}
     </Section>
-    <Section title={t('reasoningSeparated')} actions={<input type="checkbox" aria-label={t('reasoningSeparated')} disabled={readonly}
-      checked={node.data.reasoning_format === 'separated'}
-      onChange={(event) => { const checked = event.target.checked; update(data => ({ ...data, reasoning_format: checked ? 'separated' : 'tagged' })) }} />} />
     <VisionField />
     {isChat(environment) ? <MemoryField /> : <p className={css.hint}>{t('memoryLater')}</p>}
   </>
@@ -798,7 +795,7 @@ function AgentPanel() {
           onChange={(event) => { set('max_steps')(event.target.valueAsNumber || 1) }} />
     </Section>
     <Section title={t('agentTimeout')}>
-        <input className={css.input} type="number" min="1" aria-label={t('agentTimeout')} readOnly={readonly} value={Number(node.data.timeout_seconds ?? 3600)}
+        <input className={css.input} type="number" min="1" max="3600" aria-label={t('agentTimeout')} readOnly={readonly} value={Number(node.data.timeout_seconds ?? 3600)}
           onChange={(event) => { set('timeout_seconds')(event.target.valueAsNumber || 1) }} />
     </Section>
     <Section title={t('contextManagement')}>

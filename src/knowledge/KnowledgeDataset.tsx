@@ -1,6 +1,6 @@
 /** One knowledge base: documents, retrieval testing, metadata and settings, as Dify's dataset pages. */
 import { KnowledgeMarkdown } from './KnowledgeMarkdown.tsx'
-import { ArrowLeft, BookOpen, RefreshCw, Network } from 'lucide-react'
+import { ArrowLeft, BookOpen, RefreshCw, Network, Search, ScanSearch, SlidersHorizontal, ChevronDown, History, FileSearch, FileText } from 'lucide-react'
 import type { WikiPage, WikiOptions } from './knowledge-api.ts'
 import { TopicMap } from './TopicMap.tsx'
 import { WikiAtlas } from './WikiAtlas.tsx'
@@ -57,7 +57,7 @@ export function KnowledgeDataset(props: Props) {
     <div className={css.root}>
       {tab === 'documents' && <Documents {...props} />}
       {tab === 'wiki' && <Wiki key={dataset.id} {...props} />}
-      {tab === 'hit' && <HitTesting {...props} />}
+      {tab === 'hit' && <HitTesting key={dataset.id} {...props} />}
       {tab === 'metadata' && <Metadata {...props} />}
       {tab === 'settings' && <Settings {...props} />}
     </div>
@@ -390,67 +390,117 @@ function HitTesting({ api, config, dataset, t, open, image }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
+  const editor = useRef<HTMLTextAreaElement>(null)
+  const [historyError, setHistoryError] = useState('')
+  const [submitted, setSubmitted] = useState('')
+  const [elapsed, setElapsed] = useState(0)
   const fields = [...dataset.metadata ?? [], ...dataset.built_in_field_enabled ? config.built_in_fields : []]
     .map(field => ({ name: field.name, type: field.type as MetadataField['type'] }))
   useEffect(() => {
     let active = true
-    void api.queries(dataset.id, page).then((value) => { if (active) setRecords(value) }).catch(() => {})
+    setHistoryError('')
+    setRecords(null)
+    void api.queries(dataset.id, page).then(value => {
+      if (active) setRecords(value)
+    }, failure => { if (active) setHistoryError(message(failure, t('unavailable'))) })
     return () => { active = false }
-  }, [api, dataset.id, page, revision])
-  const test = async (text = query) => {
-    if (!text.trim()) return
-    setBusy(true); setError(''); setQuery(text)
+  }, [api, dataset.id, page, revision, t])
+  const test = async () => {
+    const text = query.trim()
+    if (busy || !text || text.length > 2000) return
+    setBusy(true); setError(''); setHits(null); setSubmitted(text)
+    const started = performance.now()
     try {
-      setHits(await api.search(text, {
+      const rows = await api.search(text, {
         ...scope === 'auto' ? {} : { scope },
         collection_ids: [dataset.id], retrieval_settings: settings, source: 'hit_testing', metadata_filtering_mode: mode,
         ...mode === 'manual' ? { metadata_filtering_conditions: { logical_operator: logic, conditions } } : {},
-      }))
+      })
+      setElapsed(Math.round(performance.now() - started))
+      setHits(rows)
+      setPage(1)
       setRevision(value => value + 1)
     } catch (failure) { setError(message(failure, t('unavailable'))) }
     finally { setBusy(false) }
   }
-  return <div className={css.hitLayout}>
-    <section className={css.stack}>
-      <p className={css.muted}>{t('hitHint')}</p>
-      <select aria-label={t('retrieval')} value={scope} onChange={event => setScope(event.target.value as typeof scope)}>
-        <option value="auto">{t('wikiAuto')}</option><option value="original">{t('wikiOriginal')}</option><option value="wiki">{t('wikiOnly')}</option>
-      </select>
-      <label className={css.field}>{t('sourceText')}
-        <textarea rows={5} maxLength={200} value={query} onChange={(event) => { setQuery(event.target.value) }} /></label>
-      <div className={css.inline}>
-        <button onClick={() => { setEditing(value => !value) }}>{t('retrieval')} · {t(settings.search_method === 'semantic_search' ? 'semanticSearch' : settings.search_method === 'hybrid_search' ? 'hybrid' : 'fullText')}</button>
-        <small className={css.muted}>{query.length}/200</small>
-        <button className={css.primary} disabled={busy || !query.trim()} onClick={() => { void test() }}>{busy ? t('loading') : t('test')}</button>
-      </div>
-      {editing && <div className={css.panel}><strong>{t('overrideSettings')}</strong>
-        <RetrievalForm settings={settings} set={setSettings} config={config} economy={dataset.indexing_technique === 'economy'} t={t} />
-        <label className={css.field}>{t('filterMode')}
-          <select value={mode} onChange={(event) => { setMode(event.target.value as typeof mode) }}>
-            <option value="disabled">{t('filterDisabled')}</option><option value="manual">{t('filterManual')}</option><option value="automatic">{t('filterAutomatic')}</option>
-          </select></label>
-        {mode === 'automatic' && <small className={css.muted}>{t('filterAutomaticHint')}</small>}
-        {mode === 'manual' && <Conditions fields={fields} conditions={conditions} logic={logic} set={setConditions} setLogic={setLogic} t={t} />}
-      </div>}
-      {error && <p role="alert" className={css.error}>{error}</p>}
-      <h3>{t('records')}</h3>
-      {records && records.total === 0 ? <p className={css.muted}>{t('noRecords')}</p> : <div className={css.tableWrap}><table>
-        <thead><tr><th>{t('queryContent')}</th><th>{t('source')}</th><th>{t('time')}</th></tr></thead>
-        <tbody>{records?.items.map(record => <tr key={record.id}>
-          <td><button className={css.document} onClick={() => { void test(record.query) }}>{record.query}</button></td>
-          <td>{t(SOURCE_LABEL[record.source] ?? 'sourceApi')}</td><td>{new Date(record.created_at).toLocaleString()}</td></tr>)}</tbody>
-      </table></div>}
-      {records && <Pager page={page} total={records.total} setPage={setPage} t={t} />}
-    </section>
-    <section className={css.stack} aria-label={t('hitTitle')}>
-      {hits === null ? <p className={css.muted}>{t('hitHint')}</p> : hits.length === 0 ? <p className={css.muted}>{t('noHits')}</p>
-        : hits.map(hit => <article key={hit.id} className={css.chunk}>
-          <header className={css.hitHead}><span className={css.score}>{t('score')} {hit.score.toFixed(2)}</span>
-            <button className={css.document} onClick={() => { open(hit.document_id) }}>▤ {hit.name}</button></header>
-          <KnowledgeMarkdown content={hit.content} image={image} t={t} />
-          {hit.child_chunks.length > 0 && <ol className={css.children}>{hit.child_chunks.map(child => <li key={child.id}>
-            <span className={css.score}>{(child.score ?? 0).toFixed(2)}</span> {child.content}</li>)}</ol>}
-        </article>)}
+  const method = { semantic_search:'semanticSearch', hybrid_search:'hybrid', full_text_search:'fullText', keyword_search:'keywordSearch' } as const
+  return <div className={css.recall}>
+    <div className={css.hitLayout}>
+      <section className={css.hitForm} aria-label={t('hitTitle')}>
+        <header className={css.hitHead}>
+          <h3><ScanSearch size={18}/>{t('sourceText')}</h3>
+          <select aria-label={t('searchScope')} value={scope} onChange={event => setScope(event.target.value as typeof scope)}>
+            <option value="auto">{t('wikiAuto')}</option><option value="original">{t('wikiOriginal')}</option><option value="wiki">{t('wikiOnly')}</option>
+          </select>
+        </header>
+        <div className={css.queryBox}>
+          <textarea ref={editor} aria-label={t('sourceText')} rows={5} maxLength={2000} value={query} placeholder={t('queryPlaceholder')}
+            onChange={event => setQuery(event.target.value)}
+            onKeyDown={event => {
+              if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                void test()
+              }
+            }} />
+          <div><small>{t('shortcut')}</small><small>{query.length} / 2000</small></div>
+        </div>
+        <div className={css.hitActions}>
+          <button className={css.method} aria-expanded={editing} onClick={() => setEditing(!editing)}>
+            <SlidersHorizontal size={15}/>{t(method[settings.search_method])} · {t('topK')} {settings.top_k}<ChevronDown size={14}/></button>
+          <button className={css.primary} disabled={busy || !query.trim()} onClick={() => void test()}>
+            <Search size={15}/>{busy ? t('searchingHits') : t('test')}
+          </button>
+        </div>
+      </section>
+      <section className={css.hitResults} aria-busy={busy} aria-live="polite" aria-label={t('hitResults')}>
+        <header className={css.hitHead}><h3>{t('hitResults')}{hits && <span>{hits.length}</span>}</h3>
+          {hits && <small>{elapsed} ms</small>}
+        </header>
+        {submitted && <div className={css.testedQuery} title={submitted}>{submitted}</div>}
+        {busy ? <div className={css.hitEmpty}><ScanSearch size={24}/>{t('searchingHits')}</div>
+          : error ? <p role="alert" className={css.error}>{error}</p>
+          : !hits?.length ? <div className={css.hitEmpty}><FileSearch size={30} strokeWidth={1.55}/>
+            <strong>{hits ? t('zeroResults') : t('awaitQuery')}</strong>
+            <span>{hits ? t('noHits') : t('hitHint')}</span></div>
+          : <div className={css.hitList}>{hits.map((hit, index) => <article key={hit.id} className={css.hitItem}>
+              <header className={css.hitHead}>
+                <button title={hit.name} onClick={() => open(hit.document_id)}><FileText size={15}/><span>{hit.name}</span></button>
+                <span className={css.score}>{t('score')} {hit.score.toFixed(3)}</span>
+              </header>
+              <small>{t('rank')} {index + 1}{hit.metadata?.segment_position != null && <> · {t('segmentNumber')} {hit.metadata.segment_position}</>}</small>
+              <KnowledgeMarkdown content={hit.content} image={image} t={t}/>
+            </article>)}</div>}
+      </section>
+    </div>
+    {editing && <div className={css.panel}><strong>{t('overrideSettings')}</strong>
+      <RetrievalForm settings={settings} set={setSettings} config={config} economy={dataset.indexing_technique === 'economy'} t={t} />
+      <label className={css.field}>{t('filterMode')}
+        <select value={mode} onChange={event => setMode(event.target.value as typeof mode)}>
+          <option value="disabled">{t('filterDisabled')}</option><option value="manual">{t('filterManual')}</option><option value="automatic">{t('filterAutomatic')}</option>
+        </select></label>
+      {mode === 'automatic' && <small className={css.muted}>{t('filterAutomaticHint')}</small>}
+      {mode === 'manual' && <Conditions fields={fields} conditions={conditions} logic={logic} set={setConditions} setLogic={setLogic} t={t} />}
+    </div>}
+    <section className={css.history}>
+      <header className={css.hitHead}><h3><History size={17}/>{t('records')}{records && <span>{records.total}</span>}</h3>
+        <button aria-label={t('refresh')} title={t('refresh')} onClick={() => setRevision(value => value + 1)}><RefreshCw size={15}/></button>
+      </header>
+      {historyError ? <p role="alert">{historyError}</p> : !records ? <p>{t('loading')}</p>
+        : !records.items.length ? <p>{t('noRecords')}</p> : <>
+          <div className={css.queryTable}>
+            <div className={css.queryLabels}><span>{t('queryContent')}</span><span>{t('source')}</span><span>{t('hitCount')}</span><span>{t('time')}</span></div>
+            {records.items.map(record => {
+              const when = new Date(record.created_at)
+              const date = [when.getFullYear(), when.getMonth()+1, when.getDate()].map(value => String(value).padStart(2, '0')).join('-')
+              return <button key={record.id} disabled={busy} className={css.queryRow} title={record.query}
+                onClick={() => { setQuery(record.query); editor.current?.focus(); editor.current?.scrollIntoView({block:'nearest'}) }}>
+                <span>{record.query}</span><span>{t(SOURCE_LABEL[record.source] ?? 'sourceApi')}</span>
+                <span>{record.result_count}</span><time dateTime={record.created_at}>{date} {when.toTimeString().slice(0,8)}</time>
+              </button>
+            })}
+          </div>
+          <Pager page={page} total={records.total} setPage={setPage} t={t} />
+        </>}
     </section>
   </div>
 }

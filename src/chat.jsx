@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, ImagePlus, Paperclip, RotateCcw, Square, X, Settings2, CheckCircle2, LoaderCircle, CircleAlert } from 'lucide-react'
+import { ArrowUp, ImagePlus, Paperclip, RotateCcw, Square, X, Settings2, CheckCircle2, LoaderCircle, CircleAlert, CircleStop, ChevronRight } from 'lucide-react'
 import { MarkdownText } from './controls.jsx'
 import { Evidence } from './Evidence.jsx'
 import { Artifacts, artifactEn, artifactZh } from './artifacts.jsx'
@@ -7,6 +7,9 @@ import { fileTypes, isFileInput, readUploads } from './editor/previewUploads.ts'
 import './chat.css'
 
 export const chatZh = {
+  waitingModel:'等待模型响应', thinkingModel:'模型思考中', writingModel:'生成正文', retryNode:'重试', prepareAgent:'准备 Agent',
+  modelUsage:'输出', callingTool:'调用工具', toolDone:'调用完成', toolError:'调用失败', roundIndex:'轮次', nodeResult:'节点数据',
+  awaitingApproval:'等待本机授权', nodeLimit:'节点时限', activityLocal:'这台电脑', activitySandbox:'平台沙盒',
   ...artifactZh, fileOnly:'请查看附件', removeFile:'移除文件',
   partialReply:'部分完成 · 已达到模型输出上限，已保留生成的内容。', unusedSources:'检索结果（本轮未引用）', topic:'主题',
   moreHits:'其他检索结果', citeSources:'参考来源', citeDocs:'份文档', citeChunks:'个分段', citeGraph:'百科子图', citeSegment:'分段',
@@ -17,6 +20,9 @@ export const chatZh = {
   imageOnly:'请查看图片', emptyResponse:'未返回文本', resetChat:'新对话',
 }
 export const chatEn = {
+  waitingModel:'Waiting for model', thinkingModel:'Thinking', writingModel:'Generating text', retryNode:'Retry', prepareAgent:'Preparing Agent',
+  modelUsage:'Output', callingTool:'Calling tool', toolDone:'Tool completed', toolError:'Tool failed', roundIndex:'Round', nodeResult:'Node data',
+  awaitingApproval:'Awaiting approval', nodeLimit:'Node timeout', activityLocal:'This computer', activitySandbox:'Platform sandbox',
   ...artifactEn, fileOnly:'Please review the attached files', removeFile:'Remove file',
   partialReply:'Partial response · The model reached its output limit. Generated text has been retained.', unusedSources:'Results not cited', topic:'Topic',
   moreHits:'Other results', citeSources:'Sources', citeDocs:'documents', citeChunks:'chunks', citeGraph:'Wiki graph', citeSegment:'Chunk',
@@ -58,6 +64,47 @@ function Pictures({ files, remove, t }) {
     </span>)}</div>
 }
 
+const duration=ms=>ms<1000?ms+' ms':ms<60000?(ms/1000).toFixed(1)+' s':Math.floor(ms/60000)+' min '+Math.floor(ms%60000/1000)+' s'
+
+function Elapsed({start}) {
+  const [now,setNow]=useState(Date.now)
+  useEffect(()=>{
+    const timer=setInterval(()=>setNow(Date.now()),1000)
+    return ()=>clearInterval(timer)
+  },[])
+  return duration(Math.max(0,now-start))
+}
+
+function Activity({item,t}) {
+  return <span data-phase={item.phase}>
+    {item.round && <>{t('roundIndex')} {item.round}/{item.limit} · </>}{t(item.phase)}
+    {item.environment && <> · {t(item.environment==='local'?'activityLocal':'activitySandbox')} · {t('nodeLimit')} {item.timeout} s</>}
+    {item.tool && <> · {item.tool}</>}{item.model && <> · {item.model}</>}{item.retry && ' '+item.retry}
+    {item.tokens!=null && ' '+item.tokens+' tokens'}{item.elapsed!=null && ' · '+duration(item.elapsed)}
+  </span>
+}
+
+/** The collapsed step always shows the live phase, even before a node has outputs. */
+export function Trace({row,t}) {
+  const active=row.state==='running'
+  const Icon=active?LoaderCircle:row.state==='succeeded'?CheckCircle2:row.state==='cancelled'?CircleStop:CircleAlert
+  const latest=row.activity.at(-1)
+  const [open,setOpen]=useState(false)
+  return <details className="zs-trace" data-state={row.state} onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>
+      <Icon size={16}/><strong>{row.node_title}</strong><span>{t(row.state)}</span>
+      <time>{active?<Elapsed start={row.start}/>:duration(row.elapsed)}</time><ChevronRight size={13}/>
+      {latest && (active || row.error) && <Activity item={latest} t={t}/>}
+    </summary>
+    {open && <div className="zs-trace-details">
+      {row.error && <span className="zs-trace-error">{row.error}</span>}
+      {row.activity.map((item,i)=><Activity item={item} key={i} t={t}/>)}
+      {active && !latest && <span>{t('running')}</span>}
+      {row.node_run_result && <><strong>{t('nodeResult')}</strong><pre>{JSON.stringify(row.node_run_result,null,2)}</pre></>}
+    </div>}
+  </details>
+}
+
 function Reply({ turn, t, trace }) {
   const [zoom,setZoom]=useState(null)
   const [selected,select]=useState(null)
@@ -73,9 +120,11 @@ function Reply({ turn, t, trace }) {
   const tools=steps.flatMap(row=>row.node_run_result?.outputs?.steps ?? []).filter(step=>step?.name)
   return <div onClick={event=>{if(event.target.tagName==='IMG')setZoom(event.target.src)}}>
     <div className="zs-question"><Pictures files={turn.files} t={t}/>{turn.query}</div>
-    {!!steps.length && <details className="zs-steps" open={turn.state==='failed' || undefined}>
-      <summary>{turn.state==='succeeded'?<CheckCircle2 size={14}/>:turn.state==='failed'?<CircleAlert size={14}/>:<LoaderCircle size={14}/>}
-        {t('steps')} · {steps.length}</summary>{steps.map(trace)}
+    {!!steps.length && <details className="zs-steps zs-timeline" open={turn.state==='running' || turn.state==='failed'}>
+      <summary>{turn.state==='succeeded'?<CheckCircle2 size={14}/>:turn.state==='failed'?<CircleAlert size={14}/>:turn.state==='cancelled'?<CircleStop size={14}/>:<LoaderCircle size={14}/>}
+        {t('steps')} · {steps.length}
+        {turn.waiting>0 && turn.state==='running' && <span>{t('awaitingApproval')}</span>}
+      </summary>{steps.map(trace)}
     </details>}
     {!!tools.length && <details className="zs-steps"><summary>{t('activity')}</summary>
       {tools.map((step,i)=><details key={i}><summary>{step.name}</summary><pre>{outputText(step.arguments)}</pre><pre>{outputText(step.result)}</pre></details>)}
@@ -159,7 +208,7 @@ export function Chat({ t, et, chat, current, fields, policy, active, busy, send,
       </details>}
       <div className="zs-write">
         <Pictures t={t} files={chat.files} remove={disabled?null:i=>chat.setFiles(chat.files.filter((_,n)=>i!==n))}/>
-        <textarea ref={box} rows={2} aria-label={t('message')} placeholder={t('message')} maxLength={maxLength||undefined}
+        <textarea ref={box} rows={2} disabled={busy} aria-label={t('message')} placeholder={t('message')} maxLength={maxLength||undefined}
           value={chat.draft} onChange={e=>chat.setDraft(e.target.value)}
           onPaste={e=>{if(policy && e.clipboardData.files.length){e.preventDefault();void attach([...e.clipboardData.files])}}}
           onKeyDown={e=>{

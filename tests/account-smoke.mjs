@@ -206,7 +206,7 @@ const server = createServer(async (req, res) => {
         segment_position:i,wiki:{topics:['Shared topic','Topic '+i]}}
     }))})
     assert.deepEqual(JSON.parse(data).collection_ids, ['12'])
-    return reply({ items: [{ id: '2', score: 0.97, content: 'QA retrieval match', name: 'QA.md', child_chunks: [], asset_ids: [] }] })
+    return reply({ items: [{ id: '2', score: 0.97, content: 'QA retrieval match', name: 'QA.md', document_id:'23', metadata:{segment_position:4}, asset_ids: [] }] })
   }
   if (path === '/knowledge/preview') {
     const upload = JSON.parse(data)
@@ -560,7 +560,10 @@ try {
   await checkTable(preview,'preview')
   continuePreview()
   await studio.locator('.zs-debug').getByText('Sample title', {exact:true}).waitFor()
-  assert.equal(await studio.locator('.zs-debug .zs-trace').count(), 3)
+  // Answer text can stream before the final node's event reaches the preview.
+  const previewSteps = preview.locator('.zs-trace')
+  await previewSteps.nth(2).waitFor({state:'attached'})
+  assert.equal(await previewSteps.count(), 3)
   await preview.locator('input[type=file]').setInputFiles(picture)
   await preview.locator('.zs-write img').waitFor()
   await preview.locator('.zs-write textarea').fill('Test preview image')

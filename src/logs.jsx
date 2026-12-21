@@ -65,7 +65,7 @@ function Viewer({app,t}){
         <strong>{t('history')} · {current.turns.length}</strong><small title={current.id}>{current.id.slice(0,8)}</small></div>
       <div key={current.id} className="zl-content">{current.turns.map(item=>
         <button key={item.id} className="zl-message" aria-pressed={item===turn} onClick={()=>{choose(item.id);go(2)}}>
-          <small>{date(item.created_at)} {!item.conversation_id?t('logOld'):item.node?t('logSingle'):''}</small>
+          <small>{date(item.created_at)} {item.node?t('logSingle'):''}</small>
           <span>{item.question||t('logIn')}</span>{item.answer?<MarkdownText text={item.answer}/>:<div>{pretty(item.error)||t(item.state)}</div>}
           <footer><State state={item.partial||item.outputs?.__zhishu_partial?'logPartial':item.state} t={t}/>{elapsed(duration(item.started_at??item.created_at,item.finished_at))}
             <small>{t('traceTab')} <ChevronRight size={13}/></small></footer>
@@ -78,11 +78,11 @@ function Viewer({app,t}){
 export const logZh={logPartial:'部分输出',logDelete:'删除预览日志',logDeleteConfirm:'永久删除这次本地预览的运行记录？',logOlder:'加载更早的记录',
   sessions:'会话',turnCount:'轮',logSearch:'搜索问题、回答或 ID',runInfo:'运行详情',traceTab:'执行追踪',rawLog:'原始记录',
   traceEmpty:'这次运行没有保留节点详情',sessionId:'对话 ID',runId:'运行 ID',logVersion:'运行版本',traceProcess:'处理过程',traceError:'错误',
-  exception:'异常',cancelling:'停止中',logElapsed:'耗时',logExpired:'运行内容已清理',logSingle:'单节点调试',logOld:'历史摘要',logLocal:'本地预览',logHosted:'托管运行'}
+  exception:'异常',cancelling:'停止中',logElapsed:'耗时',logExpired:'运行内容已清理',logSingle:'单节点调试',logLocal:'本地运行记录',logHosted:'托管运行'}
 export const logEn={logPartial:'Partial output',logDelete:'Delete preview log',logDeleteConfirm:'Permanently delete this local preview log?',logOlder:'Load earlier runs',
   sessions:'Conversations',turnCount:'turns',logSearch:'Search messages or IDs',runInfo:'Run details',traceTab:'Tracing',rawLog:'Raw record',
   traceEmpty:'No node details retained',sessionId:'Conversation ID',runId:'Run ID',logVersion:'Version',traceProcess:'Process',traceError:'Error',
-  exception:'Exception',cancelling:'Stopping',logElapsed:'Duration',logExpired:'Run data expired',logSingle:'Single node',logOld:'Legacy summary',logLocal:'Local previews',logHosted:'Hosted runs'}
+  exception:'Exception',cancelling:'Stopping',logElapsed:'Duration',logExpired:'Run data expired',logSingle:'Single node',logLocal:'Local runs',logHosted:'Hosted runs'}
 
 const pretty=value=>typeof value==='string'?value:JSON.stringify(value,null,2)
 function decoded(value){
@@ -229,9 +229,11 @@ function Details({app,turn,t,back,reset}){
         {detail&&!steps.length&&<p>{t('traceEmpty')}</p>}
         {steps.map((step,index)=>{
           const result=step.node_run_result??step
+          const ms=step.elapsed===0 && step.attempts?.length && ['failed','cancelled'].includes(step.state)
+            ? step.attempts.reduce((sum,item)=>sum+(item.elapsed??0),0) : step.elapsed
           return <Disclosure className="zl-step" key={index} initial={step.state==='failed'}
             title={<><ChevronRight size={14}/><small>{index+1}</small><strong>{step.title??step.node_title}</strong>
-              <small>{elapsed(step.elapsed??duration(step.startedAt,step.finishedAt))}</small><State state={step.state} t={t}/></>}>{()=>
+              <small>{elapsed(ms??duration(step.startedAt,step.finishedAt))}</small><State state={step.state} t={t}/></>}>{()=>
             <div><small>{step.node_id||step.id}</small>
               <Data title={t('traceError')} value={step.error}/><Data title={t('logIn')} value={result.inputs??(index===0?run.inputs:null)}/>
               <Data title={t('parameters')} value={step.values}/>

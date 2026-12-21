@@ -3,7 +3,7 @@ import {nodeHelp} from './node-help.js'
 import {operate as agentOperation,parameters,toolResult} from './operations.js'
 import { catalog, openStudioDatabase, previewPage, putResource } from './studio-db.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from 'node:fs'
+import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { parseDocument } from 'yaml'
@@ -83,13 +83,7 @@ function unpackSkill(location, info, content) {
 
 function openStudio(ctx, grant, expire) {
   const root = join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'zhishu')
-  const directory = base => join(root, createHash('sha256').update(base + ':' + grant.user.id).digest('hex'))
-  const location = directory(grant.base)
-  const moved = grant.base === 'https://175.178.235.165:18080/api/v1/client'
-  if (moved && !existsSync(location)) {
-    const previous = directory('https://103.47.80.86:18080/api/v1/client')
-    if (existsSync(join(previous, 'studio.sqlite'))) renameSync(previous, location)
-  }
+  const location = join(root, createHash('sha256').update(grant.base + ':' + grant.user.id).digest('hex'))
   mkdirSync(location, { recursive: true, mode: 0o700 })
   const db = openStudioDatabase(join(location,'studio.sqlite'))
   // Only the host resolves a working directory. A workflow or tool argument cannot supply one.
@@ -115,6 +109,12 @@ function openStudio(ctx, grant, expire) {
     const row = db.prepare('SELECT * FROM drafts WHERE id=?').get(id.parse(key))
     if (!row) fail('草稿不存在')
     return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name }
+  }
+  function localVersion(key,version) {
+    const row=db.prepare('SELECT doc,hash,created FROM versions WHERE draft=? AND id=?').get(id.parse(key),id.parse(version))
+    if (!row) fail('版本不存在')
+    const document=JSON.parse(row.doc)
+    return {id:key,version,hash:row.hash,created:row.created,name:document.app.name,document}
   }
   function record(key, run, started, body, captures) {
     if (grant.controller.signal.aborted || !db.prepare('SELECT 1 FROM drafts WHERE id=?').get(key)) return
@@ -248,9 +248,9 @@ function openStudio(ctx, grant, expire) {
           putResource(db,row.id,row.family,row.info,row.content)
         info.draftId = create(doc).id
       }
-      localStore.archive(local)
-      bindSkill(local, info, content)
+      localStore.archive(local,info.version)
       putResource(db,local,family,info,dependencies?.source??content)
+      bindSkill(local, info, content)
       db.exec('COMMIT')
       loadIssues.delete(local)
     } catch(error) {
@@ -606,30 +606,32 @@ function openStudio(ctx, grant, expire) {
           return { hash }
         }
         case 'remove': {
-          const local = draft(args.id)
-          if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
-          checkUnused(local.id)
-          db.prepare('DELETE FROM restored_children WHERE local=?').run(local.id)
-          db.prepare('DELETE FROM template_numbers WHERE draft=?').run(local.id)
-          db.prepare('DELETE FROM hosted_links WHERE draft=?').run(local.id)
-          db.prepare('DELETE FROM drafts WHERE id=?').run(local.id)
-          db.prepare('DELETE FROM versions WHERE draft=?').run(local.id)
-          db.prepare('DELETE FROM previews WHERE draft=?').run(local.id)
-          return true
+          db.exec('BEGIN IMMEDIATE')
+          try {
+            const local = draft(args.id)
+            if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
+            checkUnused(local.id)
+            db.prepare('DELETE FROM restored_children WHERE parent=? OR local=?').run(local.id,local.id)
+            db.prepare('DELETE FROM template_numbers WHERE draft=?').run(local.id)
+            db.prepare('DELETE FROM hosted_links WHERE draft=?').run(local.id)
+            db.prepare('DELETE FROM versions WHERE draft=?').run(local.id)
+            db.prepare('DELETE FROM previews WHERE draft=?').run(local.id)
+            db.prepare('DELETE FROM drafts WHERE id=?').run(local.id)
+            db.exec('COMMIT')
+            return true
+          } catch (error) {
+            db.exec('ROLLBACK')
+            throw error
+          }
         }
-        case 'versions': return db.prepare('SELECT id,created,url FROM versions WHERE draft=? ORDER BY created DESC').all(id.parse(args.id))
-          .map(row => moved && row.url?.startsWith('https://103.47.80.86:18080/')
-            ? { ...row, url: row.url.replace('https://103.47.80.86:18080/', 'https://175.178.235.165:18080/') } : row)
+        case 'versions': return db.prepare('SELECT id,created,url FROM versions WHERE draft=? ORDER BY created DESC,id DESC').all(id.parse(args.id))
         case 'deleteVersion': {
           const removed=db.prepare('DELETE FROM versions WHERE draft=? AND id=?').run(id.parse(args.id),id.parse(args.version))
           if(!removed.changes)fail('版本不存在')
           return true
         }
-        case 'version': {
-          const row = db.prepare('SELECT doc FROM versions WHERE draft=? AND id=?').get(id.parse(args.id), id.parse(args.version))
-          if (!row) fail('版本不存在')
-          return JSON.parse(row.doc)
-        }
+        case 'version': return localVersion(args.id,args.version).document
+        case 'openVersion': return localVersion(args.id,args.version)
         case 'publicationDependencies': return args.access === undefined
           ? marketPlan(id.parse(args.id)).preview : preparePublication(args).plan?.preview
         case 'publish': return publish(args)
@@ -766,9 +768,11 @@ function openStudio(ctx, grant, expire) {
           if(!row)fail('运行日志已过期')
           return JSON.parse(row.body)
         }
+        case 'runVersion':
         case 'debug': {
-          const local = draft(args.id)
-          if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
+          const local = args.action==='runVersion' ? localVersion(args.id,args.version) : draft(args.id)
+          if (!local.version && local.hash !== args.hash) fail('草稿已变化，请重新加载')
+          if (local.version && (args.node || args.pool)) fail('本地版本仅支持完整运行')
           local.document=executable(local)
           return debugGraph(local, args, grant, request, runs, resource,
             (key,source,node)=>attachSkills(key,source,resource,{node}), record, {
@@ -790,17 +794,19 @@ function openStudio(ctx, grant, expire) {
           return new Response(new ReadableStream({
             start(controller) {
               const close = () => { unsubscribe(); controller.close() }
-              const send = () => {
+              const send = delta => {
                 const events = run.events.slice(offset)
                 offset += events.length
+                if (delta) events.push({name:'AnswerChunk',data:{text:delta},time:Date.now()})
                 const approvals = [...run.approvals.values()].map(({id,command})=>({id,command}))
                 controller.enqueue(encoder.encode('data: '+JSON.stringify({...run.result,events,approvals})+'\n\n'))
                 if (run.result.state !== 'running') close()
               }
-              unsubscribe = () => { run.listeners.delete(send); signal.removeEventListener('abort',close) }
+              const keepAlive=setInterval(send,20000)
+              unsubscribe = () => { clearInterval(keepAlive); run.listeners.delete(send); signal.removeEventListener('abort',close) }
               signal.addEventListener('abort',close,{once:true})
               run.listeners.add(send)
-              send()
+              send(run.answer)
             },
             cancel() { unsubscribe() },
           }),{headers:{'Content-Type':'text/event-stream','Cache-Control':'no-store'}})

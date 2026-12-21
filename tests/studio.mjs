@@ -48,75 +48,96 @@ async function readRun(run){
 }
 try {
   {
-    const base='http://legacy.example.test'
+    const base='https://isolated.example.test'
     const location=join(folder,'zhishu',createHash('sha256').update(base+':'+grant.user.id).digest('hex'))
-    mkdirSync(location,{recursive:true})
     const path=join(location,'studio.sqlite')
-    const db=new DatabaseSync(path)
-    db.exec(`CREATE TABLE installed(id TEXT PRIMARY KEY,family TEXT UNIQUE,info TEXT,content TEXT);
-      CREATE TABLE resource_versions(local TEXT,version TEXT,info TEXT,content TEXT,created INTEGER,PRIMARY KEY(local,version));
-      CREATE TABLE previews(id TEXT PRIMARY KEY,draft TEXT,started INTEGER,body TEXT);
-      CREATE TABLE drafts(id TEXT PRIMARY KEY,name TEXT,hash TEXT,doc TEXT,updated INTEGER)`)
-    const key=randomUUID(), resourceId=randomUUID(), draft=randomUUID(), conversation=randomUUID()
-    for(const version of ['1.0.0','2.0.0']){
-      const content='---\nname: migrated\ndescription: Test\n---\nSkill '+version
-      const zip=Buffer.from(zipSync({'SKILL.md':strToU8(content)})).toString('base64')
-      const info=JSON.stringify({kind:'skill',slug:'migrated',name:'Migrated',version,zip})
-      if(version==='1.0.0')db.prepare('INSERT INTO resource_versions VALUES(?,?,?,?,?)').run(key,version,info,content,1)
-      else db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(key,'local:migrated',info,content)
-    }
-    db.prepare('INSERT INTO installed VALUES(?,?,?,?)').run(resourceId,'local:legacy',JSON.stringify({
-      kind:'mcp',name:'Existing',tools:[{name:'echo',inputSchema:{type:'object'}}]}),'{}')
-    for(let n=0;n<103;n++){
-      db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)').run(randomUUID(),'draft '+n,'hash','{"app":{}}',n)
-      db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(randomUUID(),draft,1,JSON.stringify({
-        conversation_id:conversation,inputs:{query:'message '+n},outputs:{answer:'partial answer',__zhishu_partial:true}}))
-    }
-    db.close()
-    const migrated=factory.open({...grant,base})
+    const account=factory.open({...grant,base})
+    const draft=randomUUID(), conversation=randomUUID()
+    let key
     try{
-      const info=(await migrated.invoke({action:'list'})).installed.find(r=>r.local===key)
+      for(const version of ['1.0.0','2.0.0']){
+        const content='---\nname: report\ndescription: Test\n---\nSkill '+version
+        const zip=Buffer.from(zipSync({'SKILL.md':strToU8(content)})).toString('base64')
+        key=await account.invoke({action:'localCreate',kind:'skill',local:key,name:'Report',slug:'report',description:'Test',version,zip})
+      }
+      const resourceId=await account.invoke({action:'localCreate',kind:'mcp',name:'Catalog',slug:'catalog',
+        description:'Test',version:'1.0.0',tools:[{name:'echo',inputSchema:{type:'object'}}],
+        content:JSON.stringify({mcpServers:{qa:{url:'https://example.test/mcp'}}})})
+      const db=new DatabaseSync(path)
+      try{
+        assert.equal(db.prepare('PRAGMA user_version').get().user_version,3)
+        const add=db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)')
+        const log=db.prepare('INSERT INTO previews VALUES(?,?,?,?)')
+        for(let n=0;n<103;n++){
+          add.run(n?randomUUID():draft,'draft '+n,'hash','{"app":{},"workflow":{"graph":{"nodes":[]}}}',n)
+          log.run(randomUUID(),draft,1,JSON.stringify({
+            conversation_id:conversation,inputs:{query:'message '+n},outputs:{answer:'partial answer',__zhishu_partial:true}}))
+        }
+      }finally{db.close()}
+      const info=(await account.invoke({action:'list'})).installed.find(r=>r.local===key)
       assert(!info.issue&&!info.zip)
-      assert.equal((await migrated.invoke({action:'resourceTools',id:resourceId}))[0].name,'echo')
-      await migrated.invoke({action:'resourceRestore',id:key,version:'1.0.0'})
-      assert.match(await migrated.invoke({action:'resourceSource',id:key}),/Skill 1\.0\.0/)
-      assert.deepEqual((await migrated.invoke({action:'resourceHistory',id:key})).map(v=>v.version),['2.0.0'])
-      await assert.rejects(migrated.invoke({action:'deleteResourceVersion',id:key,version:'1.0.0'}),/非当前版本/)
-      assert(await migrated.invoke({action:'deleteResourceVersion',id:key,version:'2.0.0'}))
-      assert.deepEqual(await migrated.invoke({action:'resourceHistory',id:key}),[])
-      const page=await migrated.operate({action:'workflows',query:'DRAFT',page:2,limit:100})
+      assert.equal((await account.invoke({action:'resourceTools',id:resourceId}))[0].name,'echo')
+      const storage=new DatabaseSync(path)
+      try{
+        const versions=()=>storage.prepare('SELECT version FROM resource_versions WHERE local=?').all(key).map(v=>v.version)
+        storage.exec("CREATE TRIGGER prevent_switch BEFORE UPDATE ON installed BEGIN SELECT RAISE(ABORT,'forced switch failure'); END")
+        await assert.rejects(account.invoke({action:'resourceRestore',id:key,version:'1.0.0'}),/forced switch failure/)
+        assert.deepEqual(versions(),['1.0.0'])
+        assert.match(await account.invoke({action:'resourceSource',id:key}),/Skill 2\.0\.0/)
+        storage.exec('DROP TRIGGER prevent_switch')
+        await account.invoke({action:'resourceRestore',id:key,version:'1.0.0'})
+        assert.deepEqual(versions(),['2.0.0'])
+      }finally{storage.close()}
+      assert.match(await account.invoke({action:'resourceSource',id:key}),/Skill 1\.0\.0/)
+      assert.deepEqual((await account.invoke({action:'resourceHistory',id:key})).map(v=>v.version),['2.0.0'])
+      await assert.rejects(account.invoke({action:'deleteResourceVersion',id:key,version:'1.0.0'}),/非当前版本/)
+      assert(await account.invoke({action:'deleteResourceVersion',id:key,version:'2.0.0'}))
+      assert.deepEqual(await account.invoke({action:'resourceHistory',id:key}),[])
+      const page=await account.operate({action:'workflows',query:'DRAFT',page:2,limit:100})
       assert.equal(page.total,103)
       assert.equal(page.items.length,3)
       assert.equal(page.more,false)
       const rows=[]
       let before
       do{
-        const part=await migrated.invoke({action:'logs',id:draft,limit:50,before,conversation_id:conversation})
+        const part=await account.invoke({action:'logs',id:draft,limit:50,before,conversation_id:conversation})
         rows.push(...part.items)
         before=part.next
       }while(before)
       assert.equal(new Set(rows.map(r=>r.id)).size,103)
       assert.equal(rows.length,103)
       assert(rows.every(row=>row.partial))
-      await migrated.invoke({action:'deletePreview',id:draft,run:rows[0].id})
-      await assert.rejects(migrated.invoke({action:'trace',id:draft,run:rows[0].id}))
-    }finally{migrated.close()}
+      await account.invoke({action:'deletePreview',id:draft,run:rows[0].id})
+      await assert.rejects(account.invoke({action:'trace',id:draft,run:rows[0].id}))
+    }finally{account.close()}
     const reopened=factory.open({...grant,base})
     try{
       assert.match(await reopened.invoke({action:'resource',id:key}),/Skill 1\.0\.0/)
     }finally{reopened.close()}
-    console.log('Migrated ZIP, MCP, 103 drafts and equal-timestamp previews without truncation')
+    const otherUser=factory.open({...grant,base,user:{id:'other'}})
+    try{
+      assert.equal((await otherUser.invoke({action:'list'})).drafts.length,0)
+      assert.equal((await call('list')).drafts.length,0)
+    }finally{otherUser.close()}
+    console.log('Account isolation, ZIP, MCP, 103 drafts and equal-timestamp previews verified')
   }
-  const previous = factory.open({ ...grant, base: 'https://103.47.80.86:18080/api/v1/client' })
-  const oldDraft = await previous.invoke({ action: 'create', name: 'Migration' })
-  previous.close()
-  const base = 'https://175.178.235.165:18080/api/v1/client'
-  const otherUser = factory.open({ ...grant, base, user: { id: 'other' } })
-  assert.equal((await otherUser.invoke({ action: 'list' })).drafts.length, 0)
-  otherUser.close()
-  const migrated = factory.open({ ...grant, base })
-  assert.equal((await migrated.invoke({ action: 'list' })).drafts[0].id, oldDraft.id)
-  migrated.close()
+  {
+    const base='https://incompatible.example.test'
+    const location=join(folder,'zhishu',createHash('sha256').update(base+':'+grant.user.id).digest('hex'))
+    mkdirSync(location,{recursive:true})
+    const path=join(location,'studio.sqlite')
+    const db=new DatabaseSync(path)
+    try{
+      db.exec('CREATE TABLE existing_data(id INTEGER); INSERT INTO existing_data VALUES(42)')
+      for(const version of [0,2,4]){
+        db.exec('PRAGMA user_version='+version)
+        assert.throws(()=>factory.open({...grant,base}),version>3?/更新智枢/:/版本过旧/)
+        assert.equal(db.prepare('PRAGMA user_version').get().user_version,version)
+        assert.equal(db.prepare('SELECT id FROM existing_data').get().id,42)
+        assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table'").get().n,1)
+      }
+    }finally{db.close()}
+  }
   const {id, document, hash} = await call('create', { name:'Agent test' })
   const node = document.workflow.graph.nodes.find(n => n.id === 'llm')
   node.data = { type:'dsh-agent', title:'Agent', model:node.data.model, task:'Find {{#sys.query#}}',
@@ -195,11 +216,19 @@ try {
     assert.equal(data.inputs.rewritten[0].content,'rewrite')
     return Response.json({code:0,data:{outputs:{result:'originalrewrite'},logs:''}})
   }
-  adapter.prepareCall = async () => ({async *stream(){yield {type:'text-delta',text:'rewrite'}}})
+  adapter.prepareCall = async () => ({async *stream(){
+    yield { type:'reasoning-delta', text:'separate notes' }
+    for (const text of ['<th','ink>private notes</thi','nk>\nrew','rite']) yield {type:'text-delta',text}
+  }})
   const parallelRun = await call('debug',{id:parallel.id,...version,inputs:{'sys.query':'original'}})
   report=await readRun(parallelRun)
   assert.equal(report.state,'succeeded',report.error)
+  assert.deepEqual([...seen].sort(), ['original','rewrite'])
   assert.equal(report.outputs.answer,'originalrewrite')
+  const detail = await call('trace',{id:parallel.id, run:parallelRun})
+  const rewrite = detail.steps.map(step=>step.node_run_result?.outputs).find(output=>output?.text==='rewrite')
+  assert.match(rewrite.reasoning_content,/separate notes/)
+  assert.match(rewrite.reasoning_content,/private notes/)
   assert.equal(report.evidence,undefined)
   console.log('Parallel retrieval and code join verified')
   const content = JSON.stringify({mcpServers:{qa:{url:'platform://qa',authentication:'platform'}}})
@@ -208,7 +237,7 @@ try {
     const url = String(address)
     const ok = data => Response.json({code:0,data})
     if (url.endsWith('/resources/5/pull')) return ok({
-      id:'5', resource_id:'5',slug:'qa',name:'QA',kind:'mcp',state:'published',version:'1.0',description:'QA',
+      id:'5', resource_id:'5',slug:'qa',name:'QA',kind:'mcp',state:'published',version:'1.0',description:'月度报表查询',
       sha256:createHash('sha256').update('{"content": '+JSON.stringify(content)+'}').digest('hex'),payload:{content},
     })
     if (url.endsWith('/workflow-apps')) {
@@ -281,8 +310,8 @@ try {
       return new Response(null,{status:202})
     }
     const steps=[
-      {action:'list'},
       {action:'search',resource:key,offset:80},
+      {action:'list',query:'报表'},
       {action:'schema',resource:key,tool:'metric_95'},
       {action:'schema',resource:key,tool:'metric_95'},
       {action:'call',resource:key,tool:'metric_95',arguments:{month:8}},
@@ -293,11 +322,19 @@ try {
     adapter.prepareCall=async()=>({async *stream({messages,tools,system}) {
       assert.equal(tools.filter(t=>t.name==='functions_exec').length,1)
       assert.doesNotMatch(JSON.stringify({tools,system}),/metric_|mcp_1_|metric unit/)
-      routerSize=Buffer.byteLength(JSON.stringify(tools.find(t=>t.name==='functions_exec')))
+      const directory=system.split('\n\n').find(text=>text.startsWith('functions_exec directory'))
+      assert(directory)
+      assert.doesNotMatch(directory,/platform:\/\/|example\.test|Bearer|mcpServers/)
+      routerSize=Buffer.byteLength(JSON.stringify(tools.find(t=>t.name==='functions_exec')))+Buffer.byteLength(directory)
       const last=round?JSON.parse(messages.at(-1).content[0].text):null
-      if(round<2)assert.equal(connections,0)
-      if(round===1)assert.deepEqual(last.items,[{resource:key,kind:'mcp',name:'QA'}])
-      if(round===2){
+      if(round===0){
+        assert.equal(connections,0)
+        const rows=JSON.parse(directory.split('\n')[1])
+        assert.deepEqual(rows,[[key,'mcp','QA','月度报表查询']])
+        steps[0].resource=rows[0][0]
+      }
+      if(round===2)assert.deepEqual(last.items,[{resource:key,kind:'mcp',name:'QA',description:'月度报表查询'}])
+      if(round===1){
         assert.equal(last.items.length,20)
         assert.equal(last.items[15].tool,'metric_95')
         assert.doesNotMatch(JSON.stringify(last),/metric unit/)
@@ -316,7 +353,7 @@ try {
     assert.equal(result.outputs.answer,'done')
     assert.deepEqual([connections,lists,calls],[1,5,1])
     const direct=sample.map(({name,description,inputSchema})=>({name:'mcp_1_'+name,description,parameters:inputSchema}))
-    console.log('100 MCP definitions: '+Buffer.byteLength(JSON.stringify(direct))+' bytes. Deferred tool: '+routerSize+' bytes.')
+    console.log('100 MCP definitions: '+Buffer.byteLength(JSON.stringify(direct))+' bytes. Deferred tool with directory: '+routerSize+' bytes.')
   }
   const skillText='---\nname: qa\ndescription: test\n---\nQA skill'
   const zip=Buffer.from(zipSync({'SKILL.md':strToU8(skillText)})).toString('base64')
@@ -378,7 +415,7 @@ try {
   await assert.rejects(call('artifact',selected),/文件不存在/)
   assert.equal(report.warning,undefined)
   console.log('Sandbox upload, command execution and release request verified')
-  const child = await call('create',{name:'Child'})
+  const child = await call('create',{name:'Child',description:'整理每月报告'})
   const childGraph = child.document.workflow.graph
   childGraph.nodes=childGraph.nodes.filter(n=>n.id!=='llm')
   childGraph.nodes.find(n=>n.id==='answer').data.answer='Child: {{#sys.query#}}'
@@ -444,8 +481,11 @@ try {
     agent.deferred_resources=[apiId,childId]
     agent.max_steps=5
     const deferred=await call('save',{id,document:indirect,hash:final.hash})
-    adapter.prepareCall=async()=>({async *stream({messages,tools}){
+    adapter.prepareCall=async()=>({async *stream({messages,tools,system}){
       assert(!tools.some(t=>/^(http_tool_|workflow_)/.test(t.name)))
+      assert(system.includes(apiId)&&system.includes(childId))
+      assert(system.includes('整理每月报告'))
+      assert.doesNotMatch(system,/example\.test|input_schema/)
       const last=messages.at(-1)
       const previous=last.role==='user'?null:JSON.parse(last.content[0].text)
       const action=(id,params)=>({type:'tool-call-delta',id,name:'functions_exec',argumentsDelta:JSON.stringify(params)})
@@ -819,6 +859,20 @@ try {
     Object.assign(root,await call('save',{...root,document:standalone}))
     const historical=await call('version',{id:root.id,version:published.version})
     assert.equal(historical.workflow.graph.nodes[1].data.workflow_id,previous[0])
+    const db=new DatabaseSync(join(folder,'zhishu',createHash('sha256').update(grant.base+':'+grant.user.id).digest('hex'),'studio.sqlite'))
+    try{
+      const links=()=>db.prepare('SELECT count(*) n FROM restored_children WHERE parent=?').get(root.id).n
+      assert.equal(links(),2)
+      db.exec("CREATE TRIGGER prevent_delete BEFORE DELETE ON drafts BEGIN SELECT RAISE(ABORT,'forced delete failure'); END")
+      await assert.rejects(call('remove',root),/forced delete failure/)
+      assert.equal(links(),2)
+      assert.equal((await call('versions',root)).length,1)
+      db.exec('DROP TRIGGER prevent_delete')
+      await call('remove',root)
+      assert.equal(links(),0)
+      assert.equal((await call('versions',root)).length,0)
+      assert.equal((await call('open',{id:previous[0]})).name,'Recovery parent')
+    }finally{db.close()}
     console.log('Repeated three-level restoration, immutable history and single version removal verified')
   }
 } finally {

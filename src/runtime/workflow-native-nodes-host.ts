@@ -138,25 +138,29 @@ export async function modelNode(nodeId: string, d: WorkflowNodeData, ctx: Native
     })]
   }
   const stop = Array.isArray(parameters.stop) ? parameters.stop : []
-  let response = '', tail = '', thinking = false
-  const separated = d.reasoning_format === 'separated'
+  let tail = '', thinking = false
   const fields = { text: { value: '', trailing: '' }, reasoning_content: { value: '', trailing: '' } }
   function accept(part: string) {
     const field = thinking ? 'reasoning_content' : 'text'
     const selected = fields[field]
-    const value = (selected.value ? selected.trailing + part : part.trimStart()).trimEnd()
-    selected.trailing = (selected.trailing + part).match(/\s*$/)?.[0] ?? ''
-    if (value) { selected.value += value; ctx.publicText(value, field) }
+    const piece = selected.value ? part : part.trimStart()
+    if (!piece) return
+    const content = piece.trimEnd()
+    if (!content) { selected.trailing += piece; return }
+    const value = selected.trailing + content
+    selected.trailing = piece.slice(content.length)
+    selected.value += value
+    ctx.publicText(value, field)
   }
   function consume(part: string, final = false) {
     tail += part
     while (tail) {
-      const tag = thinking ? '</think>' : '<think>', boundary = tail.toLowerCase().indexOf(tag)
+      const tag = thinking ? '</think>' : '<think>', lower = tail.toLowerCase(), boundary = lower.indexOf(tag)
       if (boundary >= 0) {
         accept(tail.slice(0, boundary)); tail = tail.slice(boundary + tag.length); thinking = !thinking
       } else {
         let keep = 0
-        if (!final) for (let n = 1; n < tag.length; n++) if (tail.toLowerCase().endsWith(tag.slice(0, n))) keep = n
+        if (!final) for (let n = 1; n < tag.length; n++) if (lower.endsWith(tag.slice(0, n))) keep = n
         accept(keep ? tail.slice(0, -keep) : tail)
         tail = keep ? tail.slice(-keep) : ''
         break
@@ -164,18 +168,23 @@ export async function modelNode(nodeId: string, d: WorkflowNodeData, ctx: Native
     }
   }
   const result = nodeRecord(await ctx.call('llm', { model: { provider: String(model.provider), name: String(model.name) }, messages,
-    parameters, stop, json_schema: d.structured_output_enabled ? nodeRecord(d.structured_output).schema ?? null : null }, text => {
-    if (separated) consume(text)
-    else { response += text; ctx.publicText(text) }
-  }))
-  if (separated) consume('', true)
-  const body = separated ? fields.text.value : response
-  const text = sourceRefs.size ? answerBody(body) : body
+    parameters, stop, json_schema: d.structured_output_enabled ? nodeRecord(d.structured_output).schema ?? null : null }, consume))
+  consume('', true)
+  const body = fields.text.value
+  const text = sourceRefs.size && !d.structured_output_enabled ? answerBody(body) : body
   const partial = result.finish_reason === 'max-tokens'
-  if (partial && (!text.trim() || d.structured_output_enabled)) throw new WorkflowNodeFailure('Model reached its output limit', true)
+  if (partial && (!text || d.structured_output_enabled)) throw new WorkflowNodeFailure('Model reached its output limit', true)
+  if (!text) throw new WorkflowNodeFailure('Model returned no answer', true)
+  let structured: Fields | undefined
+  if (d.structured_output_enabled) {
+    const reply = body.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+    try { structured = nodeRecord(JSON.parse(reply)) } catch {
+      throw new WorkflowNodeFailure('Model output is not a JSON object for the structured output schema', true)
+    }
+  }
   return { inputs: { model_provider: model.provider ?? '', model_name: model.name ?? '' },
     outputs: { text, reasoning_content: fields.reasoning_content.value, ...(partial ? { __zhishu_partial: true } : {}),
-    usage: result.usage ?? {}, ...(result.structured_output ? { structured_output: result.structured_output } : {}) },
+    usage: result.usage ?? {}, ...(structured ? { structured_output: structured } : {}) },
     processData: { model_provider: model.provider ?? '', model_name: model.name ?? '', model_mode: model.mode ?? 'chat',
       prompts: messages, parameters, ...(result.finish_reason ? { finish_reason: result.finish_reason } : {}),
       ...(sourceRefs.size ? { citationSources: [...sourceRefs.values()] } : {}) } }

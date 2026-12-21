@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Download, Upload, Save, Undo2, Redo2, Play, Square, History, CloudUpload, Plus, Trash2, ChevronRight, Settings2, Braces, MessageSquare, X, Copy, Share2 } from 'lucide-react'
+import { ArrowLeft, Download, Upload, Save, Undo2, Redo2, Play, Square, History, CloudUpload, Maximize2, Minimize2, Plus, Trash2, ChevronRight, Settings2, Braces, MessageSquare, X, Copy, Share2 } from 'lucide-react'
 import { WorkflowEditor } from './editor/WorkflowEditor.tsx'
 import { EditorStore, documentScope, savedDocument } from './editor/store.ts'
 import { ChecklistButton } from './editor/ChecklistButton.tsx'
@@ -13,7 +13,8 @@ import {ResourcePager,useResourcePage} from './resource-pager.jsx'
 import { call,studio, CurrentSession } from './requests.js'
 import { RunLogs, RunLogDialog } from './logs.jsx'
 import './studio.css'
-import { Chat, useChat, outputText, PreviewFields } from './chat.jsx'
+import { runTrace } from './run-trace.js'
+import { Trace, Chat, useChat, outputText, PreviewFields } from './chat.jsx'
 import { isFileInput, pictureTypes, readUploads } from './editor/previewUploads.ts'
 import { Artifacts } from './artifacts.jsx'
 import { appIcon, ICON_EMOJIS, ICON_BACKGROUNDS } from './app-icon.js'
@@ -48,8 +49,130 @@ function IconPicker({ app, t, close, save }) {
   </Modal>
 }
 
-function Editor({ initial, hosted, catalog, et, t, leave, published }) {
+/** The editor and the local app share uploads, chat history, approvals and live results. */
+function useWorkflowRun({id,doc,t,et,busy,report,action,save,version,onLaunch}) {
   const sessionId=useContext(CurrentSession)
+  const [progress, update] = useState({ events: [] })
+  const [run, follow] = useState(null)
+  const [query, setQuery] = useState('')
+  const chat = useChat()
+  const [single, setSingle] = useState(false)
+  const isChat = doc.app.mode === 'advanced-chat' && !single
+  const upload = doc.workflow.features?.file_upload
+  const extensions = upload?.allowed_file_extensions?.map(item=>item.toLowerCase().replace(/^\./,''))
+  const types = pictureTypes.filter(type=>!extensions?.length || extensions.includes(type.slice(6)) || type==='image/jpeg' && extensions.includes('jpg'))
+  const policy = upload?.enabled && (upload.allowed_file_types ?? ['image']).includes('image')
+    && (upload.allowed_file_upload_methods ?? ['local_file']).includes('local_file') && types.length
+    ? {limit:upload.number_limits ?? 3, types} : null
+  const launch = async (inputs, node, pool, files=[]) => {
+    const chatting = !node && doc.app.mode === 'advanced-chat'
+    const history = chatting ? chat.turns.map((turn,i) => i===chat.turns.length-1 && !single ? {...turn,...current} : turn)
+      .filter(turn=>turn.state==='succeeded').slice(-100).map(turn=>({query:turn.query,answer:turn.text})) : []
+    const target=version?{id,version}:await save()
+    const guid = await studio(version?'runVersion':'debug', { ...target, inputs, node, pool, files, history, sessionId:sessionId(), conversation:chatting?chat.session:undefined })
+    if (chatting) {
+      chat.begin(inputs['sys.query'],single ? {} : current,files)
+      setQuery(inputs['sys.query'])
+    }
+    setSingle(!!node)
+    onLaunch?.(); update({ state: 'running', events: [], runId:guid }); follow(guid)
+  }
+  const submit = (form,question,pictures=[]) => action(async () => {
+    const data = new FormData(form)
+    const inputs = Object.fromEntries(fields.flatMap(field=>{
+      if (isFileInput(field)) return []
+      const value = data.get(field.variable)
+      if (field.type==='checkbox') return [[field.variable,value==='on']]
+      return value ? [[field.variable,field.type==='number'?Number(value):value]] : []
+    }))
+    const files = await readUploads(fields.filter(isFileInput).map(field=>({field,
+      files:data.getAll(field.variable).filter(file=>file instanceof File && file.name)})), et, pictures)
+    inputs['sys.query'] = question || (files.length ? t(files.every(file=>file.mediaType)?'imageOnly':'fileOnly') : '')
+    await launch(inputs,undefined,undefined,files)
+    for (const input of form.querySelectorAll('input[type=file]')) input.value=''
+  })
+  useEffect(() => {
+    if (!run) return
+    const ctrl=new AbortController()
+    async function read() {
+      try {
+        const body=await studio('stream',{run},ctrl.signal)
+        const reader=body.pipeThrough(new TextDecoderStream()).getReader()
+        let buffer=''
+        while(!ctrl.signal.aborted) {
+          const {value,done}=await reader.read()
+          if(done) throw new Error(t('streamLost'))
+          buffer+=value
+          const frames=buffer.split('\n\n')
+          buffer=frames.pop()
+          for(const frame of frames) {
+            const reply=JSON.parse(frame.slice(6))
+            const nodes=reply.events.filter(e=>e.name.startsWith('NodeRun') || e.name==='NodeActivity')
+            const delta=reply.events.filter(e=>e.name==='AnswerChunk').map(e=>e.data.text).join('')
+            update(old=>({...reply,runId:run,stream:(old.stream??'')+delta,events:nodes.length?[...old.events,...nodes]:old.events}))
+            if(reply.state!=='running') {follow(null);return}
+          }
+        }
+      } catch (e) { if (!ctrl.signal.aborted) { update(old=>({...old,state:'failed',error:e.message,finishedAt:Date.now()})); follow(null) } }
+    }
+    void read()
+    return () => ctrl.abort()
+  }, [run])
+  const {traces,states,values,edges}=useMemo(()=>{
+    const result=runTrace(progress.events,progress.state,progress.error,progress.finishedAt,doc.workflow.graph)
+    result.values.push({nodeId:'sys',name:'query',value:query})
+    return result
+  },[progress.events,progress.state,progress.error,progress.finishedAt,doc.workflow.graph,query])
+  const trace=row=><Trace key={row.id} row={row} t={t}/>
+  const fields = (doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []).filter(field=>!field.hide)
+  const stream = progress.stream??''
+  const current = { traces, state:progress.state, text:outputText(progress.outputs) || stream, evidence:progress.evidence,
+    workflowId:id, runId:progress.runId, artifacts:progress.artifacts,
+    partial:progress.partial===true||progress.outputs?.__zhishu_partial===true,
+    error:progress.error, warning:progress.warning, waiting:progress.approvals?.length }
+  const approvals = (run && progress.approvals?.map(item => <section className="zs-interaction" key={item.id}>
+            <strong>{t('reviewCommand')}</strong><pre>{item.command}</pre>
+            <div className="zs-row">{[false,true].map(allowed =>
+              <button key={String(allowed)} disabled={busy} onClick={() => action(async () => {
+                await studio('decide', { run, approval:item.id, allowed })
+                update(current => ({ ...current, approvals:current.approvals?.filter(row=>row.id !== item.id) }))
+              })}>{allowed ? <Play size={14}/> : <X size={14}/>}{t(allowed ? 'allowOnce' : 'denyOnce')}</button>)}</div>
+          </section>))
+
+  const view=isChat ? <Chat chat={chat} t={t} et={et} fields={fields} current={current} trace={trace}
+      policy={policy} active={!!run} busy={busy} send={submit}
+      reset={()=>{ update({ events:[] }); setQuery(''); report('') }}
+      stop={()=>action(()=>studio('stop',{run}))}
+      intro={<div className="zs-welcome"><AppIcon value={doc.app} size={44}/><strong>{doc.app.name}</strong>
+        {doc.workflow.features?.opening_statement && <MarkdownText text={doc.workflow.features.opening_statement}/>}</div>}>
+      {approvals}
+    </Chat> : <>
+    <form className="zs-fields" onSubmit={e => {
+      e.preventDefault()
+      void submit(e.currentTarget,query)
+    }}>
+      <PreviewFields fields={fields} disabled={busy || !!run} t={t}/>
+      <textarea name="sys.query" aria-label={t('ask')} placeholder={t('ask')} value={query} required={doc.app.mode === 'advanced-chat'}
+        onChange={e => setQuery(e.target.value)} rows={4}/>
+      {run ? <button type="button" onClick={() => action(() => studio('stop', { run }))}><Square size={14}/>{t('cancel')}</button>
+        : <button className="zs-primary" disabled={busy}><Play size={14}/>{t('run')}</button>}
+    </form>
+    {progress.state && <p role="status">{t(progress.state)}</p>}
+    {approvals}
+    {traces.map(trace)}
+    {progress.error && <div role="alert">{progress.error}</div>}
+    {progress.warning && <div role="alert">{progress.warning}</div>}
+    {progress.outputs ? <MarkdownText text={progress.outputs.answer ?? JSON.stringify(progress.outputs, null, 2)}/> :
+      stream && <MarkdownText text={stream}/>}
+    <Artifacts t={t} id={id} run={progress.runId} files={progress.artifacts}/>
+    </>
+  function resetStep(){
+    if(single && !run){setSingle(false);update({events:[]});chat.clear()}
+  }
+  return {view,run,launch,resetStep,states,edges,values,trace,traces,query}
+}
+
+function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }) {
   const [store] = useState(() => new EditorStore(initial.document))
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const doc = snapshot.document
@@ -72,18 +195,6 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
   const [attempt, retryKnowledge] = useState(0)
   const selectedType = doc.workflow.graph.nodes.find(node => node.id === snapshot.selected)?.data.type
   const needsKnowledge = selectedType === 'knowledge-retrieval' || selectedType === 'dsh-agent'
-  const [progress, update] = useState({ events: [] })
-  const [run, follow] = useState(null)
-  const [query, setQuery] = useState('')
-  const chat = useChat()
-  const [single, setSingle] = useState(false)
-  const isChat = doc.app.mode === 'advanced-chat' && !single
-  const upload = doc.workflow.features?.file_upload
-  const extensions = upload?.allowed_file_extensions?.map(item=>item.toLowerCase().replace(/^\./,''))
-  const types = pictureTypes.filter(type=>!extensions?.length || extensions.includes(type.slice(6)) || type==='image/jpeg' && extensions.includes('jpg'))
-  const policy = upload?.enabled && (upload.allowed_file_types ?? ['image']).includes('image')
-    && (upload.allowed_file_upload_methods ?? ['local_file']).includes('local_file') && types.length
-    ? {limit:upload.number_limits ?? 3, types} : null
   const id = initial.id
   const [plugins,setPlugins]=useState([])
   useEffect(()=>{
@@ -145,103 +256,19 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
     try { await fn() } catch (e) { report(e.message) } finally { wait(false) }
   }
   const close = () => show('')
-  const launch = async (inputs, node, pool, files=[]) => {
-    const chatting = !node && doc.app.mode === 'advanced-chat'
-    const history = chatting ? chat.turns.map((turn,i) => i===chat.turns.length-1 && !single ? {...turn,...current} : turn)
-      .filter(turn=>turn.state==='succeeded').slice(-100).map(turn=>({query:turn.query,answer:turn.text})) : []
-    const guid = await studio('debug', { ...await save(), inputs, node, pool, files, history, sessionId:sessionId(), conversation:chatting?chat.session:undefined })
-    if (chatting) {
-      chat.begin(inputs['sys.query'],single ? {} : current,files)
-      setQuery(inputs['sys.query'])
-    }
-    setSingle(!!node)
-    choose(null); show('preview'); update({ state: 'running', events: [], runId:guid }); follow(guid)
-  }
-  const submit = (form,question,pictures=[]) => action(async () => {
-    const data = new FormData(form)
-    const inputs = Object.fromEntries(fields.flatMap(field=>{
-      if (isFileInput(field)) return []
-      const value = data.get(field.variable)
-      if (field.type==='checkbox') return [[field.variable,value==='on']]
-      return value ? [[field.variable,field.type==='number'?Number(value):value]] : []
-    }))
-    const files = await readUploads(fields.filter(isFileInput).map(field=>({field,
-      files:data.getAll(field.variable).filter(file=>file instanceof File && file.name)})), et, pictures)
-    inputs['sys.query'] = question || (files.length ? t(files.every(file=>file.mediaType)?'imageOnly':'fileOnly') : '')
-    await launch(inputs,undefined,undefined,files)
-    for (const input of form.querySelectorAll('input[type=file]')) input.value=''
+  const {view,run,launch,resetStep,states,edges,values,trace,traces,query}=useWorkflowRun({
+    id,doc,t,et,busy,report,action,save,onLaunch(){store.select(null);choose(null);show('preview')},
   })
-  useEffect(() => {
-    if (!run) return
-    const ctrl=new AbortController()
-    async function read() {
-      try {
-        const body=await studio('stream',{run},ctrl.signal)
-        const reader=body.pipeThrough(new TextDecoderStream()).getReader()
-        let buffer=''
-        while(!ctrl.signal.aborted) {
-          const {value,done}=await reader.read()
-          if(done) throw new Error(t('streamLost'))
-          buffer+=value
-          const frames=buffer.split('\n\n')
-          buffer=frames.pop()
-          for(const frame of frames) {
-            const reply=JSON.parse(frame.slice(6))
-            const nodes=reply.events.filter(e=>e.name.startsWith('NodeRun'))
-            const delta=reply.events.filter(e=>e.name==='AnswerChunk').map(e=>e.data.text).join('')
-            update(old=>({...reply,runId:run,stream:(old.stream??'')+delta,events:nodes.length?[...old.events,...nodes]:old.events}))
-            if(reply.state!=='running') {follow(null);return}
-          }
-        }
-      } catch (e) { if (!ctrl.signal.aborted) { update(old=>({...old,state:'failed',error:e.message})); follow(null) } }
-    }
-    void read()
-    return () => ctrl.abort()
-  }, [run])
-  const { traces, states, values } = useMemo(() => {
-    const traces = new Map(), states = new Map(), values = []
-    const status = { NodeRunStartedEvent: 'running', NodeRunFailedEvent: 'failed', NodeRunSucceededEvent: 'succeeded',
-      NodeRunExceptionEvent: 'exception' }
-    for (const { name, data, time } of progress.events) {
-      if (!status[name]) continue
-      const row = traces.get(data.id) ?? { start: time }
-      states.set(data.node_id, status[name])
-      traces.set(data.id, { ...row, ...data, state: status[name], elapsed: time - row.start })
-    }
-    for (const row of [...traces.values()].reverse()) {
-      if(row.state==='running' && ['failed','cancelled'].includes(progress.state)) {
-        row.state=progress.state
-        row.error=progress.error
-        if(states.get(row.node_id)==='running') states.set(row.node_id,row.state)
-      }
-      for (const [name, value] of Object.entries(row.node_run_result?.outputs ?? {})) values.push({ nodeId: row.node_id, name, value })
-    }
-    values.push({ nodeId: 'sys', name: 'query', value: query })
-    return { traces: [...traces.values()], states, values }
-  }, [progress.events,progress.state,progress.error,query])
-  const trace = row => <details key={row.id} className="zs-trace">
-    <summary>{row.node_title} · {row.state === 'running' ? t('running') : row.elapsed + ' ms'} {row.error}</summary>
-    <pre>{JSON.stringify(row.node_run_result, null, 2)}</pre>
-  </details>
-  const fields = (doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []).filter(field=>!field.hide)
-  const stream = progress.stream??''
-  const current = { traces, state:progress.state, text:outputText(progress.outputs) || stream, evidence:progress.evidence,
-    workflowId:id, runId:progress.runId, artifacts:progress.artifacts,
-    partial:progress.partial===true||progress.outputs?.__zhishu_partial===true,
-    error:progress.error, warning:progress.warning, waiting:progress.approvals?.length }
-  const approvals = (run && progress.approvals?.map(item => <section className="zs-interaction" key={item.id}>
-            <strong>{t('reviewCommand')}</strong><pre>{item.command}</pre>
-            <div className="zs-row">{[false,true].map(allowed =>
-              <button key={String(allowed)} disabled={busy} onClick={() => action(async () => {
-                await studio('decide', { run, approval:item.id, allowed })
-                update(current => ({ ...current, approvals:current.approvals?.filter(row=>row.id !== item.id) }))
-              })}>{allowed ? <Play size={14}/> : <X size={14}/>}{t(allowed ? 'allowOnce' : 'denyOnce')}</button>)}</div>
-          </section>))
+  const [wide,expandPreview]=useState(false)
+  const runSaved = version=>action(async()=>{
+    await save()
+    await openLocal(id,version)
+  })
   const sidebar = { store, t: et, readonly: false, close }
   function selectPanel(key) {
     if (key==='preview' && panel!=='preview') {
       store.select(null)
-      if (single && !run) { setSingle(false); update({events:[]}); chat.clear() }
+      resetStep()
     }
     show(previous => previous === key ? '' : key)
   }
@@ -280,7 +307,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
   return <section className="zs-studio">
     <div className="zs-bar">
       <Icon icon={ArrowLeft} label={t('back')} disabled={busy} onClick={() => action(async () => {
-        if (run && !window.confirm(t('leaveRun'))) return
+        if (run && !window.confirm(t('stopAndLeave'))) return
         if (run) await studio('stop', { run })
         await save(); leave()
       })}/>
@@ -318,43 +345,22 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
       {knowledgeIssue}<button type="button" onClick={() => retryKnowledge(n=>n+1)}>{t('retry')}</button>
     </div>}
     {publishedVersion && <div className="zs-row" role="status">{t('versionSaved')}
+      {publishedVersion.version && <button disabled={busy||!!run} onClick={()=>runSaved(publishedVersion.version)}><Play size={14}/>{t('runLocal')}</button>}
       {publishedVersion.template&&<TemplateResult template={publishedVersion.template} t={t}/>}
       {publishedVersion.state && <span>{publishedVersion.state}</span>}
       {/^https?:\/\//.test(publishedVersion.url) && <a href={publishedVersion.url} target="_blank" rel="noopener noreferrer">{publishedVersion.url}</a>}
       <Icon icon={X} label={t('close')} onClick={() => notify(null)}/></div>}
-    <WorkflowEditor store={store} t={et} models={models} agent={agent} readonly={false} run={states}
+    <WorkflowEditor store={store} t={et} models={models} agent={agent} readonly={false} run={states} paths={edges} preview={panel==='preview' && !wide}
       runStep={key => { if (!run) choose(key) }} lastRun={key => <div>{traces.filter(row => row.node_id === key).map(trace)}</div>}
       aside={panel === 'vars' ? <EnvironmentPanel {...sidebar} configuredSecrets={[]}/> :
         panel === 'conversation' ? <ConversationPanel {...sidebar}/> :
         panel === 'features' ? <FeaturesPanel {...sidebar}/> :
-        panel === 'preview' ? <aside className="zs-debug">
-          <div className="zs-row"><strong>{t('preview')}</strong><Icon icon={X} label={t('close')} onClick={close}/></div>
-          {isChat ? <Chat chat={chat} t={t} et={et} fields={fields} current={current} trace={trace}
-            policy={policy} active={!!run} busy={busy} send={submit}
-            reset={()=>{ update({ events:[] }); setQuery(''); report('') }}
-            stop={()=>action(()=>studio('stop',{run}))}
-            intro={<div className="zs-welcome"><AppIcon value={doc.app} size={44}/><strong>{doc.app.name}</strong>
-              {doc.workflow.features?.opening_statement && <MarkdownText text={doc.workflow.features.opening_statement}/>}</div>}>
-            {approvals}
-          </Chat> : <>
-          <form className="zs-fields" onSubmit={e => {
-            e.preventDefault()
-            void submit(e.currentTarget,query)
-          }}>
-            <PreviewFields fields={fields} disabled={busy || !!run} t={t}/>
-            <textarea name="sys.query" aria-label={t('ask')} placeholder={t('ask')} value={query} required={doc.app.mode === 'advanced-chat'}
-              onChange={e => setQuery(e.target.value)} rows={4}/>
-            {run ? <button type="button" onClick={() => action(() => studio('stop', { run }))}><Square size={14}/>{t('cancel')}</button>
-              : <button className="zs-primary" disabled={busy}><Play size={14}/>{t('run')}</button>}
-          </form>
-          {progress.state && <p role="status">{t(progress.state)}</p>}
-          {approvals}
-          {traces.map(trace)}
-          {progress.error && <div role="alert">{progress.error}</div>}
-          {progress.warning && <div role="alert">{progress.warning}</div>}
-          {progress.outputs && <MarkdownText text={progress.outputs.answer ?? JSON.stringify(progress.outputs, null, 2)}/>}
-          <Artifacts t={t} id={id} run={progress.runId} files={progress.artifacts}/>
-          </>}
+        panel === 'preview' ? <aside className="zs-debug" data-expanded={wide}>
+          <div className="zs-row"><strong>{t('preview')}</strong>
+            <Icon icon={wide?Minimize2:Maximize2} label={t(wide?'collapsePreview':'expandPreview')} onClick={()=>expandPreview(!wide)}/>
+            <Icon icon={X} label={t('close')} onClick={close}/>
+          </div>
+          {view}
         </aside> : null}/>
     {step && <StepRunDialog graph={store.graph} environment={documentScope(doc)} nodeId={step} values={values}
       t={et} close={() => choose(null)} run={(pool,files) => launch({ 'sys.query': query }, step, pool,files)}/>}
@@ -388,6 +394,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
       {error && <div role="alert">{error}</div>}
       {!versions.length && t('none')}
       {versions.map(row => <div key={row.id} className="zs-row"><span>{new Date(row.created).toLocaleString()} · <code title={row.id}>{row.id.slice(0,8)}</code></span>
+        <button disabled={busy||!!run} onClick={()=>runSaved(row.id)}><Play size={14}/>{t('runLocal')}</button>
         <button disabled={busy} onClick={() => action(async () => {
           if (!window.confirm(t('confirmReplace'))) return
           await save(); store.replace(await studio('version', { id, version: row.id })); await save(); close()
@@ -402,6 +409,9 @@ function Editor({ initial, hosted, catalog, et, t, leave, published }) {
 }
 
 export const studioZh = {
+  runLocal:'本地运行',saveAndRun:'保存并本地运行',firstVersion:'还没有本地版本。保存当前草稿后，即可按节点设置运行，无需托管或上架。',
+  chooseLocal:'选择本地版本',stopAndLeave:'离开将停止本次运行，确定离开？',expandPreview:'展开预览',collapsePreview:'收起预览',
+  localRunHint:'按版本中的节点设置执行。本机操作会请求授权，模型请求仍发送至平台。',
   avatar:'工作流头像',
   collectionsFailed: '知识库列表加载失败', configFailed: '知识库配置加载失败', saveFailed: '草稿保存失败',
   local: '本地工作流', create: '新建工作流', importFile: '导入 YAML', exportFile: '导出 YAML', name: '工作流名称',
@@ -414,6 +424,9 @@ export const studioZh = {
   emptyDraft: '还没有本地工作流', importDraft: '导入为草稿', confirmLeave: '有未保存的修改，确定离开？',
 }
 export const studioEn = {
+  runLocal:'Run locally',saveAndRun:'Save and run locally',firstVersion:'Save the current draft as a local version to run it without hosting or listing it.',
+  chooseLocal:'Select local version',stopAndLeave:'Stop this run and leave?',expandPreview:'Expand preview',collapsePreview:'Collapse preview',
+  localRunHint:'Nodes use their saved locations. Local operations request permission. Model requests still go to the platform.',
   avatar:'Workflow icon',
   collectionsFailed: 'Failed to load knowledge bases', configFailed: 'Failed to load retrieval settings', saveFailed: 'Failed to save draft',
   local: 'Local workflows', create: 'New workflow', importFile: 'Import YAML', exportFile: 'Export YAML', name: 'Workflow name',
@@ -508,9 +521,62 @@ function VersionLabels({row,t,app,copy}){
   </span>
 }
 
+function LocalApp({app,t,et,leave,switchVersion}) {
+  const [busy,wait]=useState(false)
+  const [error,report]=useState('')
+  const action=async fn=>{
+    wait(true);report('')
+    try{await fn()}catch(e){report(e.message)}finally{wait(false)}
+  }
+  const {view,run}=useWorkflowRun({id:app.id,version:app.version,doc:app.document,t,et,busy,report,action})
+  const back=()=>action(async()=>{
+    if (run && !window.confirm(t('stopAndLeave'))) return
+    if (run) await studio('stop',{run})
+    leave()
+  })
+  return <section className="zs-studio zs-local-app" data-version={app.version}>
+    <header className="zs-bar">
+      <Icon icon={ArrowLeft} label={t('back')} disabled={busy} onClick={back}/>
+      <AppIcon value={app.document.app} size={32}/><strong>{app.name}</strong>
+      <small>{t('runLocal')}</small>
+      <select aria-label={t('chooseLocal')} value={app.version} disabled={busy||!!run}
+        onChange={e=>action(()=>switchVersion(app.id,e.target.value))}>
+        {app.versions.map(item=><option key={item.id} value={item.id}>{new Date(item.created).toLocaleString()} · {item.id.slice(0,8)}</option>)}
+      </select>
+      <RunLogs row={app} t={t}/>
+    </header>
+    <div className="zs-debug">
+      <small className="zs-placement">{t('localRunHint')}</small>
+      {error && <div role="alert">{error}</div>}
+      {view}
+    </div>
+  </section>
+}
+
 export function LocalWorkflows({ t, editorT, setEditing, published, recovered, hosted=[], query='', shared, paginate=false }) {
   const [list, loaded] = useState(null)
   const [draft, open] = useState(null)
+  const [localApp,setLocalApp]=useState(null)
+  const [first,setFirst]=useState(null)
+  async function openLocal(id,version,versions){
+    const app=await studio('openVersion',{id,version})
+    setLocalApp({...app,versions:versions??await studio('versions',{id})})
+    setFirst(null)
+    setEditing(true)
+  }
+  async function launchLocal(row,create=false) {
+    wait(true);report('')
+    try {
+      if (create) {
+        const {version}=await studio('publish',{id:row.id,hash:row.hash,access:'local',share:false})
+        await openLocal(row.id,version)
+      } else {
+        const versions=await studio('versions',{id:row.id})
+        if (versions.length) await openLocal(row.id,versions[0].id,versions)
+        else setFirst(row)
+      }
+    } catch(e){report(e.message)} finally{wait(false)}
+  }
   const [error, report] = useState('')
   const [creating, modal] = useState(false)
   const [template,setTemplate]=useState('')
@@ -538,7 +604,10 @@ export function LocalWorkflows({ t, editorT, setEditing, published, recovered, h
   const apps=new Map(hosted.map(app=>[app.workflow_id,app]))
   const copies=new Map(list?.installed.filter(item=>item.own&&item.draftId&&item.slug==='studio-'+item.draftId).map(item=>[item.draftId,item]))
   const {visible,pager}=useResourcePage(drafts,query)
+  if (localApp) return <LocalApp key={localApp.version} app={localApp} t={t} et={editorT} switchVersion={openLocal}
+    leave={()=>{setLocalApp(null);if(!draft){setEditing(false);void show('list')}}}/>
   if (draft) return <Editor initial={draft} hosted={hosted.find(row=>row.workflow_id===draft.id)} catalog={list} t={t} et={editorT} published={published}
+    openLocal={async(id,version)=>{const current=await studio('open',{id});await openLocal(id,version);open(current)}}
     leave={() => { open(null); setEditing(false); void show('list') }}/>
   if (!list && error) return <div role="alert">{error}</div>
   return <div className="zs-page">
@@ -559,8 +628,14 @@ export function LocalWorkflows({ t, editorT, setEditing, published, recovered, h
         <VersionLabels row={row} t={t} app={apps.get(row.id)} copy={copies.get(row.id)}/>
       </button>
       <DraftActions row={row} t={t} disabled={busy} show={show} done={()=>{shared?.();void show('list')}}/>
+      <button className="zs-local-launch" disabled={busy} onClick={()=>launchLocal(row)}><Play size={14}/>{t('runLocal')}</button>
     </div>)}</div>
     {paginate&&list&&<ResourcePager {...pager} label={t('local')} t={t}/>}
+    {first&&<Modal open title={first.name} onClose={()=>setFirst(null)} closeLabel={t('close')}>
+      <p>{t('firstVersion')}</p>
+      {error&&<div role="alert">{error}</div>}
+      <button className="zs-primary" disabled={busy} onClick={()=>launchLocal(first,true)}>{t('saveAndRun')}</button>
+    </Modal>}
     <Modal open={creating && !template} className="zs-gallery-picker" onClose={()=>modal(false)} closeLabel={t('close')} title={t('pickTemplate')}>
       <div className="zs-templates">{[['blankChat','📄',5],['basicChat','💬',3],['knowledgeChat','📚',1],['docChat','📝',8],['webChat','🌐',11],['agentChat','🤖',0]].map(([key,value,color])=>{
         const preset={type:'emoji',value,background:ICON_BACKGROUNDS[color]}

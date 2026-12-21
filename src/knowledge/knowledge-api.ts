@@ -97,10 +97,7 @@ export interface KnowledgeFile {
   total_units?: number
 }
 
-/** A child chunk of a parent-child segment. */
-export interface ChildChunk { id: string; position: number; content: string; word_count: number; type: 'automatic' | 'customized'; score?: number }
-
-/** Character offsets into the saved, cleaned document Markdown; empty for manual or older chunks. */
+/** Character offsets into the saved, cleaned document Markdown; empty for manual chunks. */
 export type ChunkSource = Record<string, never> | {
   version: 1
   kind: string
@@ -118,7 +115,6 @@ export interface Segment {
   id: string
   position: number
   content: string
-  answer: string | null
   keywords: string[]
   enabled: boolean
   hit_count: number
@@ -126,21 +122,19 @@ export interface Segment {
   asset_ids: string[]
   indexed_at: string | null
   edited_at: string | null
-  children: ChildChunk[]
   source_metadata: ChunkSource
 }
 
 /** One retrieval hit, also the `result` item of the workflow Knowledge Retrieval node. */
 export interface RetrievalHit {
+  metadata?: { segment_position?: number }
   id: string
   document_id: string
   collection_id: string
   name: string
   score: number
   content: string
-  matched_text: string
   asset_ids: string[]
-  child_chunks: ChildChunk[]
 }
 
 /** A metadata filter condition. */
@@ -198,7 +192,7 @@ export interface UploadInput {
 /** A chunk preview computed by the platform. */
 export interface Preview {
   total: number
-  items: { position: number; content: string; answer?: string; children?: string[]; asset_ids?: string[] }[]
+  items: { position: number; content: string; asset_ids?: string[] }[]
   asset_previews: Record<string, string>
   preparation_id: string
 }
@@ -337,7 +331,6 @@ export type KnowledgeApi = {
   addSegment: (documentId: string, input: { content: string; keywords?: string[] }) => Promise<null>
   updateSegment: (id: string, changes: {
     content?: string
-    answer?: string | null
     keywords?: string[]
     enabled?: boolean
   }) => Promise<null>

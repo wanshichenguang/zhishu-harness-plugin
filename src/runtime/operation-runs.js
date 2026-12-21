@@ -121,7 +121,9 @@ export async function runOperation(input,{invoke,request,signal,readFiles,runs,a
   }
   let runId=input.run_id, result
   if(input.action==='run'){
-    const local=hosted?null:await invoke('open',{id})
+    const version=hosted?undefined:uuid.optional().parse(input.version_id)
+    if(version && input.hash!==undefined)throw Error('本地版本与草稿 hash 不能同时指定')
+    const local=hosted||version?null:await invoke('open',{id})
     if(local&&input.hash!==undefined&&input.hash!==local.hash)throw Error('草稿已改变，请核对最新版本')
     const inputs=z.record(z.string(),z.json()).parse(input.inputs??{})
     const files=await filesForRun(input,readFiles)
@@ -132,8 +134,8 @@ export async function runOperation(input,{invoke,request,signal,readFiles,runs,a
         previous_run_id:uuid.optional().parse(input.previous_run_id),version_id:uuid.optional().parse(input.version_id)},signal)
       runId=uuid.parse(result.id)
     }else{
-      if(input.previous_run_id||input.version_id)throw Error('本地运行请使用草稿 hash 和 history')
-      runId=await invoke('debug',{id,hash:local.hash,inputs,files,history:input.history,node:input.node,pool:input.pool,
+      if(input.previous_run_id)throw Error('本地续聊请传 history')
+      runId=await invoke(version?'runVersion':'debug',{id,version,hash:local?.hash,inputs,files,history:input.history,node:input.node,pool:input.pool,
         conversation:input.conversation_id},{approve})
     }
   }

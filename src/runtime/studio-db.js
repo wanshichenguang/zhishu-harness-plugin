@@ -8,44 +8,40 @@ const pageLimit=z.number().int().min(1).max(100)
 export function openStudioDatabase(path){
   const db=new DatabaseSync(path)
   try{
-    db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE')
-    const version=db.prepare('PRAGMA user_version').get().user_version
-    if(version>schemaVersion)throw Error('请更新智枢插件后打开此工作室')
-    if(version===0){
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, name TEXT, hash TEXT, doc TEXT, updated INTEGER);
-        CREATE INDEX IF NOT EXISTS draft_order ON drafts(updated DESC);
-        CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, draft TEXT, hash TEXT, doc TEXT, created INTEGER, url TEXT);
-        CREATE INDEX IF NOT EXISTS draft_versions ON versions(draft,created DESC);
-        CREATE TABLE IF NOT EXISTS hosted_links(draft TEXT PRIMARY KEY,app TEXT,version TEXT,hash TEXT);
-        CREATE TABLE IF NOT EXISTS template_numbers(draft TEXT PRIMARY KEY,next_patch INTEGER);
-        CREATE TABLE IF NOT EXISTS restored_children(parent TEXT,original TEXT,local TEXT,PRIMARY KEY(parent,original));
-        CREATE TABLE IF NOT EXISTS installed(id TEXT PRIMARY KEY, family TEXT UNIQUE, info TEXT, content TEXT);
-        CREATE TABLE IF NOT EXISTS resource_versions(local TEXT,version TEXT,info TEXT,content TEXT,created INTEGER,PRIMARY KEY(local,version));
-        CREATE TABLE IF NOT EXISTS previews(id TEXT PRIMARY KEY,draft TEXT,started INTEGER,body TEXT);
-        DROP INDEX IF EXISTS preview_history;
-        CREATE INDEX preview_history ON previews(draft,started DESC,id DESC);
-        CREATE INDEX preview_conversation ON previews(draft,json_extract(body,'$.conversation_id'),started DESC,id DESC);
-      `)
-      for(const table of ['installed','resource_versions']){
-        db.exec(`ALTER TABLE ${table} ADD COLUMN extra TEXT NOT NULL DEFAULT '{}';
-          UPDATE ${table} SET
-            extra=json_patch('{}',json_object('zip',json_extract(info,'$.zip'),
-              'schema',json_extract(info,'$.schema'),'tools',json_extract(info,'$.tools'))),
-            info=json_remove(info,'$.zip','$.schema','$.tools')
-          WHERE json_type(info,'$.zip') IS NOT NULL OR json_type(info,'$.schema') IS NOT NULL OR json_type(info,'$.tools') IS NOT NULL;`)
-      }
+    db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON')
+    const readVersion=db.prepare('PRAGMA user_version')
+    if(readVersion.get().user_version===schemaVersion)return db
+    // Another window may create this account's database before the writer lock is acquired.
+    db.exec('BEGIN IMMEDIATE')
+    const version=readVersion.get().user_version
+    if(version===schemaVersion){
+      db.exec('COMMIT')
+      return db
     }
-    if(version<2)db.exec('ALTER TABLE hosted_links ADD COLUMN content_hash TEXT')
-    if(version<3)db.exec(`
+    if(version>schemaVersion)throw Error('请更新智枢插件后打开此工作室')
+    if(version!==0 || db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1").get())
+      throw Error('工作室数据库版本过旧，请备份后移走 '+path+' 再重新打开智枢')
+    db.exec(`
+      CREATE TABLE drafts(id TEXT PRIMARY KEY, name TEXT, hash TEXT, doc TEXT, updated INTEGER);
+      CREATE INDEX draft_order ON drafts(updated DESC);
+      CREATE TABLE versions(id TEXT PRIMARY KEY, draft TEXT, hash TEXT, doc TEXT, created INTEGER, url TEXT);
+      CREATE INDEX draft_versions ON versions(draft,created DESC);
+      CREATE TABLE hosted_links(draft TEXT PRIMARY KEY,app TEXT,version TEXT,hash TEXT,content_hash TEXT);
+      CREATE TABLE template_numbers(draft TEXT PRIMARY KEY,next_patch INTEGER);
+      CREATE TABLE restored_children(parent TEXT,original TEXT,local TEXT,PRIMARY KEY(parent,original));
+      CREATE TABLE installed(id TEXT PRIMARY KEY, family TEXT UNIQUE, info TEXT, content TEXT, extra TEXT NOT NULL DEFAULT '{}');
+      CREATE TABLE resource_versions(local TEXT,version TEXT,info TEXT,content TEXT,created INTEGER,extra TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(local,version));
+      CREATE TABLE previews(id TEXT PRIMARY KEY,draft TEXT,started INTEGER,body TEXT);
+      CREATE INDEX preview_history ON previews(draft,started DESC,id DESC);
+      CREATE INDEX preview_conversation ON previews(draft,json_extract(body,'$.conversation_id'),started DESC,id DESC);
       CREATE TABLE preview_files(run TEXT NOT NULL REFERENCES previews(id) ON DELETE CASCADE,
         id TEXT NOT NULL,info TEXT NOT NULL,root TEXT,data BLOB NOT NULL,PRIMARY KEY(run,id));
+      PRAGMA user_version=${schemaVersion};
+      COMMIT;
     `)
-    if(version<schemaVersion)db.exec('PRAGMA user_version='+schemaVersion)
-    db.exec('COMMIT')
     return db
   }catch(error){
-    // Closing the connection rolls back any in-flight migration.
+    // Closing the connection rolls back an interrupted schema creation.
     db.close()
     throw error
   }
