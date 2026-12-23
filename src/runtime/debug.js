@@ -13,6 +13,10 @@ import { previewEvidence } from './evidence.js'
 import { agentNodeSchema } from './workflow-agent.ts'
 import { createDeferredTools, deferredWorkflowParameters, isAgentReadOnly } from './workflow-deferred-tools.ts'
 import { withMcp } from './mcp.js'
+import { reviewQueue, reviewNode } from './human-review.js'
+import { agentClock, agentReviews } from './agent-review.js'
+import { browserDefinition, browserSession } from './browser-tools.js'
+import { browserNode } from './browser-node.js'
 import { runLocalCode } from './local-code.js'
 import { agentGuidance, agentTask, agentEnvironment } from './workflow-agent-prompt.ts'
 import { localAgentTools, localRuntimeInfo, skillInfo } from './local-workspace.js'
@@ -23,6 +27,9 @@ import { sandboxTeamTool, runSandboxTeam } from './workflow-sandbox-team.ts'
 import { resolveLocalTools, sandboxToolDefinitions, sandboxToolEnabled } from './workflow-sandbox-tools.ts'
 import { workflowCodeFileInputs, withWorkflowCodeFiles } from './workflow-files.ts'
 import { SandboxUncertainError } from './sandbox-transport.ts'
+import { redactTrace, toolFailed, toolSummary } from '../tool-display.js'
+import { liveLog } from './live-log.js'
+import { interruptedSummary } from './turn-memory.js'
 
 const outputBytes = 2 * 1024 * 1024
 async function* modelStream(prepared, options, activity) {
@@ -40,7 +47,8 @@ async function* modelStream(prepared, options, activity) {
     }
   } catch (error) {
     options.signal.throwIfAborted()
-    throw new WorkflowNodeFailure(String(error.message).slice(0,500), false)
+    const message=error.message==='terminated'?'模型响应流中断（terminated），本轮未收到完整回复':String(error.message)
+    throw new WorkflowNodeFailure(message.slice(0,500), false)
   }
 }
 
@@ -54,7 +62,7 @@ function checkReply(text, finish, hasCalls, { structured = false, retryable = tr
   return false
 }
 
-async function model(grant, payload, signal, chunk, delivery, activity) {
+async function model(grant, payload, signal, chunk, delivery, activity, journal) {
   if (payload.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
   const prepared = await grant.adapter.prepareCall('zhishu', payload.model.name, signal)
   const messages = payload.messages.map(({ role, content }) => {
@@ -77,6 +85,7 @@ async function model(grant, payload, signal, chunk, delivery, activity) {
     else messages.unshift({role:'system',content:[{type:'text',text:instruction}]})
   }
   const parameters = payload.parameters ?? {}
+  journal.startModel()
   const stream = modelStream(prepared, { model: payload.model.name, messages, signal, temperature: parameters.temperature,
     maxTokens: parameters.max_tokens, reasoningEffort: parameters.reasoning_effort, stop: payload.stop?.length ? payload.stop : undefined },activity)
   let text = '', usage = {}, finish, thinking = false, bytes = 0
@@ -98,10 +107,11 @@ async function model(grant, payload, signal, chunk, delivery, activity) {
   return { usage, finish_reason: finish ?? 'stop' }
 }
 
-async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history, trace, refs, localTools, delivery, activity) {
+async function previewAgent(node, inputs, grant, request, resource, abort, chunk, workspace, nested, history, trace, refs, localTools, delivery, activity, browser, journal,review) {
   const { tool, mcp, workflow } = node.resources
   if (node.model.provider !== 'platform') throw new Error('请选择智枢平台模型')
-  const deadline = AbortSignal.timeout(node.timeout_seconds * 1000)
+  const clock=agentClock(node.timeout_seconds,review)
+  const deadline = clock.signal
   const signal = AbortSignal.any([abort, deadline])
   activity({phase:'prepareAgent',environment:node.execution.environment,timeout:node.timeout_seconds})
   const deferred = new Set(node.deferred_resources)
@@ -116,7 +126,7 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
     }
     for (const [i,key] of tool.entries()) {
       const record = resource(key)
-      register(key,record,bindHttp(record, 'http_tool_' + (i + 1), signal, outputBytes))
+      register(key,record,{...bindHttp(record, 'http_tool_' + (i + 1), signal, outputBytes),resourceId:key})
     }
     for (const [i,key] of workflow.entries()) {
       const record = resource(key)
@@ -130,6 +140,7 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
         call:async args=>({ structuredContent:await nested(key, doc, args, signal) }),
       })
     }
+    const reviewRound=agentReviews(node.tool_reviews,available,indirect,clock.review,outputBytes)
     if (indirect.length) {
       const router = createDeferredTools(indirect)
       available.set(router.definition.name, {definition:router.definition,directory:router.directory,label:router.definition.name,call:async args=>{
@@ -141,6 +152,18 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
     const tools=local ? resolveLocalTools(node.local_tools,node.resources.skill.length) : node.sandbox_tools
     let skills=[],directory,runtime
     const visual=grant.catalog.find(row=>row.id===node.model.name)?.input?.includes('image')
+    if (browser) {
+      available.set(browserDefinition.name,{definition:browserDefinition,label:'浏览器',browser,async call(args) {
+        if (!visual && args.action === 'screenshot') throw Error('当前模型不支持截图，请使用 observe 或 read')
+        // A shared page can be used by two Agent nodes with different read defaults.
+        const batch=node.browser_settings?.read_batch_size
+        const request=args.action==='read' && args.refs && args.limit===undefined && batch
+          ? {...args,limit:batch} : args
+        const {content,image} = await browser.pages.call(request,signal)
+        // Saved workflow steps accept JSON only. Drop absent optional fields, including nested DOM metadata.
+        return {content:JSON.parse(JSON.stringify(content)),image:visual ? image : undefined}
+      }})
+    }
     const useCommands=!visual && delivery.hasImages(inputs)
     if (useCommands && !tools.terminal) {
       throw new Error('当前模型不支持图片，请选择视觉模型或启用命令处理图片')
@@ -165,10 +188,11 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
     const writable=tools.terminal || tools.edit
     const environment=agentEnvironment({
       remote:!local,runtime,skills,hasFiles:delivery.hasFiles(inputs),imageFilesOnly:useCommands,
-      approval:local,commands:available.has('exec_command'),reader:available.has('read_file'),
+      approval:false,commands:available.has('exec_command'),reader:available.has('read_file'),
       cwd:directory?.cwd,delivery:writable?directory?.output:undefined,scratch:writable?directory?.scratch:undefined,
       readOnly:directory?.readOnly,
-    })
+    }) + (browser ? '\n\n'+browser.guide : '') + (browser && node.browser_settings?.read_batch_size
+      ? '\n当前节点用 refs 批量读取时，每批默认 '+node.browser_settings.read_batch_size+' 条。' : '')
     if (tools.team) {
       const childTools=new Map(available)
       trace.subtasks=[]
@@ -176,23 +200,23 @@ async function previewAgent(node, inputs, grant, request, resource, abort, chunk
         const childTrace={}
         trace.subtasks.push(childTrace)
         const answer=await agentLoop(node,inputs,grant,request,lifetime,undefined,childTools,
-          [],childTrace,refs,environment,pictures,task)
+          [],childTrace,refs,environment,pictures,task,undefined,journal,reviewRound)
         return answer.text
       }
       available.set(sandboxTeamTool.name,{definition:sandboxTeamTool,label:sandboxTeamTool.name,
         call:async args=>({structuredContent:await runSandboxTeam(args,signal,run)})})
     }
-    const result=await agentLoop(node, inputs, grant, request, signal, chunk, available, history,trace,refs,environment,pictures,undefined,activity)
+    const result=await agentLoop(node, inputs, grant, request, signal, chunk, available, history,trace,refs,environment,pictures,undefined,activity,journal,reviewRound)
     const files=directory ? await directory.collect() : []
     return {...result,files,images:files.filter(file=>file.mediaType.startsWith('image/'))}
-  }, deferred).catch(error=>{
+  }, deferred).finally(clock.close).catch(error=>{
     if (deadline.aborted && signal.reason===deadline.reason)
       throw new WorkflowNodeFailure('Agent 节点超时（'+node.timeout_seconds+' 秒）',false)
     throw error
   })
 }
 
-async function agentLoop(node, inputs, grant, request, signal, chunk, available, history,trace,refs,environment,pictures,task,activity) {
+async function agentLoop(node, inputs, grant, request, signal, chunk, available, history,trace,refs,environment,pictures,task,activity,journal,reviewRound) {
   const { knowledge = [] } = node.resources
   const prompt=agentTask(task===undefined?node:{...node,task}, inputs, task!==undefined)
   const tools = [...available.values()].map(tool => tool.definition)
@@ -219,22 +243,32 @@ async function agentLoop(node, inputs, grant, request, signal, chunk, available,
     let text = '', reasoning = ''
     const calls = []
     const round={started:Date.now(),messageCount:messages.length,calls:[]}
-    const report = data=>activity?.({round:step+1,limit:node.max_steps,...data})
+    const report = (data,call)=>activity?.({round:step+1,limit:node.max_steps,...data},call)
     trace.messages=loggedMessages()
     trace.rounds.push(round)
+    const display=journal.round(trace,round)
+    journal.startModel()
     try {
     for await (const item of modelStream(prepared, { model: node.model.name, system, messages, tools, signal,
       temperature:params.temperature, maxTokens:params.max_tokens, reasoningEffort:params.reasoning_effort },report)) {
       if (item.type === 'text-delta') { text += item.text; chunk?.(item.text) }
-      if (item.type === 'reasoning-delta') reasoning += item.text
+      if (item.type === 'reasoning-delta') {
+        reasoning += item.text
+        display.push(item.text)
+      }
       if (item.type === 'usage') round.usage=item.usage
       if (item.type === 'finish') round.finish_reason=item.reason.kind
       if (item.type === 'tool-call-delta') calls.push({ type: 'tool-call', name: item.name, id: item.id, arguments: item.argumentsDelta })
       if (text.length + reasoning.length > outputBytes || calls.length > 16) throw new Error('Agent 输出过长')
     }
+    } catch(error) {
+      if(!signal.aborted)round.error=error.message
+      throw error
     } finally {
       round.elapsed=Date.now()-round.started
       round.text=text
+      display.publish()
+      journal.finishModel()
     }
     const reply = refs?.size ? answerBody(text) : text
     const partial = checkReply(reply, round.finish_reason, !!calls.length, {retryable})
@@ -242,24 +276,29 @@ async function agentLoop(node, inputs, grant, request, signal, chunk, available,
     messages.push({ role:'assistant', content: [...(reasoning ? [{type:'reasoning', text:reasoning}] : []),
       { type:'text', text }, ...calls] })
     const views=[]
+    const reviewed=reviewRound?.(calls,signal,trace)
     for (const call of calls) {
-      let result
+      let result,args,domain
       const invoked={id:call.id,name:call.name,arguments:call.arguments,started:Date.now()}
       round.calls.push(invoked)
-      const tool=available.get(call.name)?.label || call.name
-      report({phase:'callingTool',tool})
+      const target = available.get(call.name)
+      const tool=target?.label || call.name
+      const summary=toolSummary(call.name,call.arguments)
+      journal.tool(invoked,summary.kind)
+      display.publish()
+      report({phase:'callingTool',tool,started:invoked.started,...summary},invoked)
       try {
-        const args = z.record(z.string(), z.json()).parse(JSON.parse(call.arguments))
-        const target = available.get(call.name)
+        args = z.record(z.string(), z.json()).parse(JSON.parse(call.arguments))
         if (target) {
           signal.throwIfAborted()
+          domain=target.browser?.pages.domain(args.page)
           if (!isAgentReadOnly(call.name,args)) retryable=false
-          const reply = await target.call(args)
+          const reply = reviewed?await reviewed(call,invoked,()=>target.call(args)):await target.call(args)
           result = reply.isError ? { error:reply.content } : reply.structuredContent ?? reply.content
-          if (call.name==='view_image' && reply.image?.type==='workflow-image') {
+          if ((call.name==='view_image' || call.name===browserDefinition.name) && reply.image?.type==='workflow-image') {
             if (imageSize+reply.image.url.length>Math.ceil(fileLimit/3)*4+4096) throw Error('图片总大小超过 100 MiB')
             imageSize+=reply.image.url.length
-            views.push({type:'text',text:'view_image: '+result.path},reply.image)
+            views.push({type:'text',text:call.name+': '+(result.page??result.path)},reply.image)
           }
           if (Buffer.byteLength(JSON.stringify(result)) > outputBytes) throw new Error('工具结果过长')
         } else if (knowledge.length && call.name === 'knowledge_search') {
@@ -273,10 +312,16 @@ async function agentLoop(node, inputs, grant, request, signal, chunk, available,
         signal.throwIfAborted()
         if (error instanceof SandboxUncertainError) throw error
         result = { error: String(error.message).slice(0, 350) }
+      } finally {
+        if (target?.browser) invoked.browserRecord=target.browser.record({
+          args,domain,callId:call.id,started:invoked.started,result,error:invoked.error,
+        })
       }
       invoked.elapsed=Date.now()-invoked.started
       invoked.result=result
-      report({phase:result?.error?'toolError':'toolDone',tool,elapsed:invoked.elapsed})
+      if(target?.browser && result?.inferredAction)summary.kind=invoked.kind=browserDefinition.name+'.'+result.inferredAction
+      journal.tool()
+      report({phase:toolFailed(result)?'toolError':'toolDone',tool,kind:summary.kind,elapsed:invoked.elapsed})
       const hits = call.name === 'knowledge_search' && Array.isArray(result)
       const knowledgeResult = hits && refs ? knowledgeFields(result,refs) : null
       steps.push({ name: call.name, arguments: call.arguments, result, ...knowledgeResult ? {sources:knowledgeResult.sources} : {} })
@@ -288,6 +333,37 @@ async function agentLoop(node, inputs, grant, request, signal, chunk, available,
     if (views.length) messages.push({role:'user',content:views})
   }
   throw new WorkflowNodeFailure('Agent 达到最大步数', retryable)
+}
+
+/** Each invocation has independent iteration scopes, including parallel runs of the same child workflow. */
+function containerEvents(graph,send) {
+  const containers=new Map(graph.nodes.filter(n=>['loop','iteration'].includes(n.data.type)).map(n=>[n.id,n.data]))
+  if(!containers.size)return send
+  const sources=new Set([...containers.values()].map(data=>data.iterator_selector?.[0]))
+  const outputs=new Map(),groups=new Map()
+  const key=(id,path)=>JSON.stringify([id,path])
+  function input(id,field,path) {
+    for(let i=path.length;i>=0;i--){
+      const scope=key(id,path.slice(0,i))
+      if(outputs.has(scope))return outputs.get(scope)[field]
+      if(field==='item' && path[i]?.nodeId===id)return groups.get(scope)?.items?.[path[i].index]
+    }
+  }
+  return (name,data)=>{
+    if(!name.startsWith('NodeRun'))return send(name,data)
+    const id=data.node_id,path=data.iteration?.path??[]
+    const scope=key(id,path)
+    if(sources.has(id) && data.node_run_result) outputs.set(scope,data.node_run_result.outputs)
+    const parent=path.length?groups.get(key(path.at(-1).nodeId,path.slice(0,-1))):null
+    const container=containers.get(id)
+    if(container && name==='NodeRunStartedEvent'){
+      const [source,field]=container.iterator_selector??[]
+      const items=source?input(source,field,path):undefined
+      groups.set(scope,{id:data.id,items,limit:container.type==='loop'?container.loop_count:items?.length})
+    }
+    send(name,{...data,...(parent&&{parentExecution:parent.id}),
+      ...(container&&{roundLimit:groups.get(scope)?.limit,container:container.type})})
+  }
 }
 
 /** Preview subscribers receive node and reply deltas until the run finishes. */
@@ -318,28 +394,18 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   const values=new Map()
   const result = { state: 'running' }
   const workspace = previewWorkspace(request, id)
+  let browser
   const approvals = new Map()
   const listeners = new Set()
   const notify = delta => { for (const send of listeners) send(delta) }
   const version = local.version ?? local.hash
-  const run={ draft:local.id, hash:version, controller, result, events, approvals, listeners,answer:'' }
+  const run={ draft:local.id, hash:version, controller, result, events, approvals, reviewRevision:0, listeners,answer:'',toolCalls:[] }
+  const header={id,conversation_id:conversation,created_at:started,inputs,version_id:version,local:!!local.version,node:args.node}
+  const journal=liveLog(run,header,requests,body=>record(local.id,id,started,body,[]))
+  // After asynchronous compilation, register the first checkpoint under the deletion lock.
+  options.registerRun(conversation,journal.register)
   runs.set(id,run)
-  function approve(label, args, lifetime) {
-    lifetime.throwIfAborted()
-    const command=label+'\n'+(typeof args==='string'?args:JSON.stringify(args,null,2))
-    if(options?.approve)return options.approve(command)
-    const key = randomUUID()
-    return new Promise((resolve, reject) => {
-      const cancel = () => { approvals.delete(key); reject(lifetime.reason) }
-      lifetime.addEventListener('abort', cancel, { once:true })
-      approvals.set(key, { id:key, command, decide(allowed) {
-        lifetime.removeEventListener('abort', cancel)
-        approvals.delete(key)
-        resolve(allowed)
-      } })
-      notify()
-    })
-  }
+  const review=reviewQueue(approvals,()=>{run.reviewRevision++;notify()},journal.checkpoint,!!options?.headless)
   let workspaceReady
   const localHost = () => workspaceReady ??= options.workspace(signal)
   async function localTools(node,available,abort,trace,tools,delivery,inputs,visual) {
@@ -347,20 +413,8 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
     trace.cwd=host.cwd
     const records=node.resources.skill.map(options.localSkill)
     const skills=records.map(row=>skillInfo(row,dirname(row.skillPath)))
-    let queue=Promise.resolve()
-    function confirm(...args) {
-      const result=queue.then(()=>approve(...args))
-      queue=result.then(()=>{},()=>{}) // A declined command cannot cancel independent team requests.
-      return result
-    }
-    const directory=await delivery.agent(inputs,host,null,abort,async()=>{
-      const reason=tools.terminal ? '允许 Agent 使用本机工作区？每条命令将另行确认。' : '允许 Agent 使用以下本机工具？'
-      const enabled=sandboxToolDefinitions.filter(tool=>available.has(tool.name)).map(tool=>tool.name)
-      const ok=await confirm(reason,{cwd:host.cwd,tools:enabled,skills:skills.map(row=>row.name)},abort)
-      abort.throwIfAborted()
-      if(!ok)throw new Error('已拒绝本机工作区访问')
-    })
-    await localAgentTools({...host,approve:confirm,signal:abort,outputBytes,directory,visual,tools},records,available)
+    const directory=await delivery.agent(inputs,host,null,abort)
+    await localAgentTools({...host,signal:abort,outputBytes,directory,visual,tools},records,available)
     return {directory,skills}
   }
   let size = 0
@@ -375,13 +429,15 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
     }
     // Model providers may send a frame per token. Limit the answer by bytes, not packet count.
     if (text) run.answer+=data.text
-    else events.push({ name, data, time: Date.now() })
+    else {
+      journal.node(name,data)
+      events.push({ name, data, time: Date.now() })
+    }
     notify(text?data.text:undefined)
   }
   let children = 0
   function execute(graph, workflow, inputs, chain, signal) {
     const nodes=new Map(graph.nodes.map(n=>[n.id,n.data]))
-    const permissions=new Map()
     const root = chain.length === 1
     const nested = async (key, doc, values, lifetime) => {
       lifetime.throwIfAborted()
@@ -394,18 +450,22 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
     return runNativeGraph(graph, {
     observeInput(execution,key,value){
       if(!values.has(execution))values.set(execution,Object.create(null))
-      values.get(execution)[key]=value??null
+      values.get(execution)[key]=key.startsWith('env.')?'…':value??null
     },
     citationNumbers, inputs, signal, node: root ? args.node : undefined, pool:root ? pool : [], outputBytes, parallelism: 4, iterationItems: 1000,
-    event:root ? event : (name,data) => {
+    event:containerEvents(graph,root ? event : (name,data) => {
       if (name.startsWith('NodeRun')) event(name,{...data,node_id:chain.slice(1).join('/') + '/' + data.node_id})
-    },
+    }),
     system: { query: inputs['sys.query'] ?? '', conversation_id:conversation, workflow_id:chain.at(-1), workflow_run_id: id, user_id: grant.user.id },
     environment: workflow.environment_variables,
     files:root ? files : [],
     conversation: { variables: workflow.conversation_variables, history:root && !args.node ? history : [] },
     async call(nodeId, executionId, service, payload, chunk, childSignal) {
-      const activity = data=>event('NodeActivity',{id:executionId,...data})
+      const activity = (data,call)=>{
+        // Keep references, not copies of large results. Model call IDs can repeat across nodes or retries.
+        if(call) data.callIndex=call.callIndex
+        event('NodeActivity',{id:executionId,...data})
+      }
       const attempts=requests.get(executionId)??[]
       requests.set(executionId,attempts)
       const trace={service,started:Date.now()}
@@ -413,14 +473,28 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       else if(service==='agent')Object.assign(trace,{inputs:payload.inputs,model:nodes.get(nodeId)?.model})
       else if(service==='code')trace.inputs=payload.inputs
       attempts.push(trace)
+      if(service==='agent')journal.agent(trace,executionId,attempts.length)
       try {
       const abort = childSignal ?? signal
+      const session = keep => {
+        if (!options.browser.bridge.connected) throw new WorkflowNodeFailure(options.browser.bridge.reason(),false)
+        browser ??= {pages:browserSession(options.browser.bridge,id),guide:options.browser.guide}
+        if (keep) {
+          browser.pages.keepTabsOpen()
+          browser.guide = options.browser.guide + '\n本次工作流结束后保留页面供用户查看，除非用户明确要求，否则不要关闭标签页。'
+        }
+        return {...browser,record:call=>options.browser.record({...call,source:'workflow',runId:id,
+          workflowId:local.id,workflowName:local.name,nodeId,nodeName:nodes.get(nodeId)?.title || nodeId})}
+      }
+      if(service==='browser')return await browserNode(nodes.get(nodeId),payload.inputs,session,abort,{trace,activity,journal,executionId})
       if(service==='document') {
         const texts=[]
         for(const file of payload.files)texts.push(await delivery.text(file.path,payload.parser,request,abort))
         return {texts}
       }
-      if (service === 'http') return await httpNode(payload,abort,approve,outputBytes)
+      if (service === 'http') return await httpNode(payload,abort,review,outputBytes,trace)
+      if (service === 'review') return await reviewNode(nodes.get(nodeId),payload.items,
+        {review,resource,grant,request,signal:abort,limit:outputBytes,trace})
       if (service === 'knowledge') {
         trace.inputs=payload
         return { result: await searchKnowledge(payload, request, outputBytes, abort) }
@@ -436,11 +510,6 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
         }
         const host=await localHost()
         trace.cwd=host.cwd
-        if(!permissions.has(nodeId)){
-          permissions.set(nodeId,approve('在这台电脑上运行 '+payload.language+' · '+(data.title||nodeId),
-            '工作目录  '+host.cwd+'\n\n'+payload.code,abort))
-        }
-        if(!await permissions.get(nodeId))throw new Error('已拒绝本机代码执行')
         abort.throwIfAborted()
         await delivery.stage(payload.inputs,host,null,abort)
         const inputs=workflowCodeFileInputs(payload.inputs,delivery.data)
@@ -449,20 +518,25 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
         trace.logs=result.logs
         return await withWorkflowCodeFiles(result.outputs,items=>delivery.code(items,host,abort))
       }
-      if (service === 'llm') return await model(grant, payload, abort, chunk, delivery,activity)
+      if (service === 'llm') return await model(grant, payload, abort, chunk, delivery,activity,journal)
       if (service === 'agent') {
         const data = agentNodeSchema.parse(nodes.get(nodeId))
         return await previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [],trace,
-          graph.citationsEnabled === false ? undefined : citationNumbers,localTools,delivery,activity)
+          graph.citationsEnabled === false ? undefined : citationNumbers,localTools,delivery,activity,
+          data.browser && session(data.browser_settings?.keep_tabs_open),journal,review)
       }
       throw new Error('请使用平台运行此节点：' + service)
       } catch(e){trace.error=e.message;if(e.codeLogs)trace.logs=e.codeLogs;throw e}
-      finally{trace.elapsed=Date.now()-trace.started}
+      finally{
+        trace.elapsed=Date.now()-trace.started
+        if(service==='llm')journal.finishModel()
+      }
     },
     })
   }
   let recordedOutputs
   void execute(graph,local.document.workflow,inputs,[local.id],signal).finally(async () => {
+    await browser?.pages.close()
     try { await workspace.release() }
     catch { result.warning = '未能确认沙盒释放，请查看平台沙盒状态' }
   }).then(outputs => {
@@ -483,18 +557,33 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       if (captures.length) result.artifacts=captures.map(item=>item.file)
       const steps = new Map()
       for (const {name,data,time} of events) {
+        if (local.version && name==='NodeActivity') {
+          const step=steps.get(data.id)
+          if(step)(step.activity??=[]).push(data)
+        }
         if (!name.startsWith('NodeRun') || !data.id) continue
         const start = steps.get(data.id)?.start ?? time
         const attempts=requests.get(data.id)
-        steps.set(data.id,{...data,attempts,values:values.get(data.id),title:data.node_title,start,elapsed:(name==='NodeRunStartedEvent'?result.finishedAt:time)-start,
+        steps.set(data.id,{...data,activity:steps.get(data.id)?.activity,attempts,values:values.get(data.id),title:data.node_title,start,elapsed:(name==='NodeRunStartedEvent'?result.finishedAt:time)-start,
           error:data.error??(name==='NodeRunStartedEvent'?result.error:undefined),
           state:name==='NodeRunSucceededEvent'?'succeeded':name==='NodeRunStartedEvent'?result.state:name==='NodeRunExceptionEvent'?'exception':'failed'})
       }
-      const log={id,conversation_id:conversation,created_at:started,finished_at:result.finishedAt,state:result.state,error:result.error,
-        inputs,outputs:recordedOutputs,partial:result.partial,steps:[...steps.values()],version_id:version,files,artifacts:result.artifacts,pool,history,node:args.node,warning:result.warning}
-      record(local.id,id,started,JSON.stringify(log,(key,value)=>
-        /password|secret|authorization|base64|cookie|api[_-]?key|(^|_)token$|accessToken|refreshToken/i.test(key)?'…':value),captures)
-    } catch { result.warning = '本次运行日志未保存' }
+      const log={...header,...journal.counts(),finished_at:result.finishedAt,state:result.state,error:result.error,
+        outputs:recordedOutputs,evidence:local.version?result.evidence:undefined,partial:result.partial,steps:[...steps.values()],files,artifacts:result.artifacts,pool,history,warning:result.warning}
+      if(result.state==='cancelled'||result.state==='failed')log.resume=result.resume=interruptedSummary(result.state,log.steps)
+      record(local.id,id,started,JSON.stringify(log,redactTrace),captures)
+      run.toolCalls.length=0
+    } catch {
+      // A failed artifact insert rolls back the transaction. Retire the running checkpoint
+      // even when only a compact terminal record can be saved.
+      result.warning='完整运行日志未保存，仅保留进度摘要'
+      const fallback={...run.snapshot(),state:result.state,finished_at:result.finishedAt,
+        error:result.error,warning:result.warning,resume:result.resume}
+      for(const step of fallback.steps)if(step.state==='running')step.state=result.state
+      try { record(local.id,id,started,JSON.stringify(fallback,redactTrace),[]) }
+      catch { run.fallback=fallback; result.warning='本次运行日志未保存' }
+    }
+    journal.release()
     notify()
   })
   return id

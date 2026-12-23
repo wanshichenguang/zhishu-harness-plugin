@@ -122,6 +122,36 @@ try {
     console.log('Account isolation, ZIP, MCP, 103 drafts and equal-timestamp previews verified')
   }
   {
+    // Old v3 databases mixed local snapshots and hosted releases with no current pointer.
+    const base='https://legacy-local.example.test'
+    const path=join(folder,'zhishu',createHash('sha256').update(base+':'+grant.user.id).digest('hex'),'studio.sqlite')
+    const original=factory.open({...grant,base})
+    let id
+    try{
+      id=(await original.invoke({action:'create',template:'agentChat',name:'Legacy agent'})).id
+    }finally{original.close()}
+    const [latest,older]=[randomUUID(),randomUUID()].sort() // UUID order disagrees with insertion order.
+    const db=new DatabaseSync(path)
+    try{
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version,3)
+      db.exec('DROP TABLE local_publications')
+      const insert=db.prepare('INSERT INTO versions SELECT ?,id,hash,doc,?,? FROM drafts WHERE id=?')
+      insert.run(older,1000,null,id)
+      insert.run(latest,1000,null,id)
+      insert.run(randomUUID(),1001,'https://example.test/hosted',id)
+    }finally{db.close()}
+    const migrated=factory.open({...grant,base})
+    try{
+      assert.equal((await migrated.invoke({action:'openLocal',id})).version,latest)
+      await migrated.invoke({action:'deleteVersion',id,version:latest})
+    }finally{migrated.close()}
+    const reopened=factory.open({...grant,base})
+    try{
+      assert.equal(await reopened.invoke({action:'openLocal',id}),null)
+      assert.equal((await reopened.invoke({action:'version',id,version:older})).app.name,'Legacy agent')
+    }finally{reopened.close()}
+  }
+  {
     const base='https://incompatible.example.test'
     const location=join(folder,'zhishu',createHash('sha256').update(base+':'+grant.user.id).digest('hex'))
     mkdirSync(location,{recursive:true})
@@ -252,7 +282,11 @@ try {
     const respond = result=>Response.json({jsonrpc:'2.0',id:rpc.id,result})
     if (rpc.method==='initialize') return respond({protocolVersion:rpc.params.protocolVersion, capabilities:{tools:{}},serverInfo:{name:'QA',version:'1.0'}})
     if (rpc.method==='tools/list') return respond({tools:[{name:'lookup',inputSchema:{type:'object',properties:{}}}]})
-    if (rpc.method==='tools/call') { requests++; throw new DOMException('QA timeout','TimeoutError') }
+    if (rpc.method==='tools/call') {
+      requests++
+      await delay(3000,null,{signal:init.signal})
+      return respond({content:[{type:'text',text:'late response'}]})
+    }
     return new Response(null,{status:202})
   }
   const key=await call('install',{id:'5'})
@@ -262,6 +296,14 @@ try {
   await call('publish',{id,...revised,access:'owner'})
   assert.equal(published.resources[0].settings.url,'http://example.test/qa/mcp/')
   assert.equal(published.resources[0].settings.platformIdentity,true)
+  assert.equal(published.resources[0].settings.timeoutMs,180000)
+  const timeout=value=>call('saveMcpTimeout',{id:key,version:'1.0',timeoutMs:value})
+  for(const value of [0,1001,3601000])await assert.rejects(timeout(value))
+  await assert.rejects(call('saveMcpTimeout',{id:key,version:'stale',timeoutMs:5000}),/已更改/)
+  assert.equal(await timeout(3600000),3600000)
+  assert.equal((await call('list')).installed.find(row=>row.local===key).mcpTimeoutMs,3600000)
+  assert.equal(await call('resource',{id:key}),content)
+  await timeout(1000)
   assert.match(published.source,/ask_user: false/)
   assert.match(published.source,/approval: allow/)
   adapter.prepareCall=async()=>({async *stream({messages,tools}) {
@@ -273,8 +315,9 @@ try {
     report=await readRun(run)
     assert.equal(report.state,'succeeded',report.error)
     assert.equal(requests,1)
-    assert.match(report.outputs.answer,/timeout/i)
+    assert.match(report.outputs.answer,/lookup 调用超时（1 秒）/)
   }
+  await timeout(180000)
   console.log('MCP binding, automatic execution and timeout recovery verified')
   // The same tool can change between lookups. Opening a resource directory must not contact its server.
   {
@@ -808,7 +851,8 @@ try {
   const localOnly=await makeResource('mcp','private-transport',{content:JSON.stringify({mcpServers:{test:{url:'https://example.test/mcp',transport:'sse'}}})})
   mainAgent.resources.mcp=[localOnly]
   const calls=sent.length
-  await assert.rejects(call('publicationDependencies',{...publishArgs,...await call('save',{...main,hash:shareArgs.hash})}),/SSE/)
+  const external=await call('publicationDependencies',{...publishArgs,...await call('save',{...main,hash:shareArgs.hash})})
+  assert.ok(external.items.some(row=>row.id===localOnly))
   assert.equal(sent.length,calls)
   console.log('Hosted and market dependencies, consent invalidation, review retry and private MCP verified')
   for(const [template,expected] of [['docChat','document-extractor'],['webChat','http-request'],['knowledgeChat','knowledge-retrieval'],['blankChat',null]]) {

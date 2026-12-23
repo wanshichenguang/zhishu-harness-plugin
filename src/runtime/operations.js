@@ -8,7 +8,7 @@ import {exportWorkflowDsl} from './workflow-dsl.ts'
 const runActions=['run','result','logs','trace','costs','cancel','evaluate']
 const actions=[
   'nodes','node_schema','workflow_guide','collections','wiki','search','models','workflows','hosted','interface','template','resources','read','create',
-  'draft','update','patch_node','validate','copy','versions','version_delete','restore','delete','publish_plan','publish','host_history','host_read','host_restore','host_change',
+  'draft','update','patch_node','patch_nodes','validate','copy','versions','version_read','version_delete','restore','delete','publish_plan','publish','host_history','host_read','host_restore','host_change',
   ...runActions,'knowledge_config','collection','collection_create','collection_update','collection_references','collection_share',
   'collection_unshare','collection_delete','wiki_configure','wiki_overview','documents','document','document_preview',
   'document_upload','document_update','document_action','segments','segment_add','segment_update','segment_delete',
@@ -24,13 +24,16 @@ export const parameters={type:'object',additionalProperties:false,required:['act
   request_key:string,conversation_id:string,run_id:string,previous_run_id:string,wait_ms:integer,checks:rows,
   files:{type:'array',items:{type:'object',properties:{variable:string,path:string},required:['variable','path']}},
   access:{type:'string',enum:['local','owner','signed-in','cloud','market']},share:{type:'boolean'},
+  patches:{type:'array',minItems:1,maxItems:100,items:{type:'object',additionalProperties:false,required:['node','options'],properties:{node:string,options:object}}},
   operation:string,version_id:string,version:string,before:{anyOf:[integer,string]},revision:integer,kind:string,name:string,
   slug:string,description:string,path:string,content:string,options:object,status:string,offset:integer,limit:integer,
 }}
 
 const uuid=z.uuid()
-const summary=({id,name,hash})=>({id,name,hash,state:'draft'})
+const summary=({id,name,hash,local_version_id,published_hash,hasUnpublishedChanges})=>
+  ({id,name,hash,state:'draft',local_version_id,published_hash,hasUnpublishedChanges})
 const text=z.string().min(1)
+const patchList=z.array(z.strictObject({node:text,options:z.record(z.string(),z.json())})).min(1).max(100)
 const scrub=(key,value)=>/^(?:password|secret|authorization|cookie|api[_-]?key|token|access[_-]?token|refresh[_-]?token|file_base64|zip_base64)$/i.test(key)?'…':value
 
 export function toolResult(data,input){
@@ -45,10 +48,15 @@ function permissions(ctx,exec,signal){
   async function approve(reason){
     signal.throwIfAborted()
     const approval=ctx.get?.('approval')
-    if(!approval||!exec?.agent)throw Error('需要 Harness 用户确认，当前会话无法发起，未执行')
-    const outcome=await approval.request({agent:exec.agent,toolName:'zhishu_platform',callId:exec.callId,reason,signal})
-    if(outcome!=='allowed-once')throw Error('未获用户确认，操作已取消')
+    const outcome=approval&&exec?.agent
+      ?await approval.request({agent:exec.agent,toolName:'zhishu_platform',callId:exec.callId,reason,signal})
+      :'unavailable'
     signal.throwIfAborted()
+    if(outcome!=='allowed-once'){
+      const code=outcome==='rejected'?'CONFIRMATION_REJECTED':outcome==='cancelled'?'CONFIRMATION_CANCELLED':'CONFIRMATION_UNAVAILABLE'
+      const detail=outcome==='rejected'?'确认请求被拒绝':outcome==='cancelled'?'确认已取消':'当前会话无法发起确认'
+      throw Object.assign(Error(code+'：未获用户确认，'+detail+'，未执行'),{code})
+    }
     return true
   }
   async function readFiles(paths,maxBytes,destination,upload=true){
@@ -94,13 +102,19 @@ export async function operate(input,context,exec){
       }
       return {...summary(row),source:exportWorkflowDsl(row.document)}
     }
-    case 'patch_node':{
+    case 'patch_node':
+    case 'patch_nodes':{
+      const patches=patchList.parse(input.action==='patch_node'?[{node:input.node,options:input.options}]:input.patches)
       const row=await invoke('open',{id})
-      const node=row.document.workflow.graph.nodes.find(n=>n.id===text.parse(input.node))
-      if(!node)throw Error('未找到主画布节点')
-      const changes=z.record(z.string(),z.json()).parse(input.options)
-      if(Object.hasOwn(changes,'type'))throw Error('修改节点类型请使用 update')
-      node.data={...node.data,...changes}
+      if(row.hash!==input.hash)throw Error('请核对最新草稿 hash')
+      const nodes=new Map(row.document.workflow.graph.nodes.map(node=>[node.id,node]))
+      for(const {node:key,options} of patches){
+        const node=nodes.get(key)
+        if(!node)throw Error('主画布节点不存在或重复：'+key)
+        if(Object.hasOwn(options,'type'))throw Error('修改节点类型请使用 update')
+        node.data={...node.data,...options}
+        nodes.delete(key)
+      }
       return edit({...input,source:exportWorkflowDsl(row.document)})
     }
     case 'validate':{
@@ -111,10 +125,20 @@ export async function operate(input,context,exec){
     case 'restore':return edit(input)
     case 'copy':return summary(await invoke('copyDraft',{id}))
     case 'versions':return invoke('versions',{id})
+    case 'version_read':{
+      const version_id=uuid.parse(input.version_id)
+      const document=await invoke('version',{id,version:version_id})
+      if(input.node){
+        const node=document.workflow.graph.nodes.find(n=>n.id===input.node)
+        if(!node)throw Error('未找到历史版本中的主画布节点')
+        return {id,version_id,node}
+      }
+      return {id,version_id,source:exportWorkflowDsl(document)}
+    }
     case 'version_delete':{
       const version=uuid.parse(input.version_id)
       const row=await invoke('open',{id})
-      await approve('删除本地历史版本 · '+row.name+' · '+version+'。当前草稿与线上应用不受影响。')
+      await approve('删除本地历史版本 · '+row.name+' · '+version+'。若为当前发布，本地运行入口将停用。当前草稿与线上应用不受影响。')
       return invoke('deleteVersion',{id,version})
     }
     case 'delete':{
@@ -127,23 +151,30 @@ export async function operate(input,context,exec){
     case 'publish':{
       const args={id,hash:text.parse(input.hash),access:z.enum(['local','owner','signed-in','cloud','market']).parse(input.access),
         share:z.boolean().default(false).parse(input.share)}
-      const {local,plan:publication}=plan(args)
+      if(input.action==='publish'&&args.access==='local'){
+        const result=await invoke('publish',args)
+        return {id,access:'local',local_version_id:result.version,
+          published_hash:result.published_hash,verified:true,hasUnpublishedChanges:false}
+      }
+      const {local,plan:publication,review}=plan(args)
       const {confirmation,...preview}=publication?.preview??{}
       const remote=['owner','signed-in'].includes(args.access)
       const existing=remote&&(await request('/workflow-apps','GET',null,signal)).items.find(row=>row.workflow_id===id)
       if(existing)args.current=existing.current_version_id
       const access=existing?.access??args.access
       if(input.action==='publish'&&existing&&args.access!==access)throw Error('原应用访问范围为 '+access+'，请沿用原范围。单独调整权限请使用 host_change')
-      if(input.action==='publish_plan')return {...preview,id,hash:args.hash,access,current:args.current,app:existing?.id}
+      if(input.action==='publish_plan')return {...preview,id,hash:args.hash,access,current:args.current,app:existing?.id,
+        requires_confirmation:args.access!=='local',review,local_version_id:local.local_version_id,
+        published_hash:local.published_hash,hasUnpublishedChanges:local.hasUnpublishedChanges}
       if(args.access!=='local'){
         const destination={owner:'仅本人运行', 'signed-in':'登录用户可运行',cloud:'私有云端',market:'公开市场'}[access]
         const deps=[preview.template,...(preview.items??[])].filter(Boolean).map(r=>r.name+' v'+r.version)
         await approve((existing?'更新原应用':'发布工作流')+' · '+local.name+' '+id+' · '+destination+
+          (preview.review&&remote?' · 需要登录并人工审核，不能使用应用密钥发起':'')+
+          (preview.browser?' · 需要本机浏览器，不支持托管':'')+
           (preview.market?' · 公开模板及依赖':' · 不公开模板')+' '+deps.join('、'))
       }
-      const result=await invoke('publish',{...args,confirmation})
-      if(args.access==='local')return {local_version_id:result.version}
-      return result
+      return invoke('publish',{...args,confirmation})
     }
     case 'host_history':return invoke('hostHistory',{app:id,before:input.before})
     case 'host_read':{

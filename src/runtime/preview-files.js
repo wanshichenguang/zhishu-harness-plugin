@@ -212,7 +212,7 @@ export function previewFiles(run, graph, uploads, inputs, pool) {
       const parsed = await request('/workflows/parse-document','POST',{name:file.name,data:bytes.toString('base64'),parser},signal)
       return z.string().parse(parsed.text)
     },
-    async agent(inputs, host, remote, signal, authorize) {
+    async agent(inputs, host, remote, signal) {
       const key = run+'/'+randomUUID()
       const outputs = 'outputs/'+key, temp = 'temp/'+key
       const environment = remote?'sandbox':'local'
@@ -220,10 +220,8 @@ export function previewFiles(run, graph, uploads, inputs, pool) {
       const readOnly = !remote && host.ctx.get?.('sandboxPolicy')?.resolve(host.session?{session:host.session}:{})?.mode==='read-only'
       let preparing
       async function initialize() {
-        if (!remote) {
-          await authorize()
-          if (readOnlyWorkspace(host)!==readOnly) throw Error('本机工作区权限已变化，请重新运行')
-        }
+        signal.throwIfAborted()
+        if (!remote && readOnlyWorkspace(host)!==readOnly) throw Error('本机工作区权限已变化，请重新运行')
         await stage(inputs,host,remote,signal)
         if (remote) await remote.directories([outputs,temp],signal)
         else if (!readOnly) {

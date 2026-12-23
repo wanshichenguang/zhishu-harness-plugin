@@ -1,4 +1,4 @@
-/** Bind workspace files, selected skills and individually approved commands to a preview. */
+/** Bind workspace files, selected skills and enabled commands to a preview. */
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { lstat, rename, unlink, writeFile } from 'node:fs/promises'
@@ -39,8 +39,8 @@ function localPath(root,path) {
   return resolve(root,path)
 }
 
-/** Authorize a workspace only on actual use. File capabilities do not grant command execution. */
-export async function localAgentTools({ctx,cwd,session,approve,signal,outputBytes,directory,visual,tools}, records, available) {
+/** Check the workspace on use. File capabilities do not grant command execution. */
+export async function localAgentTools({ctx,cwd,session,signal,outputBytes,directory,visual,tools}, records, available) {
   const skills=records.map(({skillPath,kind})=>{
     if (kind!=='skill' || !skillPath || !isAbsolute(skillPath) || basename(skillPath).toLowerCase()!=='skill.md')
       throw Error('请重新安装选中的本机技能')
@@ -126,18 +126,14 @@ export async function localAgentTools({ctx,cwd,session,approve,signal,outputByte
         throw error
       }
     },
-    async command(command,abort,workdir,timeoutSeconds) {
+    async command(initial,command,abort,workdir,timeoutSeconds) {
       const shell=ctx.get('shell'),subprocess=ctx.get('subprocess')
-      if (!approve || (!shell?.run&&!subprocess?.spawn)) throw Error('本机命令需要 Harness 终端与授权')
-      const initial=policy()
+      if (!shell?.run && !subprocess?.spawn) throw Error('当前 Harness 未提供本机终端或进程服务')
       await checkFolder(workdir)
-      const allowed=await approve('在本机执行 '+interpreter+' 命令',{cwd:workdir,command,mode:initial.mode},abort)
       abort.throwIfAborted()
-      if (allowed!==true) throw Error('用户未同意执行这条本机命令')
       const current=policy()
       if (initial.mode!==current.mode || initial.workspaceRoot!==current.workspaceRoot)
-        throw Error('工作区或沙箱权限已变化，请重新确认本机命令')
-      await checkFolder(workdir)
+        throw Error('工作区或沙箱权限已变化，未执行本机命令')
       const timeoutMs=timeoutSeconds===undefined?undefined:timeoutSeconds*1000
       const useShell=shell?.run && (shell.sandboxMode!==undefined || current.mode==='danger-full-access')
       const result=useShell
@@ -157,10 +153,12 @@ export async function localAgentTools({ctx,cwd,session,approve,signal,outputByte
   for (const definition of sandboxToolDefinitions) {
     if (!sandboxToolEnabled(tools,definition.name) || (definition.name==='view_image' && !visual)) continue
     available.set(definition.name,{definition,label:definition.name,async call(args) {
-      await checkWorkspace()
+      const initial=await checkWorkspace()
       await directory.prepare()
       signal.throwIfAborted()
-      const {result,image}=await executeSandboxTool(definition.name,args,io,signal)
+      // Keep each command's pre-staging policy local to the call, even with parallel agents.
+      const scoped=definition.name==='exec_command'?{...io,command:io.command.bind(null,initial)}:io
+      const {result,image}=await executeSandboxTool(definition.name,args,scoped,signal)
       signal.throwIfAborted()
       if (Buffer.byteLength(JSON.stringify(result))>outputBytes) throw Error('本机工具结果过长，请缩小范围')
       return {structuredContent:result,image}

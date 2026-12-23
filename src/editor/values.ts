@@ -1,5 +1,8 @@
 /** Reading loosely typed DSL values in the editor's UI. */
 
+/** Dify text reference, including nested object paths. */
+export const textReference = /\{\{#([A-Za-z0-9_-]{1,50}(?:\.[A-Za-z0-9_]{1,30}){1,10})#\}\}/g
+
 /**
  * Text of a scalar value.
  * @param value - DSL value.

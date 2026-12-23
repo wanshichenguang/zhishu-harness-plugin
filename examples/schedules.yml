@@ -1,0 +1,67 @@
+kind: app
+version: 0.7.0
+app:
+  name: 船期查询（本地示例）
+  mode: workflow
+  description: 在插件目录运行 python -m http.server 8765 --bind 127.0.0.1 --directory examples。输入上海、宁波或深圳查询模拟船期，其他港口返回空表。
+workflow:
+  graph:
+    viewport: { x: 0, y: 0, zoom: 1 }
+    nodes:
+      - id: start
+        type: custom
+        position: { x: 64, y: 220 }
+        data:
+          type: start
+          title: 输入起运港
+          variables:
+            - { variable: port, type: text-input, label: 起运港, required: true, default: 上海 }
+      - id: search
+        type: custom
+        position: { x: 392, y: 220 }
+        data:
+          type: dsh-browser
+          title: 查询船期
+          page: main
+          keep_tabs_open: false
+          actions:
+            - { action: open_tab, url: 'http://127.0.0.1:8765/schedules.html' }
+            - { action: type, selector: '#origin', text: '{{#start.port#}}', replace: true }
+            - { action: click, selector: '#search' }
+            - { action: wait, selector: '#result', state: visible, timeout_ms: 5000 }
+            - { action: read, selector: '#summary', field: summary, value_type: string }
+            - action: extract_table
+              selector: '#departures tr'
+              limit: 100
+              columns:
+                - { field: vessel, selector: '.vessel' }
+                - { field: destination, selector: '.destination' }
+                - { field: departure, selector: '.departure' }
+                - { field: days, selector: '.days', value_type: number }
+      - id: end
+        type: custom
+        position: { x: 720, y: 220 }
+        data:
+          type: end
+          title: 返回查询结果
+          outputs:
+            - { variable: summary, value_selector: [search, summary] }
+            - { variable: rows, value_selector: [search, rows] }
+            - { variable: count, value_selector: [search, count] }
+            - { variable: total, value_selector: [search, total] }
+            - { variable: truncated, value_selector: [search, truncated] }
+    edges:
+      - id: start-source-search-target
+        type: custom
+        source: start
+        target: search
+        sourceHandle: source
+        targetHandle: target
+        data: { sourceType: start, targetType: dsh-browser }
+      - id: search-source-end-target
+        type: custom
+        source: search
+        target: end
+        sourceHandle: source
+        targetHandle: target
+        data: { sourceType: dsh-browser, targetType: end }

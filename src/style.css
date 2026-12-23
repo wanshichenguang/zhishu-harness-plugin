@@ -139,10 +139,6 @@
 .zs-markdown img { max-width:100%; max-height:520px }
 .zs-fields,.zs-fields label { display:grid; gap:10px; max-width:760px }
 .zs-fields textarea { resize:vertical }
-.zs-interaction { max-width:760px; margin-top:16px; border-top:1px solid var(--zs-line); padding-top:16px }
-.zs-interaction pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:10px; background:#8881; border-radius:6px; max-height:40vh; overflow:auto }
-.zs-interaction button[aria-pressed=true] { color:#3977df; border-color:currentColor }
-.zs-interaction button { white-space:normal; overflow-wrap:anywhere; text-align:start }
 .zs-usage { min-width:0 }
 .zs-usage table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums }
 .zs-usage :is(th,td) { text-align:start; padding:8px; border-bottom:1px solid var(--zs-line); white-space:nowrap }

@@ -66,6 +66,7 @@ export function NodePanel({ store, graph, node, environment, models, agent, read
   }, [store, node.id])
   const context: PanelContext = { graph, node, environment, models, agent, readonly, t, update, attention: attention?.field }
   const retry = record(node.data.retry_config)
+  const reviewedAgent = node.data.type === 'dsh-agent' && Array.isArray(node.data.tool_reviews) && node.data.tool_reviews.length > 0
   const strategy = typeof node.data.error_strategy === 'string' ? node.data.error_strategy : 'none'
   const next = sourceHandles(node.data).map(handle => ({ handle,
     targets: graph.edges.filter(item => item.source === node.id && item.sourceHandle === handle)
@@ -91,7 +92,7 @@ export function NodePanel({ store, graph, node, environment, models, agent, read
           {Settings ? <Settings /> : <p className={css.hint}>{t('unsupported')}</p>}
           {spec && <OutputVariables outputs={spec.outputs(node.data)} />}
           {spec?.recoverable && <>
-            <Section title={t('retry')} actions={<input type="checkbox" aria-label={t('retry')} disabled={readonly} checked={retry.retry_enabled === true}
+            {node.data.type !== 'dsh-browser' && node.data.type !== 'http-request' && !reviewedAgent && <Section title={t('retry')} actions={<input type="checkbox" aria-label={t('retry')} disabled={readonly} checked={retry.retry_enabled === true}
               onChange={(event) => {
                 const enabled = event.target.checked
                 update(data => ({ ...data,
@@ -109,7 +110,7 @@ export function NodePanel({ store, graph, node, environment, models, agent, read
                     update(data => ({ ...data, retry_config: { ...record(data.retry_config), retry_interval: interval } }))
                   }} />
               </div>}
-            </Section>
+            </Section>}
             <Section title={t('errorHandling')} hint={t(strategy === 'fail-branch' ? 'errorBranchHint' : strategy === 'default-value' ? 'errorDefaultHint' : 'errorNoneHint')}>
               <select className={css.select} aria-label={t('errorHandling')} disabled={readonly} value={strategy} onChange={(event) => {
                 const value = event.target.value
@@ -121,7 +122,8 @@ export function NodePanel({ store, graph, node, environment, models, agent, read
                         value: output.type === 'array[file]' ? [] : output.type === 'number' ? 0 : '' })) } : {} }
                 })
               }}>
-                <option value="none">{t('errorNone')}</option><option value="default-value">{t('errorDefault')}</option>
+                <option value="none">{t('errorNone')}</option>
+                {(node.data.type!=='dsh-browser'||strategy==='default-value')&&<option value="default-value">{t('errorDefault')}</option>}
                 <option value="fail-branch">{t('errorBranch')}</option>
               </select>
               {strategy === 'default-value' && (Array.isArray(node.data.default_value) ? node.data.default_value : []).map((item, index) => {

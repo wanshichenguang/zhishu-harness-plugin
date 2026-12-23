@@ -1,11 +1,14 @@
 /** What the editor knows about each node type: defaults, outputs, the variables it reads, and its own checks. */
 import type { Json, NodeData, Selector, VarType, VariableDescriptor } from './types.ts'
+import {browserIssues, browserOutputs, browserTexts, newAction, type BrowserIssue} from './browserNode.ts'
+import {textReference} from './values.ts'
+import {reviewItems} from './reviewItems.ts'
 
 /** Problems a node definition finds in its own configuration; the checklist adds graph-level ones. */
 export type NodeIssue = 'model-required' | 'prompt-required' | 'code-required' | 'outputs-required' | 'name-invalid' | 'name-duplicate'
   | 'url-required' | 'api-key-required' | 'template-required' | 'condition-required' | 'variables-required' | 'assignments-required'
   | 'iterator-required' | 'iteration-output-required' | 'loop-count-invalid' | 'task-required' | 'skill-reader-required' | 'file-required' | 'vision-required'
-  | 'answer-required' | 'memory-window-invalid' | 'query-required' | 'dataset-required'
+  | 'answer-required' | 'memory-window-invalid' | 'query-required' | 'dataset-required' | 'review-items' | 'review-tool' | BrowserIssue
 
 /** Groups in the node picker, as Dify's block classifications. */
 export type NodeClass = 'start' | 'question-understand' | 'logic' | 'transform' | 'utilities' | 'agent'
@@ -53,8 +56,6 @@ export interface NodeSpec {
   validate(data: NodeData): NodeIssue[]
 }
 
-/** Dify's text reference: `{{#node.field.path#}}`. */
-const REFERENCE = /\{\{#([A-Za-z0-9_-]{1,50}(?:\.[A-Za-z0-9_]{1,30}){1,10})#\}\}/g
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -77,7 +78,7 @@ const conditions = (value: unknown): Selector[] => selectors(list(value).map(ite
  * @returns selectors in order of appearance.
  */
 export function textReferences(...texts: unknown[]): Selector[] {
-  return texts.flatMap(text => typeof text === 'string' ? [...text.matchAll(REFERENCE)].map(match => (match[1] as string).split('.')) : [])
+  return texts.flatMap(text => typeof text === 'string' ? [...text.matchAll(textReference)].map(match => (match[1] as string).split('.')) : [])
 }
 
 const START_TYPES: Record<string, VarType> = { 'text-input': 'string', 'paragraph': 'string', 'select': 'string', 'number': 'number',
@@ -270,7 +271,7 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
   'http-request': { type: 'http-request', classification: 'utilities', sort: 1, recoverable: true,
     defaults: () => ({ method: 'get', url: '', authorization: { type: 'no-auth', config: null }, headers: '', params: '',
       body: { type: 'none', data: [] }, timeout: { max_connect_timeout: 0, max_read_timeout: 0, max_write_timeout: 0 },
-      retry_config: { retry_enabled: true, max_retries: 3, retry_interval: 100 } }),
+      dsh: { review: true } }),
     outputs: named([['body', 'string'], ['status_code', 'number'], ['headers', 'object'], ['files', 'array[file]']]),
     references: (data) => {
       const body = record(data.body)
@@ -283,6 +284,17 @@ export const nodeSpecs: Readonly<Record<string, NodeSpec>> = {
       return [...string(data.url).trim() ? [] : ['url-required' as const],
         ...authorization.type === 'api-key' && !string(record(authorization.config).api_key) ? ['api-key-required' as const] : []]
     } },
+  'dsh-browser': { type:'dsh-browser', classification:'utilities', sort:2, recoverable:true,
+    defaults:()=>({page:'main',actions:[newAction('open_tab')]}),
+    outputs:browserOutputs, references:data=>textReferences(...browserTexts(data)), validate:browserIssues },
+  'dsh-human-review': { type:'dsh-human-review', classification:'agent', sort:2, recoverable:false,
+    defaults:()=>({items:'', review:{}, execute:false}),
+    outputs:named([['approved','array[object]'],['rejected','array[object]'],['results','array[object]'],['count','number']]),
+    references:data=>textReferences(data.items),
+    validate:data=>[
+      ...reviewItems(data.items) ? [] : ['review-items' as const],
+      ...data.execute && !record(data.review).resource_id ? ['review-tool' as const] : [],
+    ] },
   'dsh-agent': { type: 'dsh-agent', classification: 'agent', sort: 1, recoverable: true,
     defaults: () => ({ model: { provider: '', name: '', completion_params:{temperature:0.7,max_tokens:20000} }, context:{enabled:false,turns:10}, instructions: '', task: '{{#sys.query#}}', variables: [], max_steps: 20, timeout_seconds: 3600,
       execution: { environment: 'sandbox', sandbox: 'platform' },

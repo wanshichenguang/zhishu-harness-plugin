@@ -44,7 +44,7 @@ function displayData(path, data) {
     return { id, name, inputs, web_url, description, icon, chat_images }
   }
   if (/^\/resources\/\d+$/.test(path)) {
-    return { content: data.payload?.content, files: data.skill_files?.map(file => file.path) ?? [] }
+    return { content: data.payload?.content, files: data.skill_files?.map(file => file.path) ?? [], capabilities: data.capabilities }
   }
   return data
 }

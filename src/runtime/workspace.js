@@ -4,9 +4,11 @@ import { createHash } from 'node:crypto'
 import { executeSandboxTool, sandboxCommandOutput, sandboxToolDefinitions, sandboxToolEnabled } from './workflow-sandbox-tools.ts'
 import { decodeFile, fileLimit, imageLimit, mime } from './preview-files.js'
 import { SandboxTransport, fileResult, commandResultSchema } from './sandbox-transport.ts'
+import { decodeSkillData } from './skill-archive.js'
+import { skillEntryLimit, skillExpandedLimit, skillFileLimit } from '../skill-limits.js'
 
 const assetSchema = z.object({ id:z.uuid(), workflow_id:z.uuid(), sha256:z.string(),
-  files:z.array(z.object({ path:z.string().min(1).max(240), data:z.base64() })).max(100) })
+  files:z.array(z.object({ path:z.string().min(1).max(240), data:z.string() })).max(skillEntryLimit) })
 
 /** Only the captured skill version is staged. A failed upload never leads to a command. */
 export function previewWorkspace(request, runId) {
@@ -24,13 +26,18 @@ export function previewWorkspace(request, runId) {
     if (asset.id !== ref.id || asset.workflow_id !== ref.workflow_id || asset.sha256 !== ref.sha256) {
       throw new Error('技能快照与工作流版本不一致')
     }
+    let total = 0
     for (const file of asset.files) {
       if (file.path.includes('\\') || file.path.split('/').some(part => !part || part === '.' || part === '..')) {
         throw new Error('技能文件路径无效')
       }
+      total += decodeSkillData(file.data, skillFileLimit, '技能单文件不能超过 5 MiB').length
+      if (total > skillExpandedLimit) throw new Error('技能文件总量不能超过 10 MiB')
+    }
+    for (const file of asset.files) {
       fileResult(await transport.execute({ kind:'file', action:'write',
         path:'/workspace/skills/' + ref.id + '/' + file.path, data:file.data,
-        max_bytes:2097152, expected_sha256:null }, signal))
+        max_bytes:skillFileLimit, expected_sha256:null }, signal))
     }
   }
   return {

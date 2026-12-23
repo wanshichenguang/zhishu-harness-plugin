@@ -7,6 +7,7 @@ import type { WorkflowGraph } from './workflow-graph.ts'
 import type { NativeNodeContext, NativeNodeResult } from './workflow-native-engine.ts'
 import { modelNode, httpNode, renderTemplate } from './workflow-native-nodes-host.ts'
 import { WorkflowNodeFailure } from './workflow-failure.ts'
+import { reviewRows, reviewSelector } from './workflow-review.ts'
 
 import { display, dynamic, mapped, nodeRecord, nodeRecords, reference, selection } from './workflow-native-nodes-values.ts'
 
@@ -146,6 +147,17 @@ export async function executeNativeNode(node: WorkflowGraph['nodes'][number], ct
         }
       }
       return { inputs, outputs }
+    }
+    case 'dsh-human-review': {
+      const selector = reviewSelector(d.items)
+      const items = reviewRows(selector ? read(selector) : d.items)
+      const outputs = items.length ? nodeRecord(await ctx.call('review', { items }))
+        : { approved: [], rejected: [], results: [], count: 0 }
+      return { inputs: { items }, outputs }
+    }
+    case 'dsh-browser': {
+      const inputs = mapped(d.variables, read)
+      return { inputs, outputs: nodeRecord(await ctx.call('browser', { inputs })) }
     }
     case 'dsh-agent': {
       const inputs = mapped(d.variables, read)

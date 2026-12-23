@@ -1,7 +1,7 @@
 /** Run with node --experimental-transform-types tests/skill-browser.mjs against plugin sources. */
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, linkSync, rmSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdtempSync, mkdirSync, statSync, writeFileSync, symlinkSync, linkSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { zipSync, strToU8 } from 'fflate'
@@ -96,6 +96,45 @@ try {
   await assert.rejects(preview({id:randomUUID()}))
   await request('uninstall',{id})
   await assert.rejects(preview({id}))
+  const max = 5 * 1024 * 1024
+  const archive = (slug, files, level=0) => Buffer.from(zipSync({'SKILL.md':strToU8(manifest(slug)),...files},{level}))
+  const stored = size => archive('large',{'data.bin':new Uint8Array(size)})
+  const size = max - stored(0).length
+  const exact = stored(size)
+  const over = stored(size+1).toString('base64')
+  // Both lengths round to the same number of base64 quartets.
+  assert.equal(exact.toString('base64').length,over.length)
+  await assert.rejects(request('skillInfo',{zip:over}),/ZIP 不能超过 5 MiB/)
+  await assert.rejects(request('localCreate',{kind:'skill',slug:'large',name:'Large',description:'Test',version:'1.0.0',zip:over}),/ZIP 不能超过 5 MiB/)
+  const inspect = files => request('skillInfo',{zip:archive('large',files,1).toString('base64')})
+  await assert.rejects(inspect({'data.bin':new Uint8Array(max+1)}),/单文件不能超过 5 MiB/)
+  await assert.rejects(inspect({a:new Uint8Array(max),b:new Uint8Array(max)}),/总量不能超过 10 MiB/)
+  await assert.rejects(inspect(Object.fromEntries(Array.from({length:100},(_,i)=>[String(i),new Uint8Array()]))),/100 项/)
+  await assert.rejects(inspect({'SKILL.md':new Uint8Array(500001)}),/500 KB/)
+  await assert.rejects(request('skillInfo',{zip:exact.toString('base64').slice(0,-1)+'!'}),/编码无效/)
+  services.fs = { resolve:async path=>path, contains:()=>true, readBytes:async (_,signal,limit)=>exact.subarray(0,limit) }
+  services.approval = { request:async ()=>'allowed-once' }
+  const local = await studio.operate({action:'resource_create',kind:'skill',path:'large.zip'},undefined,{agent:live,callId:randomUUID()})
+  const fileSize = name => statSync(join(rows.get(name).resourceBase.path,'data.bin')).size
+  assert.equal(fileSize('zs-large'),size)
+  await request('uninstall',{id:local.id})
+
+  // Market ZIPs are stored without compression and can exceed the upload limit.
+  const content = manifest('market')
+  const payload = {content,zip_base64:archive('market',{'data.bin':new Uint8Array(max)}).toString('base64')}
+  const sha256 = createHash('sha256').update('{"content": '+JSON.stringify(content)+', "zip_base64": "'+payload.zip_base64+'"}').digest('hex')
+  const original = globalThis.fetch
+  globalThis.fetch = async () => Response.json({code:0,data:{id:'6',resource_id:'6',slug:'market',name:'Market',
+    kind:'skill',state:'published',version:'1',description:'Test',sha256,payload}})
+  try {
+    const market = await request('install',{id:'6'})
+    assert.equal(fileSize('zs-market'),max)
+    await request('uninstall',{id:market})
+    payload.content += 'tampered'
+    await assert.rejects(request('install',{id:'6'}),/摘要校验失败/)
+    payload.zip_base64 = 'A'.repeat(16*1024*1024+4)
+    await assert.rejects(request('install',{id:'6'}),/12 MiB/)
+  } finally { globalThis.fetch = original }
   console.log('Verified session skills, supplemental discovery, bounded previews and installed ZIP lifecycle')
 } finally {
   studio.close()

@@ -1,4 +1,4 @@
-/** Run an authorized Code node with the active Harness file policy and process lifecycle. */
+/** Run a local Code node with the active Harness file policy and process lifecycle. */
 import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import { WorkflowNodeFailure, WorkflowOutputLimitError } from './workflow-failure.ts'
@@ -37,7 +37,7 @@ async function pythonPath(subprocess, python, signal) {
 }
 
 /**
- * @param options - Local services, session, authorized directory, abort signal and per-stream byte limit.
+ * @param options - Local services, session, working directory, abort signal and per-stream byte limit.
  * @param payload - Code language, main function and JSON inputs from the workflow engine.
  * @returns Named output variables and separate print/console logs.
  */

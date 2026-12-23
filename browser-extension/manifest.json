@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "智枢浏览器助手",
+  "version": "0.5.36",
+  "description": "连接本机智枢插件，在工作流中读取和操作 Chrome 页面。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnZlV9nHj1Q1HCnnN6feGHOTt4KYsgBnBZeqt6s0Ogn6NYHU5FFDzjSffEm/l48nmy6rwzIsIZo53IdhCPB0cJdgIXwnSq3xxlkhMil+6gv33DXuwiTjgGc+ZuKAXKHFfHDSZlCnTimwzIwb7bArkJB/8MYngE88QakeGJypZmIP/C6X8HgG52TM8ymKIo0ABfCckH0N/SSHLOQNexVxVc/NOQAPK2V42Vs/LaXwOZgFVvoDSo03s/kJTmtua2MynBfAMxCi5Vxstz3LKTbcQlcukF0TbI6F5qD2WGHV1yvXCQ2bru3HjtItSEhmMb+HypwZdU76sbad3HTyLYG3yFwIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "alarms",
+    "debugger",
+    "storage",
+    "tabGroups",
+    "tabs"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "智枢浏览器助手",
+    "default_popup": "popup.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' ws://127.0.0.1:*"
+  }
+}

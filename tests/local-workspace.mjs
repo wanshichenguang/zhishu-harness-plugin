@@ -12,8 +12,8 @@ const manifest='\uFEFF---\r\nname: "selected"\r\ndescription: >-\r\n  Read only\
 const records=[{kind:'skill',name:'Resource title',resource:{slug:'alias',description:'Marketplace summary'},content:manifest,skillPath}]
 const session={id:'test',header:{cwd}}
 const controller=new AbortController()
-const calls=[],decisions=[]
-let consent=true,mode='workspace-write',prepared=0
+const calls=[]
+let mode='workspace-write',prepared=0
 const fs={
   resolve:async path=>resolve(path),
   contains:(root,path)=>{
@@ -32,17 +32,11 @@ const shell={
 }
 const sandboxPolicy={resolve:args=>({workspaceRoot:args.session?.header.cwd??outside,mode,sessionId:args.session?.id})}
 const ctx={get:key=>({shell,fs,sandboxPolicy})[key]}
-const approve=async (label,args,signal)=>{
-  assert.match(label,/本机/)
-  assert.equal(signal,controller.signal)
-  decisions.push(args)
-  return consent
-}
 const directory={cwd,readOnly:false,output:'outputs/one/step/',scratch:'temp/one/step/',prepare:async()=>{
   prepared++
   for(const path of [directory.output,directory.scratch])mkdirSync(join(cwd,path),{recursive:true})
 }}
-const params={ctx,cwd,session,approve,signal:controller.signal,outputBytes:8000,directory,visual:true}
+const params={ctx,cwd,session,signal:controller.signal,outputBytes:8000,directory,visual:true}
 async function bind(tools,overrides={},selected=[]) {
   const registry=new Map()
   await localAgentTools({...params,tools,...overrides},selected,registry)
@@ -68,11 +62,10 @@ try{
   await assert.rejects(command(noServices,'pwd'),/工作区/)
   assert.equal((await bind({})).size,0)
   assert.equal((await bind({view_image:true},{visual:false})).size,0)
-  const blocked=await bind(all,{directory:{...directory,prepare:async()=>{throw Error('授权失败')}}})
-  await assert.rejects(command(blocked,'pwd'),/授权失败/)
+  const blocked=await bind(all,{directory:{...directory,prepare:async()=>{throw Error('工作区准备失败')}}})
+  await assert.rejects(command(blocked,'pwd'),/工作区准备失败/)
   const invalid=await bind(all,{cwd:outside})
   await assert.rejects(command(invalid,'pwd'),/运行目录/)
-  assert.equal(decisions.length,0)
   assert.equal(calls.length,0)
   assert.equal(prepared,0)
   await assert.rejects(bind(all,{},[{...records[0],skillPath:undefined}]),/技能/)
@@ -142,11 +135,9 @@ try{
   assert.deepEqual([...terminal.keys()],['exec_command'])
   await assert.rejects(command(terminal,'pwd',{cwd:outside}))
   await assert.rejects(command(terminal,'pwd',{timeout_seconds:0}))
-  assert.equal(decisions.length,0)
-  consent=false
-  await assert.rejects(command(terminal,'pwd'),/未同意/)
+  const missingShell=await bind({terminal:true},{ctx:{get:key=>({fs,sandboxPolicy})[key]}})
+  await assert.rejects(command(missingShell,'pwd'),/终端/)
   assert.equal(calls.length,0)
-  consent=true
   assert.deepEqual((await command(terminal,'pwd')).structuredContent,{exitCode:0,stdout:'directory',stderr:''})
   assert.equal(calls[0].workdir,cwd)
   await command(terminal,'pwd',{cwd:directory.output,timeout_seconds:7})
@@ -154,8 +145,10 @@ try{
   assert.equal(calls[1].workdir,join(cwd,directory.output.slice(0,-1)))
   assert.deepEqual(calls[0].sandboxPolicy,{workspaceRoot:cwd,mode,sessionId:session.id})
   assert.equal(calls[0].signal,controller.signal)
-  assert.deepEqual(decisions.map(item=>item.cwd),[cwd,cwd,calls[1].workdir])
-  const changed=await bind(all,{approve:async()=>{mode='read-only';return true}})
+  const moved=await bind(all,{directory:{...directory,prepare:async()=>{session.header.cwd=outside}}})
+  await assert.rejects(command(moved,'pwd'),/工作区或沙箱权限已变化/)
+  session.header.cwd=cwd
+  const changed=await bind(all,{directory:{...directory,prepare:async()=>{mode='read-only'}}})
   await assert.rejects(command(changed,'pwd'),/权限已变化/)
   assert.equal(calls.length,2)
   const detached=await bind({terminal:true},{session:undefined})
@@ -191,11 +184,12 @@ try{
       waitForExit:async()=>{assert(stopped)},
     }
   }}
-  const fallback=await bind({terminal:true},{ctx:{get:key=>({sandboxPolicy,fs,sandbox,subprocess})[key]}})
-  consent=false
-  await assert.rejects(command(fallback,'pwd'),/未同意/)
+  const denied=await bind({terminal:true},{ctx:{get:key=>({sandboxPolicy,fs,shell,sandbox,subprocess})[key]}})
+  await assert.rejects(command(denied,'pwd'),/沙箱/)
+  const noSandbox=await bind({terminal:true},{ctx:{get:key=>({sandboxPolicy,fs,subprocess})[key]}})
+  await assert.rejects(command(noSandbox,'pwd'),/沙箱策略/)
   assert.equal(spawned.length,0)
-  consent=true
+  const fallback=await bind({terminal:true},{ctx:{get:key=>({sandboxPolicy,fs,sandbox,subprocess})[key]}})
   assert.equal((await command(fallback,'pwd',{cwd:directory.output,timeout_seconds:1})).structuredContent.stdout,'fallback')
   assert.equal(spawned[0].cwd,resolve(cwd,directory.output))
   assert.equal(spawned[0].argv[0],'confined')
@@ -214,7 +208,7 @@ try{
     return child
   }
   assert.equal((await command(fallback,'pwd',{timeout_seconds:1})).structuredContent.timed_out,true)
-  const cancelled=await bind(all,{approve:async()=>{controller.abort();return true}})
+  const cancelled=await bind(all,{directory:{...directory,prepare:async()=>controller.abort()}})
   await assert.rejects(command(cancelled,'pwd'),error=>error.name==='AbortError')
   console.log('Local tool switches, skill access, edits, images, command policy, output capture, timeout and cancellation passed')
 }finally{rmSync(fixture,{recursive:true,force:true})}

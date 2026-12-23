@@ -33,6 +33,15 @@
 .zl-state:is([data-state=failed],[data-state=exception]) {color:#e34b49}
 .zl-state:not([data-state=succeeded],[data-state=failed],[data-state=exception]) {color:var(--zs-muted)}
 .zs-logs .zl-state[data-state=logPartial] {color:#b9780a}
+.zs-logs .zl-state[data-state=running] {color:var(--zs-accent)}
+.zs-logs .zl-state[data-state=cancelled] {color:#b9780a}
+.zs-main dialog.zs-logs .zl-counts {font-variant-numeric:tabular-nums;color:var(--zs-accent)}
+.zs-main dialog.zs-logs .zl-detail .zl-counts {display:block;padding:3px 0 8px}
+.zs-main dialog.zs-logs .zl-round .zs-call-data {margin:4px 0 8px 8px}
+.zs-main dialog.zs-logs .zl-round pre {max-height:280px;overflow:auto}
+.zs-main dialog.zs-logs .zl-reasoning pre {font:inherit;line-height:1.7;background:var(--zs-tint)}
+.zl-reasoning pre>span {display:block}
+.zs-main dialog.zs-logs .zl-list nav .zl-state {display:inline-flex;vertical-align:middle}
 .zs-main dialog.zs-logs .zl-list nav button.zl-more {align-items:center;color:var(--zs-accent);font-weight:500}
 .zl-tabs {padding:0 12px;border-bottom:1px solid var(--zs-line)}
 .zs-main dialog.zs-logs .zl-tabs button {padding:9px 6px;border-radius:0;border-bottom:2px solid transparent}

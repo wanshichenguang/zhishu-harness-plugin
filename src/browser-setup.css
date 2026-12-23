@@ -1,0 +1,24 @@
+.zs-main .zs-browser-connect { display:inline-flex;align-items:center;gap:6px }
+.zs-studio .zs-browser-connect { color:var(--zs-accent);padding-left:0 }
+.zs-main dialog.zs-browser-dialog:modal {
+  width:min(490px,92vw);padding:clamp(16px,4vw,24px);border-radius:16px;
+  font-size:14px;line-height:1.55;overflow-wrap:anywhere;box-shadow:0 16px 70px #19234d26;
+}
+.zs-main .zs-browser-dialog h2 { flex:1;min-width:0;margin:0;font-size:17px;font-weight:600 }
+.zs-browser-dialog p { margin:14px 0 0 }
+.zs-browser-state,.zs-browser-path {
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px;border-radius:9px;
+  color:var(--zs-accent);background:var(--zs-tint);
+}
+.zs-browser-state[data-ready=true] {color:light-dark(#037552,#65d9b4);background:#12b88615}
+.zs-browser-state strong { flex:1 1 150px;font-weight:600 }
+.zs-browser-state span { margin-left:auto;font-size:12px;font-variant-numeric:tabular-nums }
+.zs-browser-dialog ol { padding-left:22px;margin:16px 0 10px }
+.zs-browser-dialog li { padding:3px 0 3px 2px }
+.zs-browser-dialog li::marker { color:var(--zs-accent);font-weight:600 }
+.zs-browser-dialog code {font-size:13px;user-select:all}
+.zs-browser-path {background:var(--zs-soft);color:inherit;padding:10px}
+.zs-browser-path code { flex:1 1 168px;min-width:0;line-height:1.45 }
+.zs-main .zs-browser-path button {font-size:12px;padding:5px 8px;background:var(--zs-paper);margin-left:auto}
+.zs-browser-dialog small {display:block;margin-top:12px;color:var(--zs-muted);font-size:12px}
+.zs-browser-actions { margin-top:20px;justify-content:flex-end }

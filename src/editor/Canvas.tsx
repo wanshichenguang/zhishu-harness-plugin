@@ -41,7 +41,7 @@ const record = (value: unknown): Record<string, unknown> => value && typeof valu
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 
 /** One-line facts a card shows under its title. */
-function summaries(data: NodeData, graph: EditorGraph): { label?: string; text: string }[] {
+function summaries(data: NodeData, graph: EditorGraph, t: CanvasContext['t']): { label?: string; text: string }[] {
   const chip = (value: unknown) => {
     const selector = list(value)
     return selector.length >= 2 ? selectorLabel(graph, selector as string[]) : ''
@@ -52,6 +52,8 @@ function summaries(data: NodeData, graph: EditorGraph): { label?: string; text: 
     case 'llm': case 'dsh-agent': return record(data.model).name ? [{ text: text(record(data.model).name) }] : []
     case 'code': return [{ text: data.code_language === 'javascript' ? 'JavaScript' : 'Python 3' }]
     case 'http-request': return data.url ? [{ label: text(data.method, 'get').toUpperCase(), text: text(data.url) }] : []
+    case 'dsh-browser': return [{label:text(data.page,'main'),text:t('browserStepCount').replace('{n}',String(list(data.actions).length))}]
+    case 'dsh-human-review': return [{label:text(record(data.review).tool_name),text:t(data.execute?'reviewExecute':'reviewReturn')}]
     case 'iteration': return chip(data.iterator_selector) ? [{ label: '[ ]', text: chip(data.iterator_selector) }] : []
     case 'loop': return [{ label: '≤', text: text(data.loop_count, '') }]
     case 'variable-aggregator': return list(data.variables).map(item => ({ text: chip(item) })).filter(item => item.text)
@@ -95,7 +97,7 @@ const NodeCard = memo(function NodeCard({ id, data, selected, isConnectable }: N
       {state && state !== 'waiting' && <span className={css.runBadge} role="status">{t(`run.${state}`)}</span>}
     </div>
     <div className={css.nodeBody}>
-      {summaries(node.data, graph).map((item, index) => <div key={index} className={css.summary}>
+      {summaries(node.data, graph, t).map((item, index) => <div key={index} className={css.summary}>
         {item.label && <span className={css.summaryLabel}>{item.label}</span>}<span title={item.text}>{item.text}</span>
       </div>)}
     </div>
@@ -236,9 +238,10 @@ function Inner({ store, snapshot, readonly, run, paths, preview, t, runStep, chi
       ...container || node.type === 'custom-note' ? { style: { width: node.width ?? 420, height: node.height ?? 200 }, zIndex: 0 } : { zIndex: node.parentId ? 1002 : 1 },
       ...size ? { width: size.width, height: size.height } : {} }
   }), [graph.nodes, snapshot.selected, measured, readonly])
+  const nestedIds = useMemo(()=>new Set(graph.nodes.filter(node=>node.parentId).map(node=>node.id)),[graph.nodes])
   const edges = useMemo((): FlowEdge[] => graph.edges.map(item => ({ id: item.id, source: item.source, target: item.target,
     sourceHandle: item.sourceHandle, targetHandle: item.targetHandle, type: 'custom', selected: item.id === selectedEdge,
-    zIndex: graph.nodes.find(node => node.id === item.source)?.parentId ? 1002 : 0 })), [graph, selectedEdge])
+    zIndex: nestedIds.has(item.source) ? 1002 : 0 })), [graph.edges,nestedIds,selectedEdge])
 
   const openPicker = useCallback((anchor: { x: number; y: number }, at: InsertAt) => { setMenu(null); setPicker({ anchor, at }) }, [])
   const note = useCallback((id: string, text: string) => { store.updateNode(id, data => ({ ...data, text })) }, [store])
@@ -392,6 +395,7 @@ function Inner({ store, snapshot, readonly, run, paths, preview, t, runStep, chi
           place(type,{free},event.dataTransfer.getData('application/x-zhishu-plugin'))
         }}>
       <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onConnect={onConnect}
+        onlyRenderVisibleElements={nodes.length>100}
         onNodeDragStart={() => { dragOrigin.current = store.getSnapshot().document }}
         onNodeDragStop={() => { store.commit(dragOrigin.current as EditorDocument); dragOrigin.current = null }}
         onNodeClick={(_event, node) => { setSelectedEdge(null); store.select(node.id) }}

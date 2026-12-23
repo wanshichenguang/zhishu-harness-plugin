@@ -1,6 +1,6 @@
 import {putResource,resourceMetadata} from './studio-db.js'
 import {z} from 'zod'
-import {unzipSync} from 'fflate'
+import {readSkillArchive} from './skill-archive.js'
 import {parseDocument} from 'yaml'
 import {randomUUID} from 'node:crypto'
 import {bindHttp} from './http.js'
@@ -12,16 +12,8 @@ const meta=z.object({kind:z.enum(['skill','mcp','tool','prompt','workflow']),slu
   name:z.string().trim().min(1).max(120),description:z.string().max(2000),version:z.string().regex(/^\d+\.\d+\.\d+$/)})
 
 function manifest(zip) {
-  const bytes=Buffer.from(z.string().max(2800000).base64().parse(zip),'base64')
-  let found=false
-  const files=unzipSync(bytes,{filter:entry=>{
-    if(!/(^|\/)SKILL\.md$/i.test(entry.name))return false
-    if(found || entry.originalSize>500000) fail('技能包应包含一份不超过 500 KB 的 SKILL.md')
-    found=true
-    return true
-  }})
-  if(!found)fail('ZIP 中没有 SKILL.md')
-  const content=new TextDecoder('utf-8',{fatal:true}).decode(Object.values(files)[0]).replaceAll('\r\n','\n')
+  const {files,manifest:filename}=readSkillArchive(zip,{manifestOnly:true})
+  const content=new TextDecoder('utf-8',{fatal:true}).decode(files[filename]).replaceAll('\r\n','\n')
   const header=content.match(/^---\n([\s\S]*?)\n---(?:\n|$)/)
   if(!header)fail('SKILL.md 缺少名称和描述')
   const parsed=parseDocument(header[1]).toJS({maxAliasCount:0})

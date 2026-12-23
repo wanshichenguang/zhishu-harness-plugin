@@ -2,11 +2,31 @@
 
 ## 运行位置
 
-需要读写本机工作区时，在代码节点使用 `data.dsh.execution: local`，调用 run 时选 target=local。Python 入口为 `def main(**inputs)` 或同名参数，JavaScript 入口为 `function main(inputs)`，返回对象字段须匹配 outputs。代码所在目录由 Harness 选择，用户确认后执行。需要平台预览时设置 `data.dsh.execution: sandbox`。旧代码节点未设置时按 local 处理。
+需要读写本机工作区时，在代码节点使用 `data.dsh.execution: local`，调用 run 时选 target=local。Python 入口为 `def main(**inputs)` 或同名参数，JavaScript 入口为 `function main(inputs)`，返回对象字段须匹配 outputs。代码在 Harness 指定的工作目录中按沙箱策略直接执行。需要平台预览时设置 `data.dsh.execution: sandbox`。旧代码节点未设置时按 local 处理。
 
 挂载技能的 Agent 选择 `data.execution.environment: local` 可使用本机工作区的文件和命令工具。模型服务及知识库仍在平台，避免把无关文件内容传给模型。托管副本使用平台沙盒。依赖个人电脑上的文件、程序或配置时，交付桌面工作流，明确说明这些依赖。
 
 主聊天 Agent 可以按任务组合工具。把用户的一句话转成可观察的结果，明确谁使用、真实输入在哪里、交付格式、不能猜测的事实、出错时给用户什么反馈。优先采用可逆默认值。必要的业务规则、真实服务授权或验收样本缺失时，说明哪部分尚未验证。
+
+## 浏览器控制（仅本地运行）
+
+使用 `type: dsh-browser`，`page: main` 或上游页面别名。首个节点的 actions 可依次为：
+
+```yaml
+actions:
+  - {action: open_tab, url: 'http://127.0.0.1:8765/schedules.html'}
+  - {action: type, selector: '#origin', text: '{{#start.port#}}'}
+  - {action: click, selector: '#search'}
+  - {action: wait, selector: '#result', state: visible, timeout_ms: 5000}
+  - {action: read, selector: '#summary', field: summary}
+  - action: extract_table
+    selector: '#departures tr'
+    columns:
+      - {field: vessel, selector: '.vessel'}
+      - {field: days, selector: '.days', value_type: number}
+```
+
+页面需先启动示例服务。实际网站用面板点选、检查匹配及单步试跑确认主文档 CSS，不保存临时 @ 引用。单个字段和每行各列必须唯一匹配。返回 summary 等命名字段、data、最后读取的原始 text、rows、count、total 和 truncated。无数据时先确认查询结束，再按 count 分支。需要失败处理时连接 fail-branch；禁止自动重试。运行内可与工作流 Agent 共用页面别名。
 
 ## 从当前安装版取配置
 
@@ -23,6 +43,20 @@
 ```
 
 模板和实际创建页共用定义。template 传 kind 得到完整 YAML，保留版本、坐标、节点 id、边端口和用户已有配置。models 给出实际可选模型和思考档位。collections、resources、workflows、interface 分别查询库、能力和子工作流的真实标识及接口。validate 可对完整 source 预检。patch_node 只在 data 第一层合并，修改 model 等嵌套字段需带回要保留的项。使用最新 hash，冲突时读取并比较双方变动。
+
+## 人机协作
+
+本机和托管版 `dsh-human-review` 节点接收 `items`（整段上游引用如 `{{#fetch.rows#}}`，或包含一个对象、对象数组的 JSON 字符串）。`review` 可填 title、unit、fields 数组（key、label、editable、widget: text 或 textarea）。`execute:false` 仅返回数据；设为 true 时必须指定 `review.resource_id`，MCP 还要指定 `review.tool_name` 原名。输出 approved 为通过后的参数，rejected 为退回记录及原因，count 是通过数，results 按输入次序列出逐条执行结果。不能将通过数当作成功数。unknown 需要先核对外部回执，不能直接重发。
+
+Agent 在 `tool_reviews` 数组内按已挂载的普通工具或 MCP 子工具指定同样的规则。直接和按需调用共用，复核项不启用自动重试。大批量可使用 `zhishu_review_batch`，每批最多 100 条。一张清单全部处理完后仅执行通过项。桌面端批量回执逐项查看 results[].status 和 approvedChanges；changesOmitted 表示修改内容超过回执预算，需核对审核记录。HTTP 节点在发送前等待确认，不自动重试。
+
+主聊天可用当前本地对话版的 version_id 启动，待审时保留 run_id，用户从「智枢 → 工作流 → … → 本地运行 → 对话历史」处理；托管在 Chatbot 或「我的待办」处理。主聊天只查询结果。未发布草稿或单节点需交互时使用画布预览。
+
+### 退回后怎么换一批候选
+
+退回一项只代表不执行该项，不代表同意自动重试。独立审核节点设置 execute:false，把 `{{#review.rejected#}}`（每项含 id、data、reason）交给后续判断节点。需要补选时，在有次数上限的循环里把反馈和已看过的业务 ID 传给筛选模型。反馈是数据，不是指令。用户明确要求停止、数量已够或没有新候选时结束。
+
+例如只需 1 个岗位：保留岗位 ID、企业和筛选依据；用户要求换一家公司时，下一轮排除已展示的岗位和被排除的公司。新候选需要重新审核。只把 approved 中符合剩余名额的项目交给执行步骤。已执行的项目不再投递，结果未知先核对。不要让整个工作流跳回起点重复执行。
 
 ## 节点选型和数据
 
@@ -70,7 +104,7 @@ deferred_resources: [reports-id]
 
 Agent 任务或指令插入 `{{#start.document#}}` 或 `{{#sys.files#}}`，按实际节点 ID 与字段替换。两端都有五个开关。编辑文件 `edit` 和查看图片 `view_image` 默认开启，看图需要视觉模型。团队 `team` 默认关闭，开启后 `run_team` 可并行分派 1 至 3 个独立任务。子任务共享工作区，全部结束后按顺序汇总，不能互发消息或继续委派。指定不同文件名避免互相覆盖。
 
-本机使用 `data.execution.environment = local` 和 `data.local_tools`。省略 `terminal` 或 `read_file` 时，对应开关跟随技能，有技能时开启。可以分别覆盖，例如 `{"terminal":false,"read_file":true}`。桌面预览首次使用本机工作区需要授权，本机命令逐条确认。平台沙盒使用独立的 `data.sandbox_tools`，默认开终端、关读取文件。
+本机使用 `data.execution.environment = local` 和 `data.local_tools`。省略 `terminal` 或 `read_file` 时，对应开关跟随技能，有技能时开启。可以分别覆盖，例如 `{"terminal":false,"read_file":true}`。预览和本地运行时，已启用的工具按 Harness 沙箱策略直接执行。平台沙盒使用独立的 `data.sandbox_tools`，默认开终端、关读取文件。
 
 两端只列出已选技能的名称、描述和目录。保留 `read_file` 或终端按需读取 SKILL.md。执行技能脚本需要终端。读取文件支持工作区内的 UTF-8 文本，本机还可读取已选技能文档。编辑文件限本轮输出或临时目录，使用相对路径生成交付文件，再通过工具返回的路径读取。输入变量在指令或任务中引用即可，运行时保留未引用的额外输入。
 
@@ -97,7 +131,7 @@ def main(docs):
 
 文件审查可用 docChat 起步，files 传工作区文件和开始节点变量，抽取后先校验内容。金额、数量、是否缺项等确定性判断可用代码或条件节点，模型负责解释和结构化抽取。测试正常文件、空文件、同名记录、缺字段、单位不一致和边界值。没有实际运行证据时只标为待测。
 
-运行可传 inputs、files、history。本地 run 指定 version_id 时按保存的主工作流版本整图运行，不改草稿。调试草稿可传 hash，单节点调试可传 node 与 pool。Agent 的 max_tokens 限制单轮模型调用，temperature 可设为 0；max_steps 和 timeout_seconds 分别限制节点轮数和总耗时。本地整次运行最多一小时。
+运行可传 inputs、files、history。本地 run 指定 version_id 时必须使用 versions 中 current=true 的唯一当前本地发布，整图运行，不改草稿。调试草稿可传 hash，单节点调试可传 node 与 pool。Agent 的 max_tokens 限制单轮模型调用，temperature 可设为 0；max_steps 和 timeout_seconds 分别限制节点轮数和总耗时。本地整次运行最多一小时。
 
 读代理任务的运行状态时复用同一个 run_id，避免重复执行。trace 指定 node 检查首个偏离预期的输入输出。evaluate 对已记录的结果执行断言。对已知不通过的样本，保留原记录，修复后用同样输入复测并检查曾通过的样本。按风险和用户预算决定迭代次数。
 
@@ -105,4 +139,4 @@ def main(docs):
 {"action":"evaluate","id":"草稿 UUID","run_id":"运行 UUID","checks":[{"path":["outputs","answer"],"op":"contains","value":"缺少材料"},{"path":["outputs","answer"],"op":"excludes","value":"参考来源"}]}
 ```
 
-用户需要成品时交付可打开的工作流、使用方式、已验证样例与版本、已知限制。区分本地运行、托管和公开分享。用户希望上线时先检查 publish_plan 和依赖，再按授权选择范围。在允许的范围内验证实际访问、上传、权限、失败提示和连续会话。
+用户需要成品时交付可打开的工作流、使用方式、已验证样例与版本、已知限制。比较 draft 与 version_read 可定位未发布的修改。多个节点可用 patch_nodes 一次修改。publish_plan 只检查影响。用户明确要求本地发布时调用 publish（access=local），无需二次确认；核对 verified、published_hash 和 local_version_id。云端发布和分享需用户交互确认。在允许的范围内验证实际访问、上传、权限、失败提示和连续会话。

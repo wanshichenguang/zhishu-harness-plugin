@@ -1,7 +1,11 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
+import { maxMcpTimeoutMs, mcpTimeoutMs } from '../mcp-timeout.js'
+
+export const mcpTimeout = z.number().int().min(1000).max(maxMcpTimeoutMs)
 
 /** Resolve a market definition against the current account's registered platform services. */
 export async function resolveMcp(record, grant, request, signal) {
@@ -10,7 +14,8 @@ export async function resolveMcp(record, grant, request, signal) {
   if (entries.length !== 1) throw new Error('每个 MCP 资源需要指定一个服务')
   const [serverName, server] = entries[0]
   if (Object.keys(server.headers ?? {}).length) throw new Error('工作流不支持带个人凭据的 MCP')
-  const settings = { serverName, headerName:'', credentialRef:'', timeoutMs:30000 }
+  const timeoutMs = mcpTimeout.parse(mcpTimeoutMs(server, record.resource))
+  const settings = { serverName, headerName:'', credentialRef:'', timeoutMs }
   if (server.authentication === 'platform') {
     const id = z.string().regex(/^platform:\/\/[a-z][a-z0-9-]*$/).parse(server.url).slice(11)
     const registry = await request('/mcp', 'GET', null, signal)
@@ -20,7 +25,6 @@ export async function resolveMcp(record, grant, request, signal) {
   const url = new URL(server.url)
   if (server.authentication || (url.protocol !== 'https:' && !(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))) || url.username || url.password || url.hash || url.search) throw new Error('不支持该 MCP 连接方式')
   return { ...settings, url:server.url, platformIdentity:false,
-    timeoutMs:z.number().int().min(1000).max(120000).parse(server.timeoutMs??30000),
     transport:z.enum(['sse','streamable-http']).parse(server.transport??'streamable-http') }
 }
 
@@ -35,7 +39,7 @@ export function headerValues(rows) {
 }
 
 export async function discover(record,grant,request,signal){
-  return withMcp(['test'],()=>record,grant,request,signal,tools=>[...tools.values()].map(x=>({...x.definition,name:x.label.split(' · ').at(-1)})))
+  return withMcp(['test'],()=>record,grant,request,signal,(_,resources)=>resources[0].list(),new Set(['test']))
 }
 
 /** Read current metadata without caching a previous tools/list result. */
@@ -69,20 +73,33 @@ export async function withMcp(keys, load, grant, request, signal, invoke, deferr
     const Transport = config.transport==='sse' ? SSEClientTransport : StreamableHTTPClientTransport
     const client = new Client({name:'zhishu',version:'1.0.0'})
     clients.push(client)
+    const handshake = new AbortController()
     const transport = new Transport(new URL(config.url), {
       fetch: (url, init) => {
         if (config.platformIdentity ? String(url)!==config.url : new URL(url).origin!==new URL(config.url).origin) throw new Error('MCP 地址不匹配')
         const headers = new Headers(init?.headers)
         if(config.platformIdentity)headers.set('Authorization','Bearer ' + grant.token)
         else for(const [name,value] of Object.entries(privateHeaders))headers.set(name,value)
-        const combined = [signal, init?.signal, AbortSignal.timeout(config.timeoutMs)].filter(Boolean)
+        // A GET stream carries many calls. Only bound its setup; each POST has its own deadline.
+        const deadline = init?.method==='POST' ? AbortSignal.timeout(config.timeoutMs) : handshake.signal
+        const combined = [signal, init?.signal, deadline].filter(Boolean)
         return fetch(url,{...init,headers,redirect:'error',signal:AbortSignal.any(combined)})
       },
     })
     const options = {signal,timeout:config.timeoutMs}
-    await client.connect(transport, options)
+    const timer = setTimeout(()=>handshake.abort(),config.timeoutMs)
+    try { await client.connect(transport, options) }
+    finally { clearTimeout(timer) }
     return {serverName:config.serverName, list:()=>catalog(client,options),
-      call:(name,args)=>client.callTool({name,arguments:args},undefined,options)}
+      async call(name,args){
+        try { return await client.callTool({name,arguments:args},undefined,options) }
+        catch(error){
+          signal.throwIfAborted()
+          if(error.code===ErrorCode.RequestTimeout)
+            throw new Error(name+' 调用超时（'+config.timeoutMs/1000+' 秒）',{cause:error})
+          throw error
+        }
+      }}
   }
   try {
     for (const [index,key] of [...new Set(keys)].entries()) {
@@ -101,7 +118,7 @@ export async function withMcp(keys, load, grant, request, signal, invoke, deferr
       for (const tool of await server.list()) {
         const name = 'mcp_' + (index + 1) + '_' + tool.name
         if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name) || tools.has(name)) throw new Error('平台 MCP 工具名称无效或重复')
-        tools.set(name, {definition:{...tool,name},label:server.serverName + ' · ' + tool.name,call:args=>server.call(tool.name,args)})
+        tools.set(name, {definition:{...tool,name},resourceId:key,toolName:tool.name,label:server.serverName + ' · ' + tool.name,call:args=>server.call(tool.name,args)})
         if (tools.size > 1000) throw Error('MCP 工具列表超出限制')
       }
     }

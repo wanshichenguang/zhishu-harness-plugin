@@ -2,6 +2,7 @@
 import { parseDocument } from 'yaml'
 import { z } from 'zod'
 import { PlatformError } from './errors.ts'
+import { parseReviewNode, validateAgentReviews } from './workflow-review.ts'
 const toolboxId = z.uuid()
 import type { ToolboxId, ToolboxResource, ToolboxMcpSettings, PlatformWorkflowApp, PlatformWorkflowAppId, PlatformWorkflowVersionId } from './types.ts'
 
@@ -20,6 +21,7 @@ export const workflowAppSchema = z.object({
 export interface WorkflowPublicationSnapshot {
   workflow_id: ToolboxId
   source: string
+  review_required?: true
   resources: { source_version_id?: number; source_sha256?: string; studio?: true; id: ToolboxId; kind: 'tool' | 'mcp' | 'workflow' | 'prompt'; name: string; content: string; settings?: object }[]
   skills: { key: string; workflow_id: ToolboxId; asset_id: string; sha256: string; source_version_id: number }[]
 }
@@ -34,6 +36,28 @@ export function* publicationNodes(graph: z.infer<typeof graphSchema>['workflow']
     }
   }
 }
+
+/** Whether this node can open a workflow review, independent of Harness permissions. */
+export function requiresReview(data: Record<string, unknown>): boolean {
+  return data.type === 'dsh-human-review' || data.type === 'http-request'
+    || (Array.isArray(data.tool_reviews) && data.tool_reviews.length > 0)
+}
+
+/** Collect review dependencies without allowing a local browser to be silently lost on hosting. */
+export function publicationBindings(data: Record<string, unknown>, hosted: boolean) {
+  if (hosted && (data.type === 'dsh-browser' || data.type === 'dsh-agent' && data.browser === true)) {
+    throw new PlatformError(422, '浏览器操作需要本机 Chrome，请关闭浏览器操作或选择本地发布。仍可备份或分享模板。', 'WORKFLOW_PUBLIC_RESOURCE_REQUIRED')
+  }
+  if (data.type !== 'dsh-agent' && data.type !== 'dsh-human-review') return
+  if (data.type === 'dsh-agent') {
+    validateAgentReviews(data)
+    return data
+  }
+  const { review } = parseReviewNode(data)
+  if (!review.resource_id) return
+  return { resources: { skill: [], workflow: [], prompt: [],
+    tool: review.tool_name ? [] : [review.resource_id], mcp: review.tool_name ? [review.resource_id] : [] } }
+}
 /**
  * Convert execution destinations in a publication copy, leaving the local draft untouched.
  * @param source - saved workflow YAML.
@@ -46,6 +70,10 @@ export function platformWorkflowSource(source: string, hosted = true): string {
   for (const {data,path} of publicationNodes(graph.workflow.graph)) {
     if (data.type === 'code' && hosted) {
       document.setIn([...path, 'dsh', 'execution'], 'sandbox')
+    } else if (data.type === 'http-request') {
+      // A manual confirmation authorizes exactly one request.
+      document.setIn([...path, 'dsh', 'review'], true)
+      document.deleteIn([...path, 'retry_config'])
     } else if (data.type === 'dsh-agent') {
       document.deleteIn([...path,'skill_assets'])
       if (hosted) document.setIn([...path, 'execution'], { environment: 'sandbox', sandbox: 'platform' })
@@ -71,6 +99,7 @@ export async function collectWorkflowPublication(id: ToolboxId, source: string,
   const resources = new Map<ToolboxId, WorkflowPublicationSnapshot['resources'][number]>()
   const skills = new Map<string, WorkflowPublicationSnapshot['skills'][number]>()
   const active = new Set<ToolboxId>()
+  let review = false
   const visit = async (workflowId: ToolboxId, content: string): Promise<string> => {
     if (active.has(workflowId)) {
       throw new PlatformError(422, 'Published workflows cannot recursively reference themselves', 'WORKFLOW_PUBLIC_RESOURCE_REQUIRED')
@@ -79,8 +108,10 @@ export async function collectWorkflowPublication(id: ToolboxId, source: string,
     try {
       const prepared = await prepare(workflowId, platformWorkflowSource(content, platform))
       const graph = graphSchema.parse(parseDocument(prepared).toJS({ maxAliasCount: 0 }))
-      for (const { data } of publicationNodes(graph.workflow.graph)) {
-        if (data.type !== 'dsh-agent') continue
+      for (const node of publicationNodes(graph.workflow.graph)) {
+        if (requiresReview(node.data)) review = true
+        const data = publicationBindings(node.data, platform)
+        if (!data) continue
         const selected = z.object({ resources: z.object({ skill: z.array(z.string()), tool: z.array(toolboxId),
           mcp: z.array(toolboxId), workflow: z.array(toolboxId), prompt: z.array(toolboxId) }),
         skill_assets: z.record(z.string(), z.object({
@@ -139,7 +170,9 @@ export async function collectWorkflowPublication(id: ToolboxId, source: string,
     } finally { active.delete(workflowId) }
   }
   const prepared = await visit(id, source)
-  return { workflow_id: id, source: prepared, resources: [...resources.values()], skills: [...skills.values()] }
+  // Older hosted validators must refuse reviewed workflows instead of executing them without review.
+  return { workflow_id: id, source: prepared, resources: [...resources.values()], skills: [...skills.values()],
+    ...(review && {review_required:true as const}) }
 }
 
 /**
@@ -168,6 +201,10 @@ export function remapSharedWorkflow(source: string, ids: ReadonlyMap<string, Too
     if (data.type === 'workflow-call' && typeof data.workflow_id === 'string') {
       document.setIn([...path, 'workflow_id'], remap(data.workflow_id))
     }
+    if (data.type === 'dsh-human-review') {
+      const key = document.getIn([...path, 'review', 'resource_id'])
+      if (typeof key === 'string') document.setIn([...path, 'review', 'resource_id'], remap(key))
+    }
     if (data.type !== 'dsh-agent') continue
     const selected = z.record(z.string(), z.array(z.string())).parse(data.resources)
     for (const [kind, values] of Object.entries(selected)) {
@@ -177,12 +214,17 @@ export function remapSharedWorkflow(source: string, ids: ReadonlyMap<string, Too
       const deferred = z.array(z.string()).parse(data.deferred_resources)
       document.setIn([...path, 'deferred_resources'], [...new Set(deferred.map(remap))])
     }
+    if (Array.isArray(data.tool_reviews)) {
+      for (const [index, { resource_id }] of data.tool_reviews.entries()) {
+        document.setIn([...path, 'tool_reviews', index, 'resource_id'], remap(resource_id))
+      }
+    }
     document.setIn([...path, 'prompt_sources'], z.array(z.string()).parse(data.prompt_sources ?? []).map(remap))
     document.deleteIn([...path, 'skill_assets'])
   }
   const raw = document.getIn(['dsh', 'dependencies'])
   if (raw !== undefined) {
-    const manifest = z.object({ workflow_id: z.string(),
+    const manifest = z.object({ workflow_id: z.string(), review_required:z.literal(true).optional(),
       resources: z.array(z.object({ id: z.string(), kind: z.string(), content: z.string() }).loose()),
       skills: z.array(z.object({ key: z.string(), workflow_id: z.string() }).loose()) }).parse(
       (document.toJS({ maxAliasCount: 0 }) as { dsh: { dependencies: unknown } }).dsh.dependencies,

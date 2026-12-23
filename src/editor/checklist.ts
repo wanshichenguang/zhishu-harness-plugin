@@ -25,6 +25,7 @@ export type AnyIssue = NodeIssue | GraphIssue | 'start-required' | 'end-required
  * @returns a `Section` field name; `undefined` when the problem is not in one field.
  */
 export function issueField(issue: AnyIssue, node: EditorNode | undefined): string | undefined {
+  if (issue.startsWith('browser-')) return issue==='browser-page' ? 'page' : 'actions'
   switch (issue) {
     case 'model-required': return 'model'
     case 'prompt-required': return 'prompt'
@@ -44,6 +45,8 @@ export function issueField(issue: AnyIssue, node: EditorNode | undefined): strin
     case 'iteration-output-required': return 'iteration-output'
     case 'loop-count-invalid': return 'loop-count'
     case 'task-required': return 'task'
+    case 'review-items': return 'items'
+    case 'review-tool': return 'review'
     case 'file-required': return 'file'
     case 'vision-required': return 'vision'
     case 'answer-required': return 'answer'
@@ -51,7 +54,8 @@ export function issueField(issue: AnyIssue, node: EditorNode | undefined): strin
     case 'query-required': return 'query'
     case 'dataset-required': return 'datasets'
     case 'branch-unconnected': return 'next'
-    case 'local-only': case 'skill-reader-required': return 'execution'
+    case 'local-only': return node?.data.type==='dsh-browser'?'page':node?.data.browser?'browser':'execution'
+    case 'skill-reader-required': return 'execution'
     default: return undefined
   }
 }
@@ -62,9 +66,11 @@ export function issueField(issue: AnyIssue, node: EditorNode | undefined): strin
  * @returns whether the node requires this computer.
  */
 export const runsLocally = (data: Record<string, unknown>): boolean => {
+  if (data.type==='dsh-browser') return true
   const record = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {}
   if (data.type === 'code') return record(data.dsh).execution !== 'sandbox'
   if (data.type !== 'dsh-agent') return false
+  if (data.browser === true) return true
   const { local, enabled } = agentTools(data)
   return local && (enabled.terminal || enabled.edit || enabled.view_image || enabled.read_file)
 }

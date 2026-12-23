@@ -446,20 +446,16 @@ try {
         const args={id:row.id,hash:row.hash,document:row.document}
         row.hash=(await (await post('save',args)).json()).hash
         const run=await (await post('debug',{id:row.id,hash:row.hash,node:single?'llm':undefined,inputs:{'sys.query':'test'}})).json()
-        let buffer='',confirmed=false,done=false
+        let buffer='',done=false
         for await(const data of (await post('stream',{run})).body.pipeThrough(new TextDecoderStream())){
           const frames=(buffer+data).split('\n\n')
           buffer=frames.pop()
           for(const frame of frames){
             const turn=JSON.parse(frame.slice(6))
-            if(!confirmed&&turn.approvals?.length){
-              if(!turn.approvals[0].command.includes(node.data.code))throw Error('Confirmation missing original code')
-              confirmed=true
-              await post('decide',{run,approval:turn.approvals[0].id,allowed:true})
-            }
+            if(turn.approvals?.length)throw Error('Unexpected local code approval')
             if(turn.state==='running')continue
             if(turn.state!=='succeeded')throw Error(turn.error||turn.state)
-            if(!confirmed || (single?turn.outputs.result!=='中文':turn.outputs.answer!=='中文 ok'))throw Error('Local output failed')
+            if(single?turn.outputs.result!=='中文':turn.outputs.answer!=='中文 ok')throw Error('Local output failed')
             done=true
           }
         }
@@ -485,18 +481,14 @@ try {
         row.hash=(await post('save',{id:row.id,hash:row.hash,document:row.document})).hash
         const run=await post('debug',{id:row.id,hash:row.hash,inputs:{'sys.query':withSkill?'Local agent test':'Local agent test without skill'}})
         let done=false,buffer=''
-        const approvals=new Set()
         for await(const data of (await post('stream',{run})).body.pipeThrough(new TextDecoderStream())){
           const frames=(buffer+data).split('\n\n')
           buffer=frames.pop()
           for(const frame of frames){
             const turn=JSON.parse(frame.slice(6))
-            for(const item of turn.approvals??[])if(!approvals.has(item.id)){
-              approvals.add(item.id)
-              await post('decide',{run,approval:item.id,allowed:true})
-            }
+            if(turn.approvals?.length)throw Error('Unexpected local workspace or command approval')
             if(turn.state==='running')continue
-            if(turn.state!=='succeeded'||turn.outputs.answer!=='passed'||approvals.size!==2)throw Error(turn.error||JSON.stringify(turn.outputs))
+            if(turn.state!=='succeeded'||turn.outputs.answer!=='passed')throw Error(turn.error||JSON.stringify(turn.outputs))
             done=true
           }
         }
@@ -507,7 +499,7 @@ try {
       await post('uninstall',{id:skill})
     }
   },zip_base64)
-  console.log('Local Agent command with and without skills, with workspace and per-command approval verified')
+  console.log('Local Agent commands ran without prompts both with and without skills')
   page.on('pageerror', error => console.error(error.message))
   const tab = name => page.locator('.zs-main > nav').getByText(name, { exact: true }).click()
   await tab('工作流')

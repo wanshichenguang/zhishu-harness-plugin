@@ -1,0 +1,53 @@
+kind: app
+version: 0.7.0
+app:
+  name: 备货清单复核
+  mode: advanced-chat
+  description: 发消息开始复核两笔示例备货。可修改数量、备注或退回；仅返回数据，不会真实发货。
+workflow:
+  graph:
+    viewport: { x: 0, y: 0, zoom: 1 }
+    nodes:
+      - id: start
+        type: custom
+        position: { x: 40, y: 200 }
+        data: { type: start, title: 开始, variables: [] }
+      - id: review
+        type: custom
+        position: { x: 360, y: 200 }
+        data:
+          type: dsh-human-review
+          title: 清单复核
+          execute: false
+          review:
+            title: 核对备货清单
+            unit: 笔
+            fields:
+              - { key: product, label: 商品名, editable: false }
+              - { key: qty, label: 数量, editable: true }
+              - { key: note, label: 备注, widget: textarea, editable: true }
+          items: >-
+            [{"product":"文件夹","qty":5,"note":"交前台"},
+             {"product":"白板笔","qty":3,"note":"黑色"}]
+      - id: answer
+        type: custom
+        position: { x: 680, y: 200 }
+        data:
+          type: answer
+          title: 回复
+          answer: '复核完成，通过 {{#review.count#}} 笔。'
+    edges:
+      - id: start-source-review-target
+        type: custom
+        source: start
+        target: review
+        sourceHandle: source
+        targetHandle: target
+        data: { sourceType: start, targetType: dsh-human-review }
+      - id: review-source-answer-target
+        type: custom
+        source: review
+        target: answer
+        sourceHandle: source
+        targetHandle: target
+        data: { sourceType: dsh-human-review, targetType: answer }

@@ -16,7 +16,9 @@ const paths: Record<string, string> = {
   'variable-aggregator': 'M4 6h6l4 6-4 6H4 M14 12h6',
   'assigner': 'M4 8h10 M4 16h10 M17 5l3 3-3 3 M17 13l3 3-3 3',
   'http-request': 'M3 12h18 M12 3a9 9 0 100 18 9 9 0 000-18 M12 3c-5 5-5 13 0 18 5-5 5-13 0-18',
+  'dsh-browser': 'M10 20H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v7M3 9h18M6 6.5h.1M9 6.5h.1M12 12l3 9 1.8-4.2L21 15zM17 17l4 4',
   'dsh-agent': 'M5 8h14v12H5z M12 3v5 M8 12v3 M16 12v3 M8 18h8',
+  'dsh-human-review': 'M9 3a4 4 0 100 8 4 4 0 000-8 M2 21v-2a5 5 0 015-5h4a5 5 0 014 2 M15 10l2.5 2.5L22 8',
   'iteration-start': 'M8 5l11 7-11 7z',
   'loop-start': 'M8 5l11 7-11 7z',
 }

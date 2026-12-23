@@ -1,0 +1,78 @@
+.zhr-task,.zhr-modal :is(header,footer,.zhr-tools,.zhr-pages,.zhr-bar) {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.zhr-task {margin:14px 0;padding:14px;background:var(--zs-tint);border:1px solid var(--zs-line);border-radius:10px;color:var(--zs-accent)}
+.zhr-task>div,.zhr-modal header>div {flex:1;min-width:110px;overflow-wrap:anywhere}
+.zhr-task small,.zhr-modal small {display:block;color:var(--zs-muted);font-size:12px;line-height:1.5;margin-top:3px}
+.zs-main .zs-studio .zhr-task button,.zs-main dialog.zhr-modal button.zs-primary {background:#4356db;color:white;border:0;border-radius:7px;padding:8px 14px}
+.zs-main .zs-studio .zhr-task button:hover,.zs-main dialog.zhr-modal button.zs-primary:not(:disabled):hover {background:#3145c6}
+.zs-main dialog.zhr-modal:modal {display:flex;flex-direction:column;width:min(650px,96vw);max-width:96vw;max-height:94dvh;padding:0;overflow:hidden;border-radius:14px;color:inherit;background:var(--zs-paper);overflow-wrap:anywhere;font:inherit;font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums}
+.zs-main dialog.zhr-modal:modal[data-list=true] {width:min(1150px,96vw)}
+.zhr-modal :is(header,footer,.zhr-tools,.zhr-pages,.zhr-note) {padding:12px 20px}
+.zhr-modal header {border-bottom:1px solid var(--zs-line);font-size:16px}
+.zs-main .zhr-modal header button {border:none}
+.zhr-modal .zhr-note {color:var(--zs-muted);font-size:13px;background:var(--zs-soft)}
+.zhr-modal .zhr-tools {gap:16px}
+.zhr-modal :is(label,.zhr-pages) {font-size:13px}
+.zhr-modal label:not(.zhr-field) {display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.zs-main .zhr-modal :is(button,input:not([type=checkbox]),textarea,select) {min-width:0;padding:7px 10px;font-size:13px}
+.zs-main .zhr-modal input[type=search] {margin-right:auto;width:240px}
+.zs-main .zhr-modal input[type=checkbox] {width:16px;height:16px;accent-color:var(--zs-accent);margin:0;vertical-align:middle;cursor:pointer;flex:none}
+.zs-main dialog.zhr-modal .zhr-link {border:none;padding:0;color:var(--zs-accent)}
+.zs-main dialog.zhr-modal .zhr-link:not(:disabled):hover {text-decoration:underline;background:transparent}
+.zhr-scroll {overflow:auto;min-height:0;overscroll-behavior:contain;padding:16px 20px;scrollbar-width:thin}
+.zhr-list {padding:0;margin:0 20px;border:1px solid var(--zs-line);border-radius:10px}
+.zhr-list table {width:100%;min-width:calc(230px + var(--zhr-fields) * 130px);table-layout:fixed;border-collapse:separate;border-spacing:0;font-size:13px}
+.zhr-list :is(th,td) {text-align:left;padding:9px}
+.zhr-list th {position:sticky;top:0;background:color-mix(in srgb,var(--zs-paper) 96%,currentColor);font-size:12px;color:var(--zs-muted);font-weight:550;z-index:1}
+.zhr-list :is(th,td):first-child {width:54px;text-align:center}
+.zhr-list :is(th,td):nth-child(2) {width:96px}
+.zhr-list :is(th,td):last-child {position:sticky;right:0;background:var(--zs-paper);width:66px;text-align:center}
+.zhr-list th:last-child {background:color-mix(in srgb,var(--zs-paper) 96%,currentColor);z-index:2}
+.zhr-list td {border-top:1px solid var(--zs-line)}
+.zhr-list td span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zhr-list tbody tr {cursor:pointer}
+.zhr-list tbody tr:hover {background:var(--zs-soft)}
+.zhr-list tbody tr[data-picked=true] {background:var(--zs-tint)}
+.zhr-list [data-edited=true],.zhr-list small,.zhr-modal footer b {color:var(--zs-accent)}
+.zhr-list .zhr-empty {text-align:center;color:var(--zs-muted);padding:24px}
+.zhr-modal .zhr-pages {justify-content:flex-end;color:var(--zs-muted);font-size:12px}
+.zhr-pages span:first-child {margin-right:auto}
+.zhr-modal footer {justify-content:flex-end;border-top:1px solid var(--zs-line);font-size:13px}
+.zhr-modal footer :is(div,label) {margin-right:auto}
+.zhr-modal footer .zhr-link {margin-left:10px}
+.zhr-modal .zhr-bar {justify-content:space-between;font-size:13px;margin-bottom:6px}
+.zhr-modal .zhr-bar span {color:var(--zs-muted);font-size:12px}
+.zhr-modal .zhr-field {display:block;margin-top:14px}
+.zhr-modal .zhr-field :is(input:not([type=checkbox]),textarea,select) {display:block;width:100%;line-height:1.6;resize:vertical}
+.zhr-modal .zhr-field :is(input,textarea,select):focus {outline:2px solid var(--zs-tint);border-color:var(--zs-accent)}
+.zhr-modal .zhr-field option {background:Canvas;color:CanvasText}
+.zhr-modal .zhr-field small,.zhr-read,.zhr-summary dd {white-space:pre-wrap}
+.zhr-read,.zhr-summary {font-size:13px;background:var(--zs-soft);padding:10px 12px;border-radius:7px}
+.zhr-summary {margin-top:14px}
+.zhr-summary dl {display:grid;gap:6px;margin:8px 0 0}
+.zhr-summary dl>div {display:grid;grid-template-columns:minmax(72px,24%) minmax(0,1fr);gap:10px}
+.zhr-summary dt {color:var(--zs-muted)}
+.zhr-summary dd {margin:0}
+.zhr-summary del {display:block;color:light-dark(#a43525,#ff9e8f)}
+.zs-main .zhr-modal [role=alert] {font-size:13px;margin:0;max-height:110px;overflow:auto}
+@media(min-width:681px) {
+  .zhr-list td {padding-block:clamp(3px,calc(4.7dvh - 34px),10px)}
+}
+@media(max-width:680px) {
+  .zhr-modal :is(header,footer,.zhr-tools,.zhr-pages,.zhr-note,.zhr-scroll) {padding:10px 12px}
+  .zhr-modal .zhr-tools {gap:5px 14px}
+  .zs-main .zhr-modal input[type=search] {width:100%}
+  .zhr-modal .zhr-list {padding:0;margin:0 12px}
+  .zhr-modal .zhr-list table,.zhr-list tbody {display:block;min-width:0}
+  .zhr-list thead {display:none}
+  .zhr-list tbody tr {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px 10px;padding:8px 12px 12px}
+  .zhr-list tbody tr+tr {border-top:1px solid var(--zs-line)}
+  .zhr-list tbody tr td:nth-child(n) {width:auto;text-align:left;position:static;padding:0;border:none;background:none}
+  .zhr-list tbody tr td:nth-child(2) {font-weight:550}
+  .zhr-list tbody tr td:last-child {grid-area:1/3}
+  .zhr-list tbody tr td[data-field] {grid-column:1/-1;display:grid;grid-template-columns:minmax(68px,30%) 1fr;gap:8px}
+  .zhr-list td[data-field]::before {content:attr(data-field);color:var(--zs-muted)}
+  .zhr-modal footer {gap:6px}
+  .zhr-modal footer>div {width:100%}
+  .zs-main dialog.zhr-modal footer button,.zs-main dialog.zhr-modal footer .zs-primary {font-size:12px;padding:6px 8px}
+  .zhr-modal footer svg {display:none}
+}

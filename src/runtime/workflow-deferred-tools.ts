@@ -67,6 +67,12 @@ const request = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('call'), resource: selection, tool: selection.optional(), arguments: z.record(z.string(), z.json()) }),
 ])
 
+/** Decode one direct or reviewed deferred operation.
+ * @param input - Raw function arguments.
+ * @returns Validated resource selection, operation and arguments.
+ */
+export const parseDeferredRequest = (input: unknown) => request.parse(input)
+
 const definition = {
   name: 'functions_exec' as const,
   description: 'Use a resource ID from the directory directly. For MCP, search one server for live tool names. Get current parameters with schema, then call with arguments. Specify the exact tool name for MCP. Only call executes. Use list for missing resources or more detail, next_offset to page.',
@@ -120,7 +126,7 @@ export function createDeferredTools(resources: readonly DeferredResource[]) {
   }))
   return { directory: directory(items), definition, async call(input: unknown, signal: AbortSignal): Promise<unknown> {
     signal.throwIfAborted()
-    const args = request.parse(input)
+    const args = parseDeferredRequest(input)
     if (args.action === 'list') {
       const query = args.query?.toLowerCase() ?? ''
       return page(items.filter(item => (item.name + ' ' + item.kind + ' ' + item.description).toLowerCase().includes(query)), args.offset)

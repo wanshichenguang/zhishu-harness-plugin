@@ -201,7 +201,17 @@ function pairs(value: unknown, ctx: NativeNodeContext): [string, string][] {
 /** Build a validated HTTP request for the Host and project its raw response to workflow fields. */
 export async function httpNode(d: WorkflowNodeData, ctx: NativeNodeContext): Promise<NativeNodeResult> {
   const url = new URL(substitute(d.url, ctx.read)), headers = new Headers(pairs(d.headers, ctx))
-  for (const [key, value] of pairs(d.params, ctx)) url.searchParams.append(key, value)
+  // Mark substituted environment values before they become ordinary strings. Do not
+  // send the original templates, secret values or header data to the review panel.
+  const hasEnvironment = (value: string) => value.includes('{{#env.')
+  const privateUrl = hasEnvironment(String(d.url))
+  const privateDestination = hasEnvironment(String(d.url).split('?')[0]!)
+  const params = String(d.params ?? '').split(/\r?\n/).filter(line => line.trim())
+  const privateParams: number[] = []
+  for (const [i, [key, value]] of pairs(d.params, ctx).entries()) {
+    if (hasEnvironment(params[i]!)) privateParams.push(url.searchParams.size)
+    url.searchParams.append(key, value)
+  }
   const auth = nodeRecord(d.authorization ?? {})
   if (auth.type === 'api-key') {
     const config = nodeRecord(auth.config), token = substitute(config.api_key, ctx.read)
@@ -222,19 +232,21 @@ export async function httpNode(d: WorkflowNodeData, ctx: NativeNodeContext): Pro
       headers.set('Content-Type', 'application/x-www-form-urlencoded')
     } else {
       const source = substitute(fields[0]?.value, ctx.read)
-      body = Buffer.from(bodyConfig.type === 'json' ? JSON.stringify(JSON.parse(source)) : source)
+      try { body = Buffer.from(bodyConfig.type === 'json' ? JSON.stringify(JSON.parse(source)) : source) }
+      catch { throw Error('HTTP 请求体不是有效 JSON') }
       if (bodyConfig.type === 'json') headers.set('Content-Type', 'application/json')
     }
   }
   const timeouts = Object.values(nodeRecord(d.timeout ?? {})).filter((v): v is number => typeof v === 'number')
   const result = nodeRecord(await ctx.call('http', { url: url.href, method, headers: [...headers], body: body.toString('base64'),
+    bodyType: bodyConfig.type ?? 'none', privateBody: hasEnvironment(JSON.stringify(bodyConfig)),
+    privateDestination, privateUrl, privateParams,
     timeout: timeouts.length ? timeouts : null, ssl_verify: d.ssl_verify !== false }))
   const status = Number(result.status)
   if (status >= 400) throw new WorkflowNodeFailure(`HTTP request failed with status code ${status}`, status !== 401 && status !== 403 && ['GET', 'HEAD'].includes(method))
   const safe = [...headers.keys()].map(k => `${k.replace(/(^|-)[a-z]/g, c => c.toUpperCase())}: ******`).join('\r\n')
-  const privateQuery = [...url.searchParams.keys()].some(key => /authorization|api[-_]?key|token|secret|password/i.test(key))
-  const target = String(d.url).includes('{{#env.') || String(d.params ?? '').includes('{{#env.') || privateQuery
-    ? '[redacted]' : url.pathname + url.search
+  // The pre-review query may contain credentials or have been changed by the reviewer.
+  const target = privateDestination || url.search ? '[redacted]' : url.pathname
   return { outputs: { status_code: status, body: Buffer.from(String(result.body), 'base64').toString('utf8'),
     headers: Object.fromEntries(result.headers as [string, string][]), files: [] },
     processData: { request: `${method} ${target} HTTP/1.1\r\n${safe}\r\n` } }

@@ -1,29 +1,39 @@
 import {nodeHelp} from './node-help.js'
 /** Account-scoped workflow drafts, immutable versions and resource installations. */
 import {operate as agentOperation,parameters,toolResult} from './operations.js'
-import { catalog, openStudioDatabase, previewPage, putResource } from './studio-db.js'
+import { catalog, localChats, localTurns, openStudioDatabase, previewPage, putResource, readDraft } from './studio-db.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { parseDocument } from 'yaml'
 import { z } from 'zod'
-import { unzipSync } from 'fflate'
+import { readSkillArchive } from './skill-archive.js'
+import { base64Length, marketSkillZipLimit } from '../skill-limits.js'
 import { PlatformError } from './errors.ts'
 import { blankWorkflowDocument, normalizeWorkflowDocument, workflowDocumentHash, extractWorkflowSecrets,
   exportWorkflowDsl, readWorkflowDsl, workflowEngineSource } from './workflow-dsl.ts'
-import { platformWorkflowSource, publicationNodes } from './workflow-publication.ts'
+import { platformWorkflowSource, publicationNodes, requiresReview } from './workflow-publication.ts'
 import { hostedWorkflows,editorSources } from './hosted.js'
 import { publicationPlan } from './dependencies.js'
 import { installDependencies } from './publication-install.js'
 import { workflowGraph } from './workflow-graph.ts'
 import { debugGraph } from './debug.js'
+import { recoverLiveLogs } from './live-log.js'
+import { restoreRounds } from './agent-rounds.js'
+import { toolDetail } from '../tool-display.js'
+import { mountBrowser } from './browser-plugin.js'
+import { browserHistory } from './browser-history.js'
+import { browserTrials } from './browser-node.js'
 import { previewArtifact } from './preview-files.js'
 import { childSchema, expandCalls } from './children.js'
 import { localResources } from './resources.js'
 import { globalSkills, skillPreview } from './skill-browser.js'
 import { modelDefaults } from '../model-defaults.ts'
-import { resolveMcp, discover, headerValues } from './mcp.js'
+import { resolveMcp, discover, headerValues, mcpTimeout } from './mcp.js'
+import { bindHttp } from './http.js'
+import { checkBinding } from './human-review.js'
+import { parseReviewNode, validateAgentReviews } from './workflow-review.ts'
 import { appIcon } from '../app-icon.js'
 import { resolveLocalTools } from './workflow-sandbox-tools.ts'
 import { searchKnowledge } from './workflow-knowledge.ts'
@@ -44,7 +54,8 @@ const cleanDocument = value => {
 }
 
 function verifiedPayload(record) {
-  const payload = z.strictObject({ content: z.string().max(8000000), zip_base64: z.string().max(2800000).optional() }).parse(record.payload)
+  const payload = z.strictObject({ content: z.string().max(8000000), zip_base64: z.string().optional() }).parse(record.payload)
+  if (payload.zip_base64?.length > base64Length(marketSkillZipLimit)) fail('市场技能 ZIP 不能超过 12 MiB')
   // The platform hashes Python json.dumps(sort_keys=True, ensure_ascii=False).
   const canonical = '{' + Object.keys(payload).sort().map(k => JSON.stringify(k) + ': ' + JSON.stringify(payload[k])).join(', ') + '}'
   if (createHash('sha256').update(canonical).digest('hex') !== record.sha256) fail('资源摘要校验失败，请刷新后重试')
@@ -53,22 +64,10 @@ function verifiedPayload(record) {
 }
 
 function unpackSkill(location, info, content) {
-  const seen = new Set()
-  let total = 0
-  const files = unzipSync(Buffer.from(info.zip, 'base64'), { filter(entry) {
-    const name = entry.name.replace(/\/$/, '')
-    const key = name.toLowerCase()
-    total += entry.originalSize
-    if (seen.size >= 100 || total > 10485760 || entry.originalSize > 2097152 || name.length > 240 ||
-        seen.has(key) || name.split('/').some(p => !p || /[. ]$|[\\:\0]|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p))) fail('技能压缩包格式无效')
-    seen.add(key)
-    return !entry.name.endsWith('/')
-  } })
-  const roots = Object.keys(files).filter(name => /(^|\/)skill\.md$/i.test(name))
-  if (roots.length !== 1) fail('未找到唯一的 SKILL.md')
-  const prefix = roots[0].slice(0, -8)
+  const { files, manifest } = readSkillArchive(info.zip)
+  const prefix = manifest.slice(0, -8)
   if ((prefix && prefix !== info.slug + '/') || Object.keys(files).some(name => !name.startsWith(prefix)) ||
-      new TextDecoder('utf-8', {fatal:true}).decode(files[roots[0]]).replaceAll('\r\n', '\n') !== content) fail('技能包内容不匹配')
+      new TextDecoder('utf-8', {fatal:true}).decode(files[manifest]).replaceAll('\r\n', '\n') !== content) fail('技能包内容不匹配')
   const root = mkdtempSync(join(location, 'skill-'))
   const dispose = () => rmSync(root, { recursive:true, force:true })
   try {
@@ -77,11 +76,11 @@ function unpackSkill(location, info, content) {
       mkdirSync(dirname(path), { recursive:true })
       writeFileSync(path, bytes, { flag:'wx' })
     }
-    return { root, path: join(root, roots[0].slice(prefix.length)), dispose }
+    return { root, path: join(root, manifest.slice(prefix.length)), dispose }
   } catch (error) { dispose(); throw error }
 }
 
-function openStudio(ctx, grant, expire) {
+function openStudio(ctx, grant, expire, browser) {
   const root = join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'zhishu')
   const location = join(root, createHash('sha256').update(grant.base + ':' + grant.user.id).digest('hex'))
   mkdirSync(location, { recursive: true, mode: 0o700 })
@@ -104,23 +103,38 @@ function openStudio(ctx, grant, expire) {
     return {ctx,session,cwd}
   }
   const runs = new Map(), skills = new Map()
+  const interrupted=recoverLiveLogs(db)
+  const history = browserHistory(db,runs)
+  const trials = browserTrials(browser.bridge,grant.controller.signal)
+  const saveRun=db.prepare(`INSERT INTO previews SELECT ?,id,?,? FROM drafts WHERE id=?
+    ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE previews.draft=excluded.draft`)
   const check = () => grant.controller.signal.throwIfAborted()
   function draft(key) {
-    const row = db.prepare('SELECT * FROM drafts WHERE id=?').get(id.parse(key))
+    const row = readDraft(db,id.parse(key))
     if (!row) fail('草稿不存在')
-    return { id: row.id, hash: row.hash, document: JSON.parse(row.doc), name: row.name }
+    return row
   }
-  function localVersion(key,version) {
-    const row=db.prepare('SELECT doc,hash,created FROM versions WHERE draft=? AND id=?').get(id.parse(key),id.parse(version))
-    if (!row) fail('版本不存在')
+  function openLocal(key,known) {
+    const row=db.prepare(`SELECT p.version,v.hash,v.created,CASE WHEN p.version IS NOT ? THEN v.doc END AS doc
+      FROM local_publications p JOIN versions v ON v.id=p.version AND v.draft=p.draft WHERE p.draft=?`)
+      .get(id.optional().parse(known)??null,id.parse(key))
+    if (!row) return null
+    if (row.version===known) return {version:known}
     const document=JSON.parse(row.doc)
-    return {id:key,version,hash:row.hash,created:row.created,name:document.app.name,document}
+    return {id:key,version:row.version,hash:row.hash,created:row.created,name:document.app.name,document}
+  }
+  function publishedLocal({id:key,version}) {
+    const local=openLocal(key)
+    if (!local) fail('本地发布版本不存在，请先发布到本地')
+    if (version!==undefined && version!==local.version) fail('本地发布已更新，请使用当前发布版本')
+    return local
   }
   function record(key, run, started, body, captures) {
-    if (grant.controller.signal.aborted || !db.prepare('SELECT 1 FROM drafts WHERE id=?').get(key)) return
+    if (grant.controller.signal.aborted) return
+    if (!captures.length) return saveRun.run(run,started,body,key)
     db.exec('BEGIN IMMEDIATE')
     try {
-      db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(run,key,started,body)
+      saveRun.run(run,started,body,key)
       if (captures.length) {
         const insert=db.prepare('INSERT INTO preview_files(run,id,info,root,data) VALUES(?,?,?,?,?)')
         for (const {file,root,bytes} of captures) insert.run(run,file.id,JSON.stringify(file),root??null,bytes)
@@ -264,7 +278,7 @@ function openStudio(ctx, grant, expire) {
     function scan(doc,name){
       for(const {data} of publicationNodes(doc.workflow.graph)){
         const refs=knowledge?[...(data.dataset_ids??[]),...(data.resources?.knowledge??[])]:
-          [data.workflow_id,...Object.values(data.resources??{}).flat(),...(data.prompt_sources??[])]
+          [data.workflow_id,data.review?.resource_id,...Object.values(data.resources??{}).flat(),...(data.prompt_sources??[])]
         if(refs.includes(key))names.add(name)
       }
     }
@@ -284,6 +298,12 @@ function openStudio(ctx, grant, expire) {
   function checkUnused(key){
     const names=localReferences(key)
     if(names.length)fail('请先解除引用：'+names.join('、'))
+  }
+  function assertStopped(key,version=null){
+    if([...runs.values()].some(run=>run.draft===key && run.snapshot && (!version||run.hash===version))
+      ||db.prepare(`SELECT 1 FROM previews WHERE draft=? AND json_extract(body,'$.state')='running'
+        AND (? IS NULL OR json_extract(body,'$.version_id')=?) LIMIT 1`).get(key,version,version))
+      fail('工作流正在运行或等待审核，请先停止运行再删除')
   }
   function syncVersion(vid,state){
     for(const table of ['installed','resource_versions']){
@@ -331,8 +351,8 @@ function openStudio(ctx, grant, expire) {
     }}
   }
   async function configure(record) {
-    const config=await resolveMcp(record,grant,request,grant.controller.signal)
-    if(record.resource.headerNames?.length||config.transport==='sse')fail('含本机认证或 SSE 的 MCP 仅支持本地运行')
+    const config=await resolveMcp({...record,resource:undefined},grant,request,grant.controller.signal)
+    if(record.resource.headerNames?.length)fail('含本机认证的 MCP 仅支持本地运行')
     const {transport,...settings}=config
     record.settings=settings
   }
@@ -342,20 +362,53 @@ function openStudio(ctx, grant, expire) {
     if(!row.resource?.own || row.kind!=='workflow')fail('请先创建本地工作流快照')
     return publicationPlan(row,'market',publicationContext)
   }
+  function validateReview(data) {
+    if(data.type==='dsh-human-review')checkBinding(parseReviewNode(data).review,resource)
+    if(data.type==='dsh-agent'&&data.tool_reviews){
+      validateAgentReviews(data)
+      for(const rule of data.tool_reviews)checkBinding(rule,resource)
+    }
+  }
+  // Static workflow calls are expanded already. Agents can also invoke mounted workflows as tools.
+  function needsLocalReview(graph){
+    const seen=new Set()
+    let level=[graph]
+    // Match the local executor's five-workflow depth limit, scanning each child only once.
+    for(let depth=1;level.length;depth++){
+      const next=[]
+      for(const current of level)for(const {data} of publicationNodes(current)){
+        if(requiresReview(data))return true
+        if(data.type!=='dsh-agent'||depth>=5)continue
+        for(const key of data.resources?.workflow??[]){
+          if(seen.has(key))continue
+          seen.add(key)
+          const row=resource(key)
+          if(row.kind!=='workflow')fail('请选择已安装的子工作流')
+          next.push(readWorkflowDsl(row.content).raw.workflow.graph)
+        }
+      }
+      level=next
+    }
+    return false
+  }
   function preparePublication(args) {
     const local = draft(args.id)
     if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
     const compiled=executable(local)
+    const access = z.enum(['local','owner','signed-in','market','cloud']).parse(args.access)
+    const {nodes,edges}=compiled.workflow.graph
+    for(const {data} of publicationNodes(compiled.workflow.graph))validateReview(data)
+    if (['owner','signed-in'].includes(access) && (nodes.length>100 || edges.length>100))
+      fail('平台托管目前最多支持 100 个节点、100 条连线。可选择保存本地版本并在本机运行。')
     const source = exportWorkflowDsl(compiled)
     workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, 'save')
-    const access = z.enum(['local','owner','signed-in','market','cloud']).parse(args.access)
     const share = access==='market' || z.boolean().default(false).parse(args.share)
     if (share && ['local','cloud'].includes(access)) fail('仅平台托管的工作流可以同时分享模板')
     if (['owner','signed-in'].includes(access) && local.document.app.mode !== 'advanced-chat') fail('平台托管仅支持对话工作流')
     const plan = access === 'local' ? null : publicationPlan({
       id:local.id,kind:'workflow',name:local.name,description:local.document.app.description || '',content:source,
     },access,publicationContext,share)
-    return {local, access, plan}
+    return {local, access, plan, get review(){return plan?!!plan.preview.review:needsLocalReview(compiled.workflow.graph)}}
   }
   async function publish(args) {
     const {local,access,plan}=preparePublication(args)
@@ -378,7 +431,20 @@ function openStudio(ctx, grant, expire) {
     if (access==='market'||access==='cloud') return {template:snapshot}
     const version = randomUUID()
     const saveVersion=url=>db.prepare('INSERT INTO versions VALUES(?,?,?,?,?,?)').run(version, local.id, local.hash, JSON.stringify(local.document), Date.now(),url)
-    if (!snapshot){saveVersion(null);return { version }}
+    if (!snapshot){
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        if (draft(local.id).hash!==local.hash) fail('草稿已变化，请重新加载')
+        saveVersion(null)
+        db.prepare(`INSERT INTO local_publications(draft,version) VALUES(?,?)
+          ON CONFLICT(draft) DO UPDATE SET version=excluded.version`).run(local.id,version)
+        const stored=openLocal(local.id)
+        if(stored?.version!==version||stored.hash!==local.hash||workflowDocumentHash(stored.document)!==local.hash)
+          fail('本地版本校验失败，未切换发布版本')
+        db.exec('COMMIT')
+        return { version, published_hash:stored.hash }
+      } catch (error) { db.exec('ROLLBACK'); throw error }
+    }
     if(draft(local.id).hash!==local.hash)fail('工作流已变化，请重新确认')
     const body = { snapshot: { ...snapshot, editor_sources:sources, icon:appIcon(local.document.app), local_version_id: version, document_hash: local.hash },
       ...(existing?{expected_version_id:existing.current_version_id}:{access}) }
@@ -453,8 +519,13 @@ function openStudio(ctx, grant, expire) {
     for(const {data,id:key} of nodes){
       const issue=message=>issues.add((data.title||key)+' · '+message)
       if(data.type==='knowledge-retrieval'||data.resources?.knowledge?.length)unchecked.add('知识库读取权限与召回结果')
-      if(data.type==='code'&&data.dsh?.execution!=='sandbox')unchecked.add('本机代码执行许可与运行环境')
+      if(data.type==='code'&&data.dsh?.execution!=='sandbox')unchecked.add('本机代码运行环境与沙箱策略')
       else if(data.type==='http-request'||data.type==='code')unchecked.add('外部服务与沙箱执行')
+      if(data.type==='dsh-browser')unchecked.add('本机 Chrome 与智枢浏览器助手连接')
+      if(data.type==='dsh-human-review'||data.tool_reviews?.length){
+        try{validateReview(data)}catch(error){issue(error.message)}
+        unchecked.add('运行时的人工审核及工具调用结果')
+      }
       if(data.type!=='llm'&&data.type!=='dsh-agent')continue
       const model=grant.catalog.find(row=>row.id===data.model?.name)
       unchecked.add('模型调用与额度')
@@ -467,9 +538,10 @@ function openStudio(ctx, grant, expire) {
           issue('模型不支持思考强度 '+level)
       }
       if(data.type!=='dsh-agent')continue
+      if(data.browser)unchecked.add('本机 Chrome 与智枢浏览器助手连接')
       if(data.execution?.environment==='local'){
         const tools=resolveLocalTools(data.local_tools,data.resources?.skill?.length??0)
-        if(tools.terminal)unchecked.add('本机工作区与命令执行许可')
+        if(tools.terminal)unchecked.add('本机终端环境与工作区沙箱策略')
         else if(tools.edit||tools.read_file||tools.view_image)unchecked.add('本机工作区访问权限')
       }
       for(const [kind,keys] of Object.entries(data.resources??{})){
@@ -514,6 +586,7 @@ function openStudio(ctx, grant, expire) {
     return {id:row.id,name,hash,changed:true,backup_version_id:backup}
   }
   return {
+    recordBrowser:history.record,
     async operate(input, signal=grant.controller.signal, exec) {
       check()
       switch (input.action) {
@@ -563,13 +636,26 @@ function openStudio(ctx, grant, expire) {
       }
     },
     close() {
-      for (const run of runs.values()) run.controller.abort()
+      for (const [key,run] of runs) {
+        run.controller.abort()
+        if(run.snapshot) {
+          try{interrupted(key,run.snapshot())}catch{ /* The next launch can recover the checkpoint. */ }
+        }
+      }
       for (const skill of skills.values()) skill.dispose()
+      trials.close()
+      history.close()
       db.close()
     },
     async invoke(args, signal, options) {
       check()
       switch (args.action) {
+        case 'browserStatus': return browser.bridge.status()
+        case 'browserSetup': return browser.bridge.setup()
+        case 'browserTrial': return trials.invoke(args,signal)
+        case 'browserHistory': return history.list(args)
+        case 'browserHistoryDetail': return history.detail(args.id)
+        case 'browserHistoryDelete': return history.remove(args)
         case 'plugins': return db.prepare('SELECT id,name,doc FROM drafts WHERE id<>? ORDER BY updated DESC')
           .all(id.parse(args.id)).flatMap(({id,name,doc})=>{
             try{return [{id,name,...childSchema(JSON.parse(doc))}]}
@@ -610,6 +696,7 @@ function openStudio(ctx, grant, expire) {
           try {
             const local = draft(args.id)
             if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
+            assertStopped(local.id)
             checkUnused(local.id)
             db.prepare('DELETE FROM restored_children WHERE parent=? OR local=?').run(local.id,local.id)
             db.prepare('DELETE FROM template_numbers WHERE draft=?').run(local.id)
@@ -624,17 +711,55 @@ function openStudio(ctx, grant, expire) {
             throw error
           }
         }
-        case 'versions': return db.prepare('SELECT id,created,url FROM versions WHERE draft=? ORDER BY created DESC,id DESC').all(id.parse(args.id))
+        case 'versions': return db.prepare(`SELECT v.id,v.hash,v.created,v.url,p.version IS v.id AS current
+          FROM versions v LEFT JOIN local_publications p ON p.draft=v.draft
+          WHERE v.draft=? ORDER BY v.created DESC,v.rowid DESC`).all(id.parse(args.id)).map(row=>({...row,current:!!row.current}))
         case 'deleteVersion': {
-          const removed=db.prepare('DELETE FROM versions WHERE draft=? AND id=?').run(id.parse(args.id),id.parse(args.version))
-          if(!removed.changes)fail('版本不存在')
-          return true
+          const key=id.parse(args.id),version=id.parse(args.version)
+          db.exec('BEGIN IMMEDIATE')
+          try{
+            // Removing the current publication also removes the route back to older running chats.
+            const current=db.prepare('SELECT version FROM local_publications WHERE draft=?').get(key)
+            assertStopped(key,current?.version===version?null:version)
+            const removed=db.prepare('DELETE FROM versions WHERE draft=? AND id=?').run(key,version)
+            if(!removed.changes)fail('版本不存在')
+            db.exec('COMMIT')
+            return true
+          }catch(error){db.exec('ROLLBACK');throw error}
         }
-        case 'version': return localVersion(args.id,args.version).document
-        case 'openVersion': return localVersion(args.id,args.version)
+        case 'version': {
+          const row=db.prepare('SELECT doc FROM versions WHERE draft=? AND id=?').get(id.parse(args.id),id.parse(args.version))
+          if(!row) fail('版本不存在')
+          return JSON.parse(row.doc)
+        }
+        case 'openLocal': {
+          const app=openLocal(args.id,args.known)
+          if (!args.known && app?.document.app.mode==='advanced-chat') {
+            const latest=localChats(db,{id:app.id,limit:1}).items[0]
+            if (latest?.state==='running') app.activeConversation=latest.id
+          }
+          return app
+        }
+        case 'openVersion': return publishedLocal(args)
         case 'publicationDependencies': return args.access === undefined
           ? marketPlan(id.parse(args.id)).preview : preparePublication(args).plan?.preview
         case 'publish': return publish(args)
+        case 'saveMcpTimeout': {
+          const key=id.parse(args.id)
+          const timeout=mcpTimeout.multipleOf(1000).parse(args.timeoutMs)
+          if(localStore.busy.has(key))fail('资源正在更新')
+          const saved=db.prepare(`UPDATE installed SET info=json_set(info,'$.mcpTimeoutMs',?)
+            WHERE id=? AND json_extract(info,'$.kind')='mcp' AND json_extract(info,'$.version')=?`)
+            .run(timeout,key,z.string().parse(args.version))
+          if(!saved.changes)fail('MCP 资源已更改，请重新打开')
+          return timeout
+        }
+        case 'reviewTools': {
+          const item=resource(id.parse(args.id))
+          const lifetime=AbortSignal.any([signal??grant.controller.signal,grant.controller.signal])
+          if(item.kind==='mcp')return discover(item,grant,request,lifetime)
+          return [bindHttp(item,item.name,lifetime,0).definition]
+        }
         case 'mcpTest': {
           const item=args.id?resource(id.parse(args.id)):{kind:'mcp',content:z.string().max(10000).parse(args.content)}
           if(item.kind!=='mcp')fail('请选择 MCP')
@@ -759,24 +884,78 @@ function openStudio(ctx, grant, expire) {
           db.prepare('DELETE FROM installed WHERE id=?').run(key)
           return true
         }
-        case 'logs': return previewPage(db,args)
+        case 'localChats': return localChats(db,args)
+        case 'localTurns': return localTurns(db,args)
+        case 'liveLogs': {
+          const key=id.parse(args.id)
+          const items=[...runs.values()].filter(run=>run.draft===key && run.summary).map(run=>run.summary())
+          for(const row of db.prepare(`SELECT id,body FROM previews WHERE draft=? AND json_extract(body,'$.state')='running'`).all(key)){
+            if(runs.has(row.id))continue
+            const {steps,inputs,ownerPid,...summary}=JSON.parse(row.body)
+            items.push({...summary,question:inputs['sys.query']})
+          }
+          return {items}
+        }
+        case 'logs': {
+          const page=previewPage(db,args)
+          for(const item of page.items??page) {
+            const active=runs.get(item.id)
+            if(active?.summary)Object.assign(item,active.summary())
+            if(active?.fallback)Object.assign(item,{state:active.fallback.state,finished_at:active.fallback.finished_at})
+          }
+          return page
+        }
         case 'artifact':
         case 'revealArtifact': return previewArtifact(db,location,args,signal)
-        case 'deletePreview': return !!db.prepare('DELETE FROM previews WHERE draft=? AND id=?').run(id.parse(args.id),id.parse(args.run)).changes
+        case 'deletePreview': {
+          if(runs.get(args.run)?.snapshot)fail('请先停止运行再删除记录')
+          const removed=db.prepare("DELETE FROM previews WHERE draft=? AND id=? AND json_extract(body,'$.state') IS NOT 'running'")
+            .run(id.parse(args.id),id.parse(args.run))
+          if(!removed.changes&&db.prepare('SELECT 1 FROM previews WHERE draft=? AND id=?').get(args.id,args.run))
+            fail('请先停止运行再删除记录')
+          return !!removed.changes
+        }
         case 'trace': {
+          const active=runs.get(args.run)
+          if(active?.draft===args.id && active?.snapshot)return active.snapshot()
+          if(active?.draft===args.id && active?.fallback)return active.fallback
           const row=db.prepare('SELECT body FROM previews WHERE draft=? AND id=?').get(id.parse(args.id),id.parse(args.run))
           if(!row)fail('运行日志已过期')
-          return JSON.parse(row.body)
+          const stored=JSON.parse(row.body)
+          restoreRounds(stored.steps)
+          return stored
         }
         case 'runVersion':
         case 'debug': {
-          const local = args.action==='runVersion' ? localVersion(args.id,args.version) : draft(args.id)
+          const local = args.action==='runVersion' ? publishedLocal(args) : draft(args.id)
           if (!local.version && local.hash !== args.hash) fail('草稿已变化，请重新加载')
           if (local.version && (args.node || args.pool)) fail('本地版本仅支持完整运行')
+          if (local.version && args.conversation && args.history===undefined)
+            args={...args,history:localTurns(db,args,true)}
           local.document=executable(local)
+          // Only published chats can reattach to this run in the desktop conversation list.
+          const headless=options?.headless&&!(local.version&&local.document.app.mode==='advanced-chat')
+          if(headless){
+            const graph=local.document.workflow.graph
+            const selected=args.node?{nodes:graph.nodes.filter(n=>n.id===args.node)}:graph
+            if(needsLocalReview(selected))fail('INTERACTION_REQUIRED：此流程包含人工审核，请从画布预览，或使用已发布的本地对话版本启动')
+          }
           return debugGraph(local, args, grant, request, runs, resource,
             (key,source,node)=>attachSkills(key,source,resource,{node}), record, {
-              ...options, workspace:signal=>workspace(local.id,args.sessionId,options?.session,signal),
+              ...options, headless, browser:{...browser,record:history.record}, workspace:signal=>workspace(local.id,args.sessionId,options?.session,signal),
+              registerRun(conversation,save){
+                db.exec('BEGIN IMMEDIATE')
+                try{
+                  check()
+                  if(local.version){
+                    if(openLocal(local.id,local.version)?.version!==local.version)fail('本地发布已更新，请使用当前发布版本')
+                    if(db.prepare("SELECT 1 FROM previews WHERE json_extract(body,'$.state')='running' AND draft=? AND json_extract(body,'$.conversation_id')=? LIMIT 1")
+                      .get(local.id,conversation))fail('本对话正在运行，请从对话历史打开当前进度')
+                  }
+                  if(!save().changes)fail('工作流已删除，请刷新')
+                  db.exec('COMMIT')
+                }catch(error){db.exec('ROLLBACK');throw error}
+              },
               localSkill(key) {
                 const row=resource(key)
                 if(row.kind!=='skill')fail('请选择技能资源')
@@ -786,38 +965,60 @@ function openStudio(ctx, grant, expire) {
               },
             })
         }
+        case 'toolCall': {
+          const run=id.parse(args.run), index=z.int().nonnegative().parse(args.index)
+          const live=runs.get(run)?.toolCalls[index]
+          if(live) return toolDetail(live)
+          // A cancelled or failed node may have a trace but no outputs.steps.
+          const row=db.prepare('SELECT body FROM previews WHERE id=?').get(run)
+          if(row) for(const step of JSON.parse(row.body).steps) {
+            for(const attempt of step.attempts??[]) for(const round of [attempt,...attempt.rounds??[]]) {
+              const call=round.calls?.find(item=>item.callIndex===index)
+              if(call?.arguments!=null) return toolDetail(call)
+            }
+          }
+          return fail('找不到工具调用记录')
+        }
         case 'stream': {
           const run = runs.get(id.parse(args.run))
           if (!run) fail('运行记录已过期')
-          let offset = 0, unsubscribe
+          let offset = 0, unsubscribe, reviewRevision
           const encoder = new TextEncoder()
           return new Response(new ReadableStream({
             start(controller) {
               const close = () => { unsubscribe(); controller.close() }
-              const send = delta => {
+              const send = (delta,agentRounds) => {
                 const events = run.events.slice(offset)
                 offset += events.length
                 if (delta) events.push({name:'AnswerChunk',data:{text:delta},time:Date.now()})
-                const approvals = [...run.approvals.values()].map(({id,command})=>({id,command}))
-                controller.enqueue(encoder.encode('data: '+JSON.stringify({...run.result,events,approvals})+'\n\n'))
+                const approvals = !run.approvals.size ? [] : reviewRevision===run.reviewRevision
+                  ?undefined:[...run.approvals.values()].map(item=>item.view)
+                reviewRevision=run.reviewRevision
+                controller.enqueue(encoder.encode('data: '+JSON.stringify({...run.result,events,approvals,agentRounds})+'\n\n'))
                 if (run.result.state !== 'running') close()
               }
               const keepAlive=setInterval(send,20000)
               unsubscribe = () => { clearInterval(keepAlive); run.listeners.delete(send); signal.removeEventListener('abort',close) }
               signal.addEventListener('abort',close,{once:true})
               run.listeners.add(send)
-              send(run.answer)
+              send(run.answer,[...run.agentRounds.values()])
             },
             cancel() { unsubscribe() },
           }),{headers:{'Content-Type':'text/event-stream','Cache-Control':'no-store'}})
         }
         case 'decide': {
           const pending = runs.get(id.parse(args.run))?.approvals.get(id.parse(args.approval))
-          if (!pending) throw new PlatformError(409, '审批已处理或失效')
-          pending.decide(z.boolean().parse(args.allowed))
+          if (!pending) throw new PlatformError(409, '审核已处理或失效')
+          pending.decide(args.decisions)
           return true
         }
-        case 'stop': runs.get(id.parse(args.run))?.controller.abort(); return true
+        case 'stop': {
+          const active=runs.get(id.parse(args.run))
+          if(!active && db.prepare("SELECT id FROM previews WHERE id=? AND json_extract(body,'$.state')='running'").get(args.run))
+            fail('任务正在另一个 Harness 实例中运行，请在原窗口停止')
+          active?.controller.abort()
+          return true
+        }
         default: fail('操作不存在')
       }
     },
@@ -825,9 +1026,10 @@ function openStudio(ctx, grant, expire) {
 }
 
 export function mountStudio(ctx, capture, expire) {
+  const browser = mountBrowser(ctx,capture)
   ctx.effect(() => ctx.tools.register({
     name: 'zhishu_platform',
-    description: 'Operate Zhishu from the Harness conversation. Use nodes, node_schema and workflow_guide to design and check graphs. Use the zhishu-platform skill for independent workflow, file, test, run, trace, deployment, resource and knowledge actions. Choose only the operations needed. Publishing, deleting and sharing require interactive confirmation.',
+    description: 'Use the zhishu-platform skill to manage workflows, runs, resources and knowledge. Discover nodes via nodes, node_schema and workflow_guide. publish_plan only previews. When the user requests local publication, use publish with access=local and the latest draft hash; no approval dialog is needed. Cloud publication, sharing and deletion require confirmation. Never decide a workflow review for the user.',
     parameters,
     output:{ schema:{type:'string'}, render:(_, text) => [{type:'text',text}] },
     async execute(input, exec) {
@@ -857,5 +1059,5 @@ export function mountStudio(ctx, capture, expire) {
       }
     },
   }))
-  return { open: grant => openStudio(ctx, grant, expire) }
+  return { open: grant => openStudio(ctx, grant, expire, browser) }
 }

@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Download, Upload, Save, Undo2, Redo2, Play, Square, History, CloudUpload, Maximize2, Minimize2, Plus, Trash2, ChevronRight, Settings2, Braces, MessageSquare, X, Copy, Share2 } from 'lucide-react'
+import { ArrowLeft, Download, Upload, Save, Undo2, Redo2, Play, Square, History, CloudUpload, Maximize2, Minimize2, Plus, Trash2, ChevronRight, Settings2, Braces, MessageSquare, X, Copy, Share2, PanelLeftOpen, SquarePen } from 'lucide-react'
 import { WorkflowEditor } from './editor/WorkflowEditor.tsx'
 import { EditorStore, documentScope, savedDocument } from './editor/store.ts'
 import { ChecklistButton } from './editor/ChecklistButton.tsx'
@@ -12,9 +12,14 @@ import { DependencyDialog, PublicationItems } from './dependencies.jsx'
 import {ResourcePager,useResourcePage} from './resource-pager.jsx'
 import { call,studio, CurrentSession } from './requests.js'
 import { RunLogs, RunLogDialog } from './logs.jsx'
+import {HumanReview} from './human-review.jsx'
 import './studio.css'
 import { runTrace } from './run-trace.js'
+import { conversationHistory } from './runtime/turn-memory.js'
+import { LocalHistory } from './local-history.jsx'
 import { Trace, Chat, useChat, outputText, PreviewFields } from './chat.jsx'
+import { StepTimeline } from './step-timeline.jsx'
+import { ToolActivity } from './tool-activity.jsx'
 import { isFileInput, pictureTypes, readUploads } from './editor/previewUploads.ts'
 import { Artifacts } from './artifacts.jsx'
 import { appIcon, ICON_EMOJIS, ICON_BACKGROUNDS } from './app-icon.js'
@@ -50,12 +55,16 @@ function IconPicker({ app, t, close, save }) {
 }
 
 /** The editor and the local app share uploads, chat history, approvals and live results. */
-function useWorkflowRun({id,doc,t,et,busy,report,action,save,version,onLaunch}) {
+function useWorkflowRun({id,doc,t,et,busy,report,action,save,local,onLaunch,newChat,initialThread}) {
   const sessionId=useContext(CurrentSession)
   const [progress, update] = useState({ events: [] })
-  const [run, follow] = useState(null)
-  const [query, setQuery] = useState('')
-  const chat = useChat()
+  const [run, follow] = useState(()=>activeRun(initialThread))
+  const [query, setQuery] = useState(()=>initialThread?.items.at(-1)?.query??'')
+  const chat = useChat(initialThread)
+  function activeRun(page) {
+    const last=page?.items.at(-1)
+    return last?.state==='running'?last.runId:null
+  }
   const [single, setSingle] = useState(false)
   const isChat = doc.app.mode === 'advanced-chat' && !single
   const upload = doc.workflow.features?.file_upload
@@ -66,16 +75,16 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,version,onLaunch}) 
     ? {limit:upload.number_limits ?? 3, types} : null
   const launch = async (inputs, node, pool, files=[]) => {
     const chatting = !node && doc.app.mode === 'advanced-chat'
-    const history = chatting ? chat.turns.map((turn,i) => i===chat.turns.length-1 && !single ? {...turn,...current} : turn)
-      .filter(turn=>turn.state==='succeeded').slice(-100).map(turn=>({query:turn.query,answer:turn.text})) : []
-    const target=version?{id,version}:await save()
-    const guid = await studio(version?'runVersion':'debug', { ...target, inputs, node, pool, files, history, sessionId:sessionId(), conversation:chatting?chat.session:undefined })
+    const history = local ? undefined : chatting ? conversationHistory(chat.turns.map((turn,i) =>
+      i===chat.turns.length-1 && !single ? {...turn,...current} : turn)) : []
+    const target=local?{id}:await save()
+    const guid = await studio(local?'runVersion':'debug', { ...target, inputs, node, pool, files, history, sessionId:sessionId(), conversation:chatting?chat.session:undefined })
     if (chatting) {
-      chat.begin(inputs['sys.query'],single ? {} : current,files)
+      chat.begin(inputs['sys.query'],single ? {} : current,files,guid)
       setQuery(inputs['sys.query'])
     }
     setSingle(!!node)
-    onLaunch?.(); update({ state: 'running', events: [], runId:guid }); follow(guid)
+    onLaunch?.(chat.session); update({ state: 'running', events: [], runId:guid }); follow(guid)
   }
   const submit = (form,question,pictures=[]) => action(async () => {
     const data = new FormData(form)
@@ -83,6 +92,18 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,version,onLaunch}) 
       if (isFileInput(field)) return []
       const value = data.get(field.variable)
       if (field.type==='checkbox') return [[field.variable,value==='on']]
+      if (field.type==='array'||field.type==='json_object') {
+        if(!value?.trim()&&!field.required)return []
+        let parsed
+        try {parsed=JSON.parse(value)} catch { /* Report syntax and type errors against the named input below. */ }
+        if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)!==(field.type==='array')){
+          const control=form.elements.namedItem(field.variable)
+          const options=control?.closest('details')
+          if(options)options.open=true
+          throw Error((field.label||field.variable)+' · '+t(field.type==='array'?'expectArray':'expectObject'))
+        }
+        return [[field.variable,parsed]]
+      }
       return value ? [[field.variable,field.type==='number'?Number(value):value]] : []
     }))
     const files = await readUploads(fields.filter(isFileInput).map(field=>({field,
@@ -94,6 +115,31 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,version,onLaunch}) 
   useEffect(() => {
     if (!run) return
     const ctrl=new AbortController()
+    let pending, timer,reconnect
+    let replay=false
+    // Coalesce bursts of synchronous nodes before copying the trace or redrawing the canvas.
+    function flush(){
+      clearTimeout(timer)
+      if(!pending || ctrl.signal.aborted)return
+      const {reply,nodes,delta,rounds}=pending
+      pending=null
+      const replace=replay
+      replay=false
+      update(old=>{
+        let byNode=replace?undefined:old.byNode
+        if(rounds.length){
+          byNode=new Map(byNode)
+          for(const {id,...item} of rounds){
+            const list=byNode.get(id)?.slice()??[]
+            const index=list.findIndex(r=>r.attempt===item.attempt && r.round===item.round)
+            list[index<0?list.length:index]=item
+            byNode.set(id,list)
+          }
+        }
+        return {...reply,approvals:reply.approvals??(replace?[]:old.approvals),byNode,runId:run,stream:replace?delta:(old.stream??'')+delta,
+          events:replace?nodes:nodes.length?[...old.events,...nodes]:old.events}
+      })
+    }
     async function read() {
       try {
         const body=await studio('stream',{run},ctrl.signal)
@@ -106,42 +152,68 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,version,onLaunch}) 
           const frames=buffer.split('\n\n')
           buffer=frames.pop()
           for(const frame of frames) {
-            const reply=JSON.parse(frame.slice(6))
-            const nodes=reply.events.filter(e=>e.name.startsWith('NodeRun') || e.name==='NodeActivity')
-            const delta=reply.events.filter(e=>e.name==='AnswerChunk').map(e=>e.data.text).join('')
-            update(old=>({...reply,runId:run,stream:(old.stream??'')+delta,events:nodes.length?[...old.events,...nodes]:old.events}))
+            const {agentRounds, ...reply}=JSON.parse(frame.slice(6))
+            if(!pending){
+              pending={nodes:[],delta:'',rounds:[]}
+              timer=setTimeout(flush,40)
+            }
+            pending.reply=reply
+            if(agentRounds)pending.rounds.push(...agentRounds)
+            for(const event of reply.events){
+              if(event.name.startsWith('NodeRun') || event.name==='NodeActivity')pending.nodes.push(event)
+              if(event.name==='AnswerChunk')pending.delta+=event.data.text
+            }
+            if(reply.state!=='running'||reply.approvals?.length)flush()
             if(reply.state!=='running') {follow(null);return}
           }
         }
-      } catch (e) { if (!ctrl.signal.aborted) { update(old=>({...old,state:'failed',error:e.message,finishedAt:Date.now()})); follow(null) } }
+      } catch (e) {
+        if(ctrl.signal.aborted)return
+        flush()
+        if(local && isChat) {
+          // A dropped view is not a failed run. Reattach to the same ID, never resubmit.
+          try {
+            const thread=await studio('localTurns',{id,conversation:chat.session},ctrl.signal)
+            if(ctrl.signal.aborted)return
+            if(activeRun(thread)!==run){restore(thread,true);return}
+            replay=true
+            reconnect=setTimeout(read,2500)
+            return
+          } catch {
+            if(ctrl.signal.aborted)return
+          }
+        }
+        update(old=>({...old,state:'failed',error:e.message,finishedAt:Date.now()})); follow(null)
+      }
     }
     void read()
-    return () => ctrl.abort()
+    return () => {clearTimeout(timer);clearTimeout(reconnect);ctrl.abort()}
   }, [run])
-  const {traces,states,values,edges}=useMemo(()=>{
+  const {traces:baseTraces,states,values,edges}=useMemo(()=>{
     const result=runTrace(progress.events,progress.state,progress.error,progress.finishedAt,doc.workflow.graph)
     result.values.push({nodeId:'sys',name:'query',value:query})
     return result
   },[progress.events,progress.state,progress.error,progress.finishedAt,doc.workflow.graph,query])
+  const traces=useMemo(()=>progress.byNode?baseTraces.map(row=>progress.byNode.has(row.id)
+    ?{...row,agentRounds:progress.byNode.get(row.id)}:row):baseTraces,[baseTraces,progress.byNode])
   const trace=row=><Trace key={row.id} row={row} t={t}/>
   const fields = (doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []).filter(field=>!field.hide)
   const stream = progress.stream??''
-  const current = { traces, state:progress.state, text:outputText(progress.outputs) || stream, evidence:progress.evidence,
-    workflowId:id, runId:progress.runId, artifacts:progress.artifacts,
+  const current = progress.runId ? { traces, state:progress.state, text:outputText(progress.outputs) || stream, evidence:progress.evidence,
+    workflowId:id, runId:progress.runId, artifacts:progress.artifacts, resume:progress.resume,
     partial:progress.partial===true||progress.outputs?.__zhishu_partial===true,
-    error:progress.error, warning:progress.warning, waiting:progress.approvals?.length }
-  const approvals = (run && progress.approvals?.map(item => <section className="zs-interaction" key={item.id}>
-            <strong>{t('reviewCommand')}</strong><pre>{item.command}</pre>
-            <div className="zs-row">{[false,true].map(allowed =>
-              <button key={String(allowed)} disabled={busy} onClick={() => action(async () => {
-                await studio('decide', { run, approval:item.id, allowed })
-                update(current => ({ ...current, approvals:current.approvals?.filter(row=>row.id !== item.id) }))
-              })}>{allowed ? <Play size={14}/> : <X size={14}/>}{t(allowed ? 'allowOnce' : 'denyOnce')}</button>)}</div>
-          </section>))
+    error:progress.error, warning:progress.warning, waiting:progress.approvals?.length } : {}
+  const approvals = run && progress.approvals?.map(item =>
+    <HumanReview key={item.id} item={item} busy={busy} submit={({decisions})=>studio('decide',{run,approval:item.id,decisions})}/>)
 
-  const view=isChat ? <Chat chat={chat} t={t} et={et} fields={fields} current={current} trace={trace}
+  function restore(page,keepDraft=false) {
+    update({events:[]});setQuery(page?.items.at(-1)?.query??'');report('');chat.restore(page,keepDraft)
+    follow(activeRun(page))
+  }
+  const view=isChat ? <Chat key={chat.session} chat={chat} t={t} et={et} fields={fields} current={current} trace={trace}
       policy={policy} active={!!run} busy={busy} send={submit}
-      reset={()=>{ update({ events:[] }); setQuery(''); report('') }}
+      reset={newChat??restore}
+      earlier={()=>action(async()=>chat.prepend(await studio('localTurns',{id,conversation:chat.session,before:chat.before})))}
       stop={()=>action(()=>studio('stop',{run}))}
       intro={<div className="zs-welcome"><AppIcon value={doc.app} size={44}/><strong>{doc.app.name}</strong>
         {doc.workflow.features?.opening_statement && <MarkdownText text={doc.workflow.features.opening_statement}/>}</div>}>
@@ -151,15 +223,18 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,version,onLaunch}) 
       e.preventDefault()
       void submit(e.currentTarget,query)
     }}>
-      <PreviewFields fields={fields} disabled={busy || !!run} t={t}/>
-      <textarea name="sys.query" aria-label={t('ask')} placeholder={t('ask')} value={query} required={doc.app.mode === 'advanced-chat'}
-        onChange={e => setQuery(e.target.value)} rows={4}/>
+      {!(single&&run)&&<>
+        <PreviewFields fields={fields} disabled={busy || !!run} t={t}/>
+        <textarea name="sys.query" aria-label={t('ask')} placeholder={t('ask')} value={query} required={doc.app.mode === 'advanced-chat'}
+          onChange={e => setQuery(e.target.value)} rows={4}/>
+      </>}
       {run ? <button type="button" onClick={() => action(() => studio('stop', { run }))}><Square size={14}/>{t('cancel')}</button>
         : <button className="zs-primary" disabled={busy}><Play size={14}/>{t('run')}</button>}
     </form>
     {progress.state && <p role="status">{t(progress.state)}</p>}
     {approvals}
-    {traces.map(trace)}
+    <StepTimeline steps={traces} state={progress.state} waiting={current.waiting} t={t} trace={trace}/>
+    {traces.some(row=>row.agentRounds?.length) && <ToolActivity key={progress.runId} steps={traces} active={!!run} run={progress.runId} t={t}/>}
     {progress.error && <div role="alert">{progress.error}</div>}
     {progress.warning && <div role="alert">{progress.warning}</div>}
     {progress.outputs ? <MarkdownText text={progress.outputs.answer ?? JSON.stringify(progress.outputs, null, 2)}/> :
@@ -169,7 +244,7 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,version,onLaunch}) 
   function resetStep(){
     if(single && !run){setSingle(false);update({events:[]});chat.clear()}
   }
-  return {view,run,launch,resetStep,states,edges,values,trace,traces,query}
+  return {view,run,launch,resetStep,states,edges,values,trace,traces,query,chat,restore,isChat}
 }
 
 function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }) {
@@ -260,9 +335,9 @@ function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }
     id,doc,t,et,busy,report,action,save,onLaunch(){store.select(null);choose(null);show('preview')},
   })
   const [wide,expandPreview]=useState(false)
-  const runSaved = version=>action(async()=>{
+  const runSaved = ()=>action(async()=>{
     await save()
-    await openLocal(id,version)
+    await openLocal(id)
   })
   const sidebar = { store, t: et, readonly: false, close }
   function selectPanel(key) {
@@ -301,7 +376,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }
         throw e
       })
       if(result.current)setPublishedId(result.current)
-      notify(result); published(); close()
+      notify({...result,local:access==='local'}); published(); close()
     })
   }
   return <section className="zs-studio">
@@ -345,13 +420,16 @@ function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }
       {knowledgeIssue}<button type="button" onClick={() => retryKnowledge(n=>n+1)}>{t('retry')}</button>
     </div>}
     {publishedVersion && <div className="zs-row" role="status">{t('versionSaved')}
-      {publishedVersion.version && <button disabled={busy||!!run} onClick={()=>runSaved(publishedVersion.version)}><Play size={14}/>{t('runLocal')}</button>}
+      {publishedVersion.local && <button disabled={busy||!!run} onClick={runSaved}><Play size={14}/>{t('runLocal')}</button>}
       {publishedVersion.template&&<TemplateResult template={publishedVersion.template} t={t}/>}
       {publishedVersion.state && <span>{publishedVersion.state}</span>}
       {/^https?:\/\//.test(publishedVersion.url) && <a href={publishedVersion.url} target="_blank" rel="noopener noreferrer">{publishedVersion.url}</a>}
       <Icon icon={X} label={t('close')} onClick={() => notify(null)}/></div>}
     <WorkflowEditor store={store} t={et} models={models} agent={agent} readonly={false} run={states} paths={edges} preview={panel==='preview' && !wide}
-      runStep={key => { if (!run) choose(key) }} lastRun={key => <div>{traces.filter(row => row.node_id === key).map(trace)}</div>}
+      runStep={key => { if (!run) choose(key) }} lastRun={key => {
+        const rows=traces.filter(row=>row.node_id===key)
+        return rows.length>5?<StepTimeline steps={rows} state={states.get(key)} t={t} trace={trace}/>:<div>{rows.map(trace)}</div>
+      }}
       aside={panel === 'vars' ? <EnvironmentPanel {...sidebar} configuredSecrets={[]}/> :
         panel === 'conversation' ? <ConversationPanel {...sidebar}/> :
         panel === 'features' ? <FeaturesPanel {...sidebar}/> :
@@ -394,7 +472,6 @@ function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }
       {error && <div role="alert">{error}</div>}
       {!versions.length && t('none')}
       {versions.map(row => <div key={row.id} className="zs-row"><span>{new Date(row.created).toLocaleString()} · <code title={row.id}>{row.id.slice(0,8)}</code></span>
-        <button disabled={busy||!!run} onClick={()=>runSaved(row.id)}><Play size={14}/>{t('runLocal')}</button>
         <button disabled={busy} onClick={() => action(async () => {
           if (!window.confirm(t('confirmReplace'))) return
           await save(); store.replace(await studio('version', { id, version: row.id })); await save(); close()
@@ -410,8 +487,8 @@ function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }
 
 export const studioZh = {
   runLocal:'本地运行',saveAndRun:'保存并本地运行',firstVersion:'还没有本地版本。保存当前草稿后，即可按节点设置运行，无需托管或上架。',
-  chooseLocal:'选择本地版本',stopAndLeave:'离开将停止本次运行，确定离开？',expandPreview:'展开预览',collapsePreview:'收起预览',
-  localRunHint:'按版本中的节点设置执行。本机操作会请求授权，模型请求仍发送至平台。',
+  stopAndLeave:'离开将停止本次运行，确定离开？',expandPreview:'展开预览',collapsePreview:'收起预览',
+  localRunHint:'按最新本地发布的节点设置执行。需要人工审核时会在这里显示待办，模型请求发送至平台。',
   avatar:'工作流头像',
   collectionsFailed: '知识库列表加载失败', configFailed: '知识库配置加载失败', saveFailed: '草稿保存失败',
   local: '本地工作流', create: '新建工作流', importFile: '导入 YAML', exportFile: '导出 YAML', name: '工作流名称',
@@ -425,8 +502,8 @@ export const studioZh = {
 }
 export const studioEn = {
   runLocal:'Run locally',saveAndRun:'Save and run locally',firstVersion:'Save the current draft as a local version to run it without hosting or listing it.',
-  chooseLocal:'Select local version',stopAndLeave:'Stop this run and leave?',expandPreview:'Expand preview',collapsePreview:'Collapse preview',
-  localRunHint:'Nodes use their saved locations. Local operations request permission. Model requests still go to the platform.',
+  stopAndLeave:'Stop this run and leave?',expandPreview:'Expand preview',collapsePreview:'Collapse preview',
+  localRunHint:'Runs use the latest local release. Review requests appear here. Model requests go to the platform.',
   avatar:'Workflow icon',
   collectionsFailed: 'Failed to load knowledge bases', configFailed: 'Failed to load retrieval settings', saveFailed: 'Failed to save draft',
   local: 'Local workflows', create: 'New workflow', importFile: 'Import YAML', exportFile: 'Export YAML', name: 'Workflow name',
@@ -474,7 +551,7 @@ function TemplateResult({template,t}){
     <span role="status">{t(template.cloud?'cloudSaved':template.state==='published'?'templatePublished':'templatePending')} · v{template.version}</span>
 }
 
-function DraftActions({row,t,disabled,show,done}){
+function DraftActions({row,t,disabled,show,launchLocal,done}){
   const {id,hash}=row
   const [logs,showLogs]=useState(false)
   const [plan,preview]=useState(null),[busy,wait]=useState(false),[error,report]=useState(''),[result,notify]=useState(null)
@@ -493,6 +570,7 @@ function DraftActions({row,t,disabled,show,done}){
   }
   return <>
     <CardMenu label={t('draftManage')} disabled={busy || disabled}>
+      <MenuItemButton onSelect={()=>launchLocal(row)}><Play size={15}/>{t('runLocal')}</MenuItemButton>
       <MenuItemButton onSelect={()=>showLogs(true)}><History size={15}/>{t('logs')}</MenuItemButton>
       <MenuItemButton onSelect={()=>show('copyDraft',{id})}><Copy size={15}/>{t('hostCopy')}</MenuItemButton>
       <hr/>
@@ -521,34 +599,99 @@ function VersionLabels({row,t,app,copy}){
   </span>
 }
 
-function LocalApp({app,t,et,leave,switchVersion}) {
+// Remember only the selected conversation ID. The account-scoped host owns the transcript.
+const selectedThreads=new Map()
+function LocalApp({initial,t,et,leave}) {
+  const [app,setApp]=useState(initial)
   const [busy,wait]=useState(false)
   const [error,report]=useState('')
   const action=async fn=>{
     wait(true);report('')
     try{await fn()}catch(e){report(e.message)}finally{wait(false)}
   }
-  const {view,run}=useWorkflowRun({id:app.id,version:app.version,doc:app.document,t,et,busy,report,action})
+  const {view,run,chat,restore,isChat}=useWorkflowRun({id:app.id,local:true,doc:app.document,t,et,busy,report,action,
+    initialThread:initial.thread,newChat:()=>selectThread(),onLaunch:session=>selectedThreads.set(app.id,session)})
+  const layout=useRef(null)
+  const [sidebar,showHistory]=useState(true)
+  const [revision,refresh]=useState(0)
+  const reload=useCallback(async signal=>{
+    const latest=await studio('openLocal',{id:app.id,known:app.version},signal)
+    if(signal?.aborted)return
+    if(!latest)throw Error(t('firstVersion'))
+    if(latest.version!==app.version)setApp(latest)
+  },[app.id,app.version,t])
+  // A different window may publish while a message is being typed or a run is streaming.
+  const pending=useRef(false)
+  useEffect(()=>{
+    const ctrl=new AbortController()
+    function check(){
+      pending.current=true
+      if(run||busy||document.hidden)return
+      reload(ctrl.signal).catch(e=>{if(!ctrl.signal.aborted)report(e.message)})
+        .finally(()=>{if(!ctrl.signal.aborted)pending.current=false})
+    }
+    if(pending.current)check()
+    window.addEventListener('focus',check)
+    document.addEventListener('visibilitychange',check)
+    return ()=>{
+      ctrl.abort()
+      window.removeEventListener('focus',check)
+      document.removeEventListener('visibilitychange',check)
+    }
+  },[run,busy,reload])
+  useEffect(()=>{
+    const parent=layout.current
+    let compact
+    const observer=new ResizeObserver(()=>{
+      const narrow=parent.clientWidth<=720
+      if(narrow!==compact){compact=narrow;showHistory(!compact)}
+    })
+    observer.observe(parent)
+    return ()=>observer.disconnect()
+  },[])
+  function selectThread(thread) {
+    return action(async()=>{
+      if(!thread){await reload();restore();selectedThreads.delete(app.id)}
+      else if(thread.id!==chat.session || (!run && thread.state==='running')) {
+        restore(await studio('localTurns',{id:app.id,conversation:thread.id}))
+        selectedThreads.set(app.id,thread.id)
+      }
+      if(layout.current?.clientWidth<=720)showHistory(false)
+    })
+  }
   const back=()=>action(async()=>{
-    if (run && !window.confirm(t('stopAndLeave'))) return
-    if (run) await studio('stop',{run})
+    if (run && !isChat) {
+      if(!window.confirm(t('stopAndLeave')))return
+      await studio('stop',{run})
+    }
     leave()
   })
   return <section className="zs-studio zs-local-app" data-version={app.version}>
     <header className="zs-bar">
       <Icon icon={ArrowLeft} label={t('back')} disabled={busy} onClick={back}/>
+      {isChat && !sidebar && <>
+        <button onClick={()=>showHistory(true)}><PanelLeftOpen size={15}/>{t('history')}</button>
+        <Icon icon={SquarePen} label={t('resetChat')} disabled={busy} onClick={()=>selectThread()}/>
+      </>}
       <AppIcon value={app.document.app} size={32}/><strong>{app.name}</strong>
       <small>{t('runLocal')}</small>
-      <select aria-label={t('chooseLocal')} value={app.version} disabled={busy||!!run}
-        onChange={e=>action(()=>switchVersion(app.id,e.target.value))}>
-        {app.versions.map(item=><option key={item.id} value={item.id}>{new Date(item.created).toLocaleString()} · {item.id.slice(0,8)}</option>)}
-      </select>
-      <RunLogs row={app} t={t}/>
+      <RunLogs row={app} conversation={isChat?chat.session:undefined} t={t} onClose={()=>refresh(n=>n+1)}
+        onDeleted={(conversation,runId)=>{
+          if(!isChat || conversation!==chat.session)return
+          if(run || chat.turns.at(-1)?.runId!==runId) return chat.removeTurn(runId)
+          if(chat.turns.length===1 && !chat.before) {
+            restore(undefined,true);selectedThreads.delete(app.id)
+          } else void action(async()=>restore(await studio('localTurns',{id:app.id,conversation}),true))
+        }}/>
     </header>
-    <div className="zs-debug">
-      <small className="zs-placement">{t('localRunHint')}</small>
-      {error && <div role="alert">{error}</div>}
-      {view}
+    <div ref={layout} className="zs-local-body">
+      {isChat && sidebar && <LocalHistory key={revision} app={app} t={t} run={run} session={chat.session} busy={busy}
+        select={selectThread} close={()=>showHistory(false)}/>}
+      <div className="zs-debug">
+        <small className="zs-placement">{t('localRunHint')}</small>
+        {error && <div role="alert">{error}</div>}
+        {view}
+      </div>
     </div>
   </section>
 }
@@ -558,23 +701,29 @@ export function LocalWorkflows({ t, editorT, setEditing, published, recovered, h
   const [draft, open] = useState(null)
   const [localApp,setLocalApp]=useState(null)
   const [first,setFirst]=useState(null)
-  async function openLocal(id,version,versions){
-    const app=await studio('openVersion',{id,version})
-    setLocalApp({...app,versions:versions??await studio('versions',{id})})
+  async function openLocal(id){
+    const app=await studio('openLocal',{id})
+    if(!app)return false
+    const conversation=app.activeConversation??selectedThreads.get(id)
+    if(conversation && app.document.app.mode==='advanced-chat'){
+      try {
+        app.thread=await studio('localTurns',{id,conversation})
+        selectedThreads.set(id,conversation)
+      } catch(e) {
+        if(!/对话不存在或已删除/.test(e.message))throw e
+        selectedThreads.delete(id)
+      }
+    }
+    setLocalApp(app)
     setFirst(null)
     setEditing(true)
+    return true
   }
   async function launchLocal(row,create=false) {
     wait(true);report('')
     try {
-      if (create) {
-        const {version}=await studio('publish',{id:row.id,hash:row.hash,access:'local',share:false})
-        await openLocal(row.id,version)
-      } else {
-        const versions=await studio('versions',{id:row.id})
-        if (versions.length) await openLocal(row.id,versions[0].id,versions)
-        else setFirst(row)
-      }
+      if (create) await studio('publish',{id:row.id,hash:row.hash,access:'local',share:false})
+      if (!await openLocal(row.id)) setFirst(row)
     } catch(e){report(e.message)} finally{wait(false)}
   }
   const [error, report] = useState('')
@@ -604,10 +753,14 @@ export function LocalWorkflows({ t, editorT, setEditing, published, recovered, h
   const apps=new Map(hosted.map(app=>[app.workflow_id,app]))
   const copies=new Map(list?.installed.filter(item=>item.own&&item.draftId&&item.slug==='studio-'+item.draftId).map(item=>[item.draftId,item]))
   const {visible,pager}=useResourcePage(drafts,query)
-  if (localApp) return <LocalApp key={localApp.version} app={localApp} t={t} et={editorT} switchVersion={openLocal}
+  if (localApp) return <LocalApp key={localApp.id} initial={localApp} t={t} et={editorT}
     leave={()=>{setLocalApp(null);if(!draft){setEditing(false);void show('list')}}}/>
   if (draft) return <Editor initial={draft} hosted={hosted.find(row=>row.workflow_id===draft.id)} catalog={list} t={t} et={editorT} published={published}
-    openLocal={async(id,version)=>{const current=await studio('open',{id});await openLocal(id,version);open(current)}}
+    openLocal={async id=>{
+      const current=await studio('open',{id})
+      if(!await openLocal(id))throw Error(t('firstVersion'))
+      open(current)
+    }}
     leave={() => { open(null); setEditing(false); void show('list') }}/>
   if (!list && error) return <div role="alert">{error}</div>
   return <div className="zs-page">
@@ -627,8 +780,7 @@ export function LocalWorkflows({ t, editorT, setEditing, published, recovered, h
         <span><strong title={row.name}>{row.name}</strong><small>{new Date(row.updated).toLocaleString()}</small></span>
         <VersionLabels row={row} t={t} app={apps.get(row.id)} copy={copies.get(row.id)}/>
       </button>
-      <DraftActions row={row} t={t} disabled={busy} show={show} done={()=>{shared?.();void show('list')}}/>
-      <button className="zs-local-launch" disabled={busy} onClick={()=>launchLocal(row)}><Play size={14}/>{t('runLocal')}</button>
+      <DraftActions row={row} t={t} disabled={busy} show={show} launchLocal={launchLocal} done={()=>{shared?.();void show('list')}}/>
     </div>)}</div>
     {paginate&&list&&<ResourcePager {...pager} label={t('local')} t={t}/>}
     {first&&<Modal open title={first.name} onClose={()=>setFirst(null)} closeLabel={t('close')}>

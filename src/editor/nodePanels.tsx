@@ -4,6 +4,10 @@ const randomUUID = () => crypto.randomUUID()
 import css from './Editor.module.css'
 import { ConditionList, ModelField, Section, VariableMappings, VariableMenu, VariablePicker, useField, usePanel, pluginDefaults, type Condition, type KnowledgeField } from './fields.tsx'
 import { AgentResourcesField, PromptPicker } from './AgentPickers.tsx'
+import { BrowserSetup } from '../browser-setup.jsx'
+import { BrowserNodePanel } from './BrowserNodePanel.tsx'
+import { AgentReviews, ReviewPanel } from './ReviewPanel.tsx'
+import { defaultReadBatchSize, maxReadBatchSize } from '../browser-limits.js'
 import { CodeField } from './CodeField.tsx'
 import { StartPanel } from './StartInputs.tsx'
 import { TextWithVariables } from './PromptEditor.tsx'
@@ -480,6 +484,7 @@ function HttpPanel() {
   const bodyText = typeof body.data === 'string' ? body.data : text(record(list(body.data)[0]).value)
   return <>
     <Section title={t('url')} field="url">
+      <p className={css.hint}>{t('reviewHttpHint')}</p>
       <div className={css.row}>
         <select className={css.select} style={{ width: 96 }} aria-label={t('method')} disabled={readonly} value={text(node.data.method, 'get')}
           onChange={(event) => { set('method')(event.target.value) }}>
@@ -757,11 +762,70 @@ function AgentTools() {
               onClick={() => setTool(key)}>{t('restoreFollow')}</button>)}
           <small id={id + key + '-hint'}>{hint}</small>
         </div>
-        <input type="checkbox" role="switch" id={id + key} aria-describedby={id + key + '-hint'}
+        <input type="checkbox" role="switch" className={css.agentSwitch} id={id + key} aria-describedby={id + key + '-hint'}
           disabled={readonly} checked={enabled[key]} onChange={event => setTool(key, event.target.checked)}/>
       </div>
     })}
   </details>
+}
+
+function BrowserSettings() {
+  const { node, readonly, t, update } = usePanel()
+  const id = useId()
+  const enabled = node.data.browser === true
+  const settings = record(node.data.browser_settings)
+  const batchSize = enabled && typeof settings.read_batch_size === 'number' ? settings.read_batch_size : defaultReadBatchSize
+  const setEnabled = (on: boolean) => update(data => {
+    const next = { ...data }
+    if (on) next.browser = true
+    else {
+      delete next.browser
+      delete next.browser_settings
+    }
+    return next
+  })
+  const setSetting = (key: string, value?: number | boolean) => update(data => {
+    const next = { ...data }
+    const values = { ...record(data.browser_settings) }
+    if (value === undefined) delete values[key]
+    else values[key] = value
+    if (Object.keys(values).length) next.browser_settings = values
+    else delete next.browser_settings
+    return next
+  })
+  return <section className={`${css.section} ${css.browserSettings}`} data-field="browser" aria-label={t('browserTool')}>
+    <input type="checkbox" role="switch" className={css.agentSwitch} aria-label={t('browserTool')}
+      disabled={readonly} checked={enabled} onChange={event => setEnabled(event.currentTarget.checked)}/>
+    <details key={node.id} className={css.sandboxTools}>
+      <summary>{t('browserTool')}</summary>
+      <p className={css.hint}>{t('browserHint')}</p>
+      {!readonly && <BrowserSetup t={t} className={css.link}/>}
+      <div className={css.agentToolRow}>
+        <div>
+          <label htmlFor={id}>{t('keepBrowserTabs')}</label>
+          <small id={id + '-hint'}>{t('keepBrowserTabsHint')}</small>
+        </div>
+        <input type="checkbox" role="switch" className={css.agentSwitch} id={id} aria-describedby={id + '-hint'}
+          disabled={readonly || !enabled} checked={enabled && settings.keep_tabs_open === true}
+          onChange={event => setSetting('keep_tabs_open',event.currentTarget.checked || undefined)}/>
+      </div>
+      <div className={css.agentToolRow}>
+        <div>
+          <label htmlFor={id + '-batch'}>{t('browserReadBatch')}</label>
+          <small id={id + '-batch-hint'}>{t('browserReadBatchHint').replace('{max}',String(maxReadBatchSize))}</small>
+        </div>
+        <input type="number" className={css.input} id={id + '-batch'} aria-describedby={id + '-batch-hint'}
+          min={1} max={maxReadBatchSize} step={1} disabled={readonly || !enabled} key={batchSize} defaultValue={batchSize}
+          onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }}
+          onBlur={({currentTarget: input}) => {
+            if (readonly || !enabled) return
+            const value = input.value === '' ? defaultReadBatchSize : input.valueAsNumber
+            if (!input.validity.valid || value === batchSize) { input.value = String(batchSize); return }
+            setSetting('read_batch_size',value === defaultReadBatchSize ? undefined : value)
+          }}/>
+      </div>
+    </details>
+  </section>
 }
 
 function AgentPanel() {
@@ -790,6 +854,8 @@ function AgentPanel() {
       <TextWithVariables label={t('agentTask')} value={text(node.data.task, '')} change={set('task')} />
     </Section>
     <AgentResourcesField />
+    <AgentReviews />
+    <BrowserSettings />
     <Section title={t('agentMaxSteps')}>
         <input className={css.input} type="number" min="1" aria-label={t('agentMaxSteps')} readOnly={readonly} value={Number(node.data.max_steps ?? 20)}
           onChange={(event) => { set('max_steps')(event.target.valueAsNumber || 1) }} />
@@ -850,6 +916,6 @@ function AgentPanel() {
 export const nodePanels: Readonly<Record<string, ComponentType>> = {
   'workflow-call': WorkflowCallPanel,
   'start': StartPanel, 'end': EndPanel, 'llm': LlmPanel, 'if-else': IfElsePanel, 'code': CodePanel, 'template-transform': TemplatePanel,
-  'http-request': HttpPanel, 'iteration': IterationPanel, 'loop': LoopPanel, 'loop-end': LoopEndPanel, 'variable-aggregator': AggregatorPanel,
-  'assigner': AssignerPanel, 'dsh-agent': AgentPanel, 'document-extractor': DocumentExtractorPanel, 'knowledge-retrieval': KnowledgeRetrievalPanel, 'answer': AnswerPanel,
+  'http-request': HttpPanel, 'dsh-browser': BrowserNodePanel, 'iteration': IterationPanel, 'loop': LoopPanel, 'loop-end': LoopEndPanel, 'variable-aggregator': AggregatorPanel,
+  'assigner': AssignerPanel, 'dsh-agent': AgentPanel, 'dsh-human-review': ReviewPanel, 'document-extractor': DocumentExtractorPanel, 'knowledge-retrieval': KnowledgeRetrievalPanel, 'answer': AnswerPanel,
 }

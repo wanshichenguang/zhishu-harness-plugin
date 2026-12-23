@@ -36,16 +36,71 @@ async function request(url, method, headers, body, signal, timeoutMs, limit) {
     headers:[...response.headers].filter(([name])=>name!=='set-cookie') }
 }
 
-/** Execute a graph HTTP node only after the user has reviewed its destination. */
-export async function httpNode(payload, signal, approve, limit) {
+const sensitive = /auth|cookie|token|secret|credential|api[-_]?key|access[-_]?key|signature|password|passwd|passcode|\bpwd\b|\bkey\b|\bsig\b|\bbearer\s|\bbasic\s|\{\{#env\.|\$\{/i
+const hidden = '已隐藏'
+
+/** Only whitelisted scalar values are copied back. The original target, headers,
+ * hidden parameters and non-text bodies never leave the host through the card. */
+function requestCard(url, payload, headers, body) {
+  const data = {}, properties = {}
+  function add(key, title, value, readOnly = false) {
+    data[key] = value
+    properties[key] = { type:'string', title, readOnly }
+  }
+  add('method','请求方式',payload.method,true)
+  add('host','主机',payload.privateDestination ? hidden : url.origin,true)
+  add('path','路径',payload.privateDestination || sensitive.test(url.pathname) ? hidden : url.pathname,true)
+  const query = [...url.searchParams]
+  for (const [i,[key,value]] of query.entries()) {
+    const locked = payload.privateUrl || payload.privateParams?.includes(i) || sensitive.test(key) || sensitive.test(value)
+    add('query_'+i, '参数 '+(i+1)+(payload.privateUrl ? '' : ' · '+key), locked ? hidden : value, !!locked)
+  }
+  const mime = headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+  const json = payload.bodyType==='json' || /[/+]json$/.test(mime)
+  if (body || ['raw-text','json'].includes(payload.bodyType)) {
+    const text = body?.toString('utf8') ?? ''
+    const binary = body && !body.equals(Buffer.from(text))
+    const locked = binary || payload.privateBody || sensitive.test(text) ||
+      !(json || payload.bodyType==='raw-text' || mime?.startsWith('text/'))
+    add('body',json ? '请求体（JSON）' : '请求体',locked ? hidden : text,locked)
+  }
+  function validateRow(row) {
+    if (json && properties.body && !properties.body.readOnly) {
+      try { JSON.parse(row.body) }
+      catch { throw Error('HTTP 请求体不是有效 JSON') }
+    }
+  }
+  function apply(row) {
+    validateRow(row)
+    let changed = false
+    for (const [i,pair] of query.entries()) {
+      const field = 'query_'+i
+      if (!properties[field].readOnly && row[field] !== data[field]) {
+        pair[1] = row[field]
+        changed = true
+      }
+    }
+    if (changed) url.search = new URLSearchParams(query).toString()
+    return properties.body && !properties.body.readOnly && row.body !== data.body ? Buffer.from(row.body) : body
+  }
+  return {
+    items:[data], parameters:{type:'object',properties,additionalProperties:false},
+    rule:{title:'确认 HTTP 请求',fields:[{key:'body',widget:'textarea'}]}, validateRow, apply,
+  }
+}
+
+/** Execute a graph HTTP node only after the user has reviewed its destination and arguments. */
+export async function httpNode(payload, signal, review, limit, trace) {
   const url = destination(payload.url)
   const headers = new Headers(payload.headers)
   if (!payload.ssl_verify) throw new Error('预览需要启用证书校验')
-  if (!await approve(payload.method + ' ' + url.origin, {path:url.pathname, query:[...url.searchParams.keys()]},signal)) {
-    throw new Error('已拒绝 HTTP 请求')
-  }
+  const original = payload.body ? Buffer.from(payload.body,'base64') : undefined
+  const {apply,...card} = requestCard(url,payload,headers,original)
+  const [decision] = await review({...card,tool:'HTTP 请求',execute:true,signal,trace})
+  signal.throwIfAborted()
+  if (decision?.action !== 'approve') throw Error('已退回 HTTP 请求')
   const timeout = payload.timeout?.length ? Math.min(90000, Math.max(1,...payload.timeout)*1000) : 30000
-  const body = payload.body ? Buffer.from(payload.body,'base64') : undefined
+  const body = apply(decision.data)
   const result = await request(url,payload.method,headers,body,signal,timeout,limit)
   return {status:result.status,headers:result.headers,body:result.bytes.toString('base64')}
 }

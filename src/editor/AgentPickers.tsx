@@ -50,10 +50,16 @@ export function AgentResourcesField() {
   const deferred = new Set(Array.isArray(node.data.deferred_resources) ? node.data.deferred_resources : [])
   const toggle = (category: Kind, id: string, on: boolean) => {
     const next = on ? [...selected(category), id] : selected(category).filter(value => value !== id)
-    update(data => ({
-      ...(!on && supportsDeferred(category) ? setDeferred(data, id, false) : data),
-      resources: { ...resources, [category]: next },
-    }))
+    update(data => {
+      const changed: NodeData = { ...(!on && supportsDeferred(category) ? setDeferred(data, id, false) : data),
+        resources: { ...resources, [category]: next } }
+      if (!on && (category === 'mcp' || category === 'tool') && Array.isArray(data.tool_reviews)) {
+        const rules = data.tool_reviews.filter(rule => !rule || typeof rule !== 'object' || Array.isArray(rule) || rule.resource_id !== id)
+        if (rules.length) changed.tool_reviews = rules
+        else delete changed.tool_reviews
+      }
+      return changed
+    })
   }
   // Knowledge bases come from the platform account; the rest from the toolbox.
   const choices: { id: string; name: string; kind: Kind; source?: AgentChoice['source'] }[] = [

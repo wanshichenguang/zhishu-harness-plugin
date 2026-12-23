@@ -4,10 +4,14 @@ import { Script } from 'node:vm'
 import { z } from 'zod'
 import { workflowRetrySchema } from './workflow-failure.ts'
 import { agentNodeSchema } from './workflow-agent.ts'
+import { browserNodeReferences } from './workflow-browser.ts'
+import { parseReviewNode, validateAgentReviews } from './workflow-review.ts'
 import { PlatformError } from './errors.ts'
 import { declaredWorkflowOutputs, workflowCodeEnvironment, workflowNode, workflowTextReferences, workflowVision } from './workflow-node-registry.ts'
 import { checkWorkflowFiles, workflowFileSettings } from './workflow-files.ts'
 
+/** Limits for a local executable graph, including the nodes brought in by workflow calls. */
+export const localGraphLimits = { nodes: 1000, edges: 3000 } as const
 const node = z.object({
   id: z.string().min(1), data: z.object({ type: z.string(), title: z.string().max(200).optional() }).loose() }).loose()
 const VALUE_TYPES = ['string', 'number', 'boolean', 'object', 'array[string]', 'array[number]', 'array[object]', 'array[boolean]'] as const
@@ -16,11 +20,15 @@ const conversationVariable = z.object({ name: z.string().regex(/^[A-Za-z_][A-Za-
   value: z.json().optional() }).loose()
 const schema = z.object({ kind: z.literal('app'), version: z.literal('0.7.0'), app: z.object({ mode: z.enum(['workflow', 'advanced-chat']) }),
   workflow: z.object({ features: z.object({ retriever_resource: z.object({ enabled:z.boolean().optional() }).nullish() }).nullish(), conversation_variables: z.array(conversationVariable).max(100).optional(),
-    graph: z.object({ nodes: z.array(node).min(2).max(100),
-      edges: z.array(z.object({ source: z.string(), target: z.string(), sourceHandle: z.string().nullish() }).loose()).max(100) }) }) })
+    graph: z.object({ nodes: z.array(node).min(2).max(localGraphLimits.nodes,'本地工作流最多支持 1000 个节点'),
+      edges: z.array(z.object({ source: z.string(), target: z.string(), sourceHandle: z.string().nullish() }).loose()).max(localGraphLimits.edges,'本地工作流最多支持 3000 条连线') }) }) })
 /** Validated graph, frozen into the run's durable source snapshot. */
 export type WorkflowGraph = z.infer<typeof schema>['workflow']['graph'] & { citationsEnabled?: boolean }
 type GraphNode = WorkflowGraph['nodes'][number]
+function bindBrowserText(item: GraphNode, draft: boolean): void {
+  if (item.data.type !== 'dsh-browser') return
+  item.data.variables = browserNodeReferences(item.data, draft).map(path => ({ variable: path.join('.'), value_selector: path }))
+}
 function bindAgentText(item: GraphNode): void {
   const data = item.data
   if (data.type !== 'dsh-agent') return
@@ -125,7 +133,7 @@ export function workflowFileInputs(content: string): Map<string, 'file' | 'file-
  * Validate an acyclic parallel and conditional graph and its inputs, collecting node compatibility errors before execution.
  * @param content - captured YAML source.
  * @param inputs - user-supplied start values.
- * @param allowLocal - explicit approval for local code and Agent workspace access.
+ * @param allowLocal - whether this runtime supports local code and Agent workspace access.
  * @param purpose - save validates configuration. Preflight checks support, consent and inputs before skill upload. Run also requires uploaded skill bindings.
  * @param limits - admission limits for iteration items and loop rounds, container nesting, and parallel branches.
  * @returns the executable graph reachable from Start; disconnected canvas nodes remain only in the source.
@@ -143,11 +151,12 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
   if (saved.edges.some(edge => !savedIds.has(edge.source) || !savedIds.has(edge.target))) {
     throw new Error('Connection references a missing node')
   }
+  const successors = Map.groupBy(saved.edges, edge => edge.source)
+  const entries = Map.groupBy(saved.nodes.filter(item => Object.values(CONTAINERS).includes(item.data.type)), ownerOf)
   const active = new Set(saved.nodes.filter(item => item.data.type === 'start' && !ownerOf(item)).map(item => item.id))
   for (const id of active) {
-    for (const edge of saved.edges) if (edge.source === id) active.add(edge.target)
-    for (const child of saved.nodes) if (ownerOf(child) === id
-      && Object.values(CONTAINERS).includes(child.data.type)) active.add(child.id)
+    for (const edge of successors.get(id) ?? []) active.add(edge.target)
+    for (const child of entries.get(id) ?? []) active.add(child.id)
   }
   const graph = { ...(parsed.workflow.features?.retriever_resource?.enabled === false ? { citationsEnabled:false } : {}), nodes: saved.nodes.filter(item => active.has(item.id)),
     edges: saved.edges.filter(edge => active.has(edge.source) && active.has(edge.target)) }
@@ -163,8 +172,10 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
     if (starts.length !== 1 || !graph.nodes.some(item => item.data.type === 'answer')) errors.push('A chatflow requires one start and at least one answer')
   } else if (starts.length !== 1 || ends.length !== 1) errors.push('Exactly one start and one end are required')
   if (new Set(graph.edges.map(edge => JSON.stringify([edge.source, edge.sourceHandle ?? 'source', edge.target]))).size !== graph.edges.length) errors.push('Duplicate connections')
-  const incoming = (id: string) => graph.edges.filter(edge => edge.target === id)
-  const outgoing = (id: string) => graph.edges.filter(edge => edge.source === id)
+  const incomingEdges = Map.groupBy(graph.edges, edge => edge.target)
+  const outgoingEdges = Map.groupBy(graph.edges, edge => edge.source)
+  const incoming = (id: string) => incomingEdges.get(id) ?? []
+  const outgoing = (id: string) => outgoingEdges.get(id) ?? []
   const guaranteed = new Map<string, Set<string>>()
   /** Nodes that may have run before each node on some route; a variable aggregator reads whichever branch ran. */
   const upstream = new Map<string, Set<string>>()
@@ -184,6 +195,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
         : cases.success ? [...cases.data.map(value => value.case_id), 'false'] : []]
     }))
     const proof = activationProof(routeChoices)
+    const failures = nodes.filter(item => item.data.error_strategy === 'fail-branch')
     const activations = new Map<string, Activation>()
     const predecessors = new Map<string, Set<string>>()
     while (pending.length) {
@@ -200,7 +212,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
       guaranteed.set(id, new Set([...ancestors, id, ...[...before].filter(source =>
         proof.implies(activation, activations.get(source) ?? proof.always))]))
       const available = new Map(inheritedFields)
-      for (const producer of nodes.filter(item => item.data.error_strategy === 'fail-branch')) {
+      for (const producer of failures) {
         const active = activations.get(producer.id)
         if (!active) continue
         available.set(producer.id, new Set(['source', 'fail-branch'].filter(route =>
@@ -320,7 +332,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
         z.enum(['fail-branch', 'default-value']).parse(strategy)
         if (strategy === 'default-value') z.array(z.object({ key: z.string(), type: z.string(), value: z.unknown() })).min(1).parse(data.default_value)
       }
-      if ((data.retry_config || strategy) && !definition?.recoverable) throw new Error('Retry and error routes require a code, HTTP, LLM or Agent node')
+      if ((data.retry_config || strategy) && !definition?.recoverable) throw new Error('This node does not support retries or error routes')
       if (['dsh-agent', 'llm'].includes(data.type) && !agentNodeSchema.shape.model.safeParse(data.model).success) {
         throw new Error('Select a model for this node before saving or running')
       }
@@ -433,7 +445,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
           z.enum(['python3', 'javascript']).parse(data.code_language); const code = z.string().min(1).parse(data.code)
           if (data.code_language === 'javascript') new Script(code)
           namedMappings(data.variables)
-          if (workflowCodeEnvironment(data) === 'local' && purpose !== 'save' && !allowLocal) throw new Error('Local code requires explicit confirmation')
+          if (workflowCodeEnvironment(data) === 'local' && purpose !== 'save' && !allowLocal) throw new Error('本机代码节点需要在本机运行')
           if (!Object.keys(z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.unknown()).parse(data.outputs)).length) throw new Error('Declare at least one code output')
           z.record(z.string(), z.object({ type: z.enum(VALUE_TYPES) }).loose()).parse(data.outputs)
           break
@@ -477,6 +489,13 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
               .min(1, 'Choose platform knowledge bases for knowledge retrieval').max(50).parse(data.dataset_ids ?? [])
           }
           break
+        case 'dsh-human-review':
+          parseReviewNode(data, purpose === 'save')
+          break
+        case 'dsh-browser':
+          if (purpose !== 'save' && !allowLocal) throw new Error('浏览器控制需要本机 Chrome 和智枢浏览器助手')
+          bindBrowserText(item, purpose === 'save')
+          break
         case 'dsh-agent': {
           namedMappings(data.variables)
           if (purpose === 'save') {
@@ -484,9 +503,12 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
             agentNodeSchema.shape.max_steps.parse(data.max_steps); agentNodeSchema.shape.timeout_seconds.parse(data.timeout_seconds)
             agentNodeSchema.shape.approval.parse(data.approval)
             agentNodeSchema.shape.local_tools.parse(data.local_tools)
+            agentNodeSchema.shape.browser.parse(data.browser)
+            agentNodeSchema.shape.browser_settings.parse(data.browser_settings)
+            validateAgentReviews(data, true)
           }
           const agent = purpose !== 'save' ? agentNodeSchema.parse(data) : undefined
-          if (agent && !allowLocal && definition?.placement(data) === 'local') throw new Error('Local Agent requires explicit confirmation')
+          if (agent && !allowLocal && definition?.placement(data) === 'local') throw new Error('本机 Agent 节点需要在本机运行')
           if (purpose === 'run' && agent && agent.execution.environment === 'sandbox' && agent.resources.skill.some(key => !agent.skill_assets?.[key])) throw new Error('Upload selected remote skills before running')
           break
         }
@@ -505,7 +527,7 @@ const NOT_SINGLE_STEP = new Set(['start', 'dsh-inputs', 'end', 'answer', 'iterat
  * Cut one node out of the editing copy for a single-step run, as Dify's "run this step" does.
  * @param content - captured YAML source of the editing copy.
  * @param nodeId - node to run.
- * @param allowLocal - explicit approval for local code or Agent workspace access.
+ * @param allowLocal - whether this runtime supports local code or Agent workspace access.
  * @returns a graph containing only the selected node.
  */
 export function workflowNodeGraph(content: string, nodeId: string, allowLocal: boolean): WorkflowGraph {
@@ -517,7 +539,13 @@ export function workflowNodeGraph(content: string, nodeId: string, allowLocal: b
   if (!definition || NOT_SINGLE_STEP.has(item.data.type)) {
     throw new PlatformError(422, `${item.data.type} nodes run only as part of the whole workflow`, 'WORKFLOW_INVALID')
   }
-  if (definition.placement(item.data) === 'local' && !allowLocal) throw new PlatformError(422, 'Local execution requires explicit confirmation', 'WORKFLOW_INVALID')
+  if (definition.placement(item.data) === 'local' && !allowLocal) throw new PlatformError(422, '此节点需要在本机运行', 'WORKFLOW_INVALID')
+  if (item.data.type === 'dsh-human-review') {
+    if (item.data.retry_config || (item.data.error_strategy && item.data.error_strategy !== 'none')) throw Error('人机协作不支持自动重试或错误分支')
+    parseReviewNode(item.data)
+  }
+  if (item.data.type === 'dsh-agent') validateAgentReviews(item.data)
   bindAgentText(item)
+  bindBrowserText(item, false)
   return { nodes: [item], edges: [] }
 }

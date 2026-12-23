@@ -1,5 +1,6 @@
 import { nodeSpec } from '../editor/specs.ts'
 import { downstream } from '../editor/graph.ts'
+import { localGraphLimits } from './workflow-graph.ts'
 import { availableVariables, selectorType } from '../editor/variables.ts'
 
 /** Only expose the interface of the reachable graph. */
@@ -49,8 +50,10 @@ function rewrite(value,map,field) {
 }
 
 /** Expand saved chatbot calls into ordinary graph nodes for both preview and publication. */
-export function expandCalls(doc, load, chain, budget={left:100}) {
+export function expandCalls(doc, load, chain, budget={left:localGraphLimits.nodes}) {
   const graph=doc.workflow.graph
+  if(graph.nodes.length>localGraphLimits.nodes || graph.edges.length>localGraphLimits.edges)
+    throw Error('本地工作流最多支持 1000 个节点、3000 条连线')
   if (!graph.nodes.some(n=>n.data.type==='workflow-call')) return doc
   const active=downstream(graph,graph.nodes.find(n=>n.data.type==='start')?.id)
   const nodes=[], edges=graph.edges.filter(e=>active.has(e.source)).map(edge=>({...edge}))
@@ -125,7 +128,8 @@ export function expandCalls(doc, load, chain, budget={left:100}) {
       nodes.push({...n,id:ids.get(n.id),data})
     }
   }
-  if (nodes.length>100 || new Set(nodes.map(n=>n.id)).size!==nodes.length) throw new Error('子工作流展开后节点过多或标识重复')
+  if (nodes.length>localGraphLimits.nodes || edges.length>localGraphLimits.edges) throw new Error('子工作流展开后超过 1000 个节点或 3000 条连线')
+  if (new Set(nodes.map(n=>n.id)).size!==nodes.length) throw new Error('子工作流展开后节点标识重复')
   const unwrap=([id,key,...rest])=>calls.has(id)?[id,key,'output',...rest]:[id,key,...rest]
   const expanded=nodes.map(n=>({...n,data:rewrite(n.data,unwrap)}))
   return {...doc,workflow:{...doc.workflow,graph:{...graph,nodes:expanded,edges}}}

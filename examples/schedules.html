@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>船期查询 · 本地示例</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #f1f6f9; color: #14334b; font: 16px/1.6 system-ui, sans-serif }
+  main { width: min(760px, 94%); margin: 9vh auto; padding: clamp(18px, 5vw, 44px); background: white; border-top: 4px solid #00857d; border-radius: 10px }
+  h1 { margin: 0 0 8px; font-size: 28px }
+  p { margin: 0 0 32px; color: #526b7b }
+  label { font-weight: 600 }
+  form { display: flex; gap: 12px; margin-top: 8px }
+  input, button { font: inherit; padding: 10px 14px; border: 1px solid #b6c9d4; border-radius: 6px }
+  input { min-width: 0; flex: 1 }
+  button { border-color: #007970; color: white; background: #007970; cursor: pointer }
+  button:hover { background: #005f59 }
+  section { margin-top: 32px; overflow-x: auto }
+  h2 { margin-top: 0; font-size: 18px }
+  table { width: 100%; text-align: left; border-collapse: collapse; white-space: nowrap }
+  th, td { padding: 12px; border-bottom: 1px solid #d8e4eb }
+  th { background: #edf5f7; color: #315268 }
+</style>
+<main>
+  <h1>船期查询</h1>
+  <p>本地模拟数据 · 可查询上海、宁波、深圳。其他港口暂无船期。</p>
+  <label for="origin">起运港</label>
+  <form>
+    <input id="origin" placeholder="请输入港口名称" required>
+    <button id="search" type="submit">查询</button>
+  </form>
+  <section id="result" hidden>
+    <h2 id="summary" aria-live="polite"></h2>
+    <table aria-labelledby="summary">
+      <thead><tr><th>船名</th><th>目的港</th><th>预计开航</th><th>航程（天）</th></tr></thead>
+      <tbody id="departures"></tbody>
+    </table>
+  </section>
+</main>
+<script>
+  const sailings = [
+    ['上海', '白鹭号', '新加坡', '2027-02-03', 6],
+    ['上海', '临江号', '釜山', '2027-02-05', 2],
+    ['宁波', '云帆号', '曼谷', '2027-02-04', 8],
+    ['深圳', '海棠号', '悉尼', '2027-02-06', 13],
+  ]
+  const result = document.querySelector('#result')
+  const rows = document.querySelector('#departures')
+  document.querySelector('form').addEventListener('submit', event => {
+    event.preventDefault()
+    const port = document.querySelector('#origin').value.trim().replace(/港$/, '')
+    const matches = sailings.filter(sailing => sailing[0] === port)
+    rows.replaceChildren()
+    for (const sailing of matches) {
+      const row = rows.insertRow()
+      for (const [index, field] of ['vessel', 'destination', 'departure', 'days'].entries()) {
+        const cell = row.insertCell()
+        cell.className = field
+        cell.textContent = sailing[index + 1]
+      }
+    }
+    document.querySelector('#summary').textContent = port + '出发，共 ' + matches.length + ' 个航次'
+    result.hidden = false
+  })
+</script>
+</html>

@@ -1,6 +1,7 @@
 /** Knowledge and resource operations exposed to the signed-in Harness session. */
 import {z} from 'zod'
 import {knowledgeApi} from '../knowledge/knowledge-api.ts'
+import {skillZipLimit} from '../skill-limits.js'
 
 const decimal=z.string().regex(/^[1-9]\d{0,17}$/)
 const revision=z.number().int().positive()
@@ -97,7 +98,7 @@ export async function libraryOperation(input,{invoke,request,signal,approve,read
       const kind=z.enum(['prompt','skill','tool','mcp']).parse(input.kind)
       const info={kind,name:input.name,slug:input.slug,version:input.version??'1.0.0',description:input.description??'',local:z.uuid().optional().parse(input.id)}
       if(kind==='skill'){
-        const [file]=await readFiles([text.parse(input.path)],2000000,'本地技能',false)
+        const [file]=await readFiles([text.parse(input.path)],skillZipLimit,'本地技能',false)
         info.zip=file.bytes.toString('base64')
         const meta=await invoke('skillInfo',{zip:info.zip})
         info.name??=meta.slug

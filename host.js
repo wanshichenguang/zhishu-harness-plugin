@@ -16,7 +16,8 @@ function contextText(signedIn) {
     ? '智枢账号已登录。Harness 主会话可用 zhishu_platform 独立操作工作流、运行评测、日志、模型、知识库、知识百科、文件及资源。'
     : '智枢账号未登录。可以先讨论方案；需要操作平台时，请引导用户到「智枢 → 平台账号」登录，不要索要密码。'
   return [overview, status,
-    '涉及智枢操作时，先用 skill 加载 zhishu-platform 操作手册。按用户目标自行选择操作和顺序。发布、删除与公开分享须经用户确认。无关任务无需加载手册。',
+    '涉及智枢操作时，先用 skill 加载 zhishu-platform 操作手册。用户明确要求本地发布时，直接调用 publish（access=local），无需额外弹窗。publish_plan 只预检。云端发布、分享和删除须交互确认。业务审核由用户处理。无关任务无需加载手册。',
+    ...(signedIn ? ['用户需要在本机 Chrome 操作网页时，加载 zhishu-browser 技能并使用 zhishu_browser。'] : []),
   ].join('\n')
 }
 

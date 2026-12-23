@@ -1,5 +1,6 @@
 /** Node types the local runner executes: how each runs, what it reads and produces, and where it may run. */
 import { z } from 'zod'
+import { reviewSelector } from './workflow-review.ts'
 
 /** Node configuration as stored in `node.data`. */
 export type WorkflowNodeData = { type: string } & Record<string, unknown>
@@ -7,8 +8,8 @@ export type WorkflowNodeData = { type: string } & Record<string, unknown>
 /** Where a configured node may execute: anywhere, only on the user's computer, or only in the platform sandbox. */
 export type WorkflowNodePlacement = 'any' | 'local' | 'platform'
 
-/** Work a node asks the Host to do: a model call, a code run, sending a request, a whole Agent, a document or a knowledge search. */
-export type WorkflowNodeService = 'llm' | 'code' | 'http' | 'agent' | 'document' | 'knowledge'
+/** Host callbacks available to native workflow nodes. */
+export type WorkflowNodeService = 'llm' | 'code' | 'http' | 'agent' | 'document' | 'knowledge' | 'browser' | 'review'
 
 /** A Dify variable selector: `[node id, field, ...path]`, or `sys` / `env` / `conversation` and a name. */
 export type WorkflowSelector = readonly string[]
@@ -17,7 +18,7 @@ export type WorkflowSelector = readonly string[]
 export interface WorkflowNodeDefinition {
   /** Host services the node may call. */
   readonly services: readonly WorkflowNodeService[]
-  /** Accepts Dify's `retry_config` and `error_strategy`. */
+  /** Allows error routes. Node validation can still forbid automatic retries of side effects. */
   readonly recoverable: boolean
   /**
    * Output fields other nodes may select.
@@ -34,7 +35,7 @@ export interface WorkflowNodeDefinition {
   /**
    * Execution destination required by this configuration.
    * @param data - node configuration.
-   * @returns `local` for local code and Agents that require workspace consent, `platform` for sandboxed ones.
+   * @returns `local` for browser control or workspace access, `platform` for sandboxed execution, `any` otherwise.
    */
   placement(data: WorkflowNodeData): WorkflowNodePlacement
 }
@@ -158,8 +159,20 @@ export const workflowNodes: Readonly<Record<string, WorkflowNodeDefinition>> = {
       return [...workflowTextReferences(data.url, data.headers, data.params, key, ...items.map(item => item.value)),
         ...items.flatMap(item => item.file?.length ? [item.file] : [])]
     } },
+  'dsh-human-review': { services: ['review'], recoverable: false, placement: anywhere,
+    outputs: fields(['approved', 'rejected', 'results', 'count']),
+    references: data => {
+      const selector = reviewSelector(data.items)
+      return selector ? [selector] : []
+    } },
+  'dsh-browser': { services: ['browser'], recoverable: true, placement: () => 'local',
+    outputs: data => ['success', 'page', 'url', 'text', 'data', 'rows', 'count', 'total', 'truncated', ...z.array(
+      z.object({ action: z.string(), field: z.string().optional() })).parse(data.actions)
+      .flatMap(step => step.action === 'read' && step.field ? [step.field] : [])],
+    references: data => mappings(data.variables) },
   'dsh-agent': { services: ['agent'], recoverable: true, outputs: fields(['text', 'files', 'images']), references: data => mappings(data.variables),
     placement: data => {
+      if (data.browser === true) return 'local'
       if (environment(data) === 'platform') return 'platform'
       const tools = z.record(z.string(), z.boolean()).optional().parse(data.local_tools)
       const skills = z.object({ skill: z.array(z.string()) }).loose().parse(data.resources).skill

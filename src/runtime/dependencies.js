@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { parseDocument } from 'yaml'
 import { z } from 'zod'
 import { PlatformError } from './errors.ts'
-import { collectWorkflowPublication, publicationNodes, sharedWorkflowSource } from './workflow-publication.ts'
+import { collectWorkflowPublication, publicationBindings, publicationNodes, requiresReview, sharedWorkflowSource } from './workflow-publication.ts'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const kinds = ['skill', 'tool', 'mcp', 'prompt', 'workflow']
@@ -28,6 +28,7 @@ export function publicationPlan(root, access, {resource, childSnapshot, localSto
   const stack = new Set()
   const items = []
   const links = new Map()
+  let review=false, browser=false
   const infoFor = (key, {kind, name, resource:info}) => ({id:key, kind, name, slug:info.slug, version:info.version})
   function scan(workflow) {
     if (stack.size >= 5) fail('子工作流嵌套超过限制')
@@ -35,9 +36,12 @@ export function publicationPlan(root, access, {resource, childSnapshot, localSto
     const children = new Set()
     links.set(workflow.id, children)
     const doc = parseDocument(workflow.content).toJS({maxAliasCount:0})
-    for (const {data} of publicationNodes(doc.workflow.graph)) {
-      checkPublic(data)
-      if (data.type !== 'dsh-agent') continue
+    for (const node of publicationNodes(doc.workflow.graph)) {
+      checkPublic(node.data)
+      if(node.data.type==='dsh-browser'||node.data.type==='dsh-agent'&&node.data.browser)browser=true
+      if(requiresReview(node.data))review=true
+      const data=publicationBindings(node.data,!market && !cloud)
+      if (!data) continue
       for (const kind of kinds) {
         const ids = z.array(z.uuid()).parse(data.resources[kind])
         if (kind === 'prompt') ids.push(...z.array(z.uuid()).parse(data.prompt_sources ?? []))
@@ -66,8 +70,10 @@ export function publicationPlan(root, access, {resource, childSnapshot, localSto
             const definition = JSON.parse(row.content)
             checkPublic(definition,true)
             const servers = Object.values(definition.mcpServers ?? {})
-            if (info.headerNames?.length || servers.some(s=>s.transport==='sse'||Object.keys(s.headers??{}).length))
-              fail(row.name + ' 使用本机认证或 SSE，仅支持本地运行')
+            if (info.headerNames?.length || servers.some(s=>Object.keys(s.headers??{}).length))
+              fail(row.name + ' 使用本机认证，仅支持本地运行')
+            if (!market && !cloud && servers.some(s=>s.authentication!=='platform' && !s.url?.startsWith('https://')))
+              fail(row.name + ' 使用本机地址，托管需要外部 HTTPS 服务')
             if (kind === 'tool' && Object.keys(definition.request.headers ?? {}).some(name=>/auth|cookie|token|secret|credential|api[-_]key/i.test(name)))
               fail(row.name + ' 含有个人认证请求头，请先移除')
           }
@@ -86,6 +92,11 @@ export function publicationPlan(root, access, {resource, childSnapshot, localSto
     [key,row.resource.slug,row.resource.version,row.content,row.resource.zip])]))
   const confirmation = digest([access,root,[...records],template])
   const preview = {market:sharing, cloud, share, name:root.name, items, confirmation}
+  if (review) {
+    preview.review = true
+    preview.hosted = !market && !cloud
+  }
+  if (browser) preview.browser = true
   if (template) preview.template = infoFor(root.id,template)
 
   async function snapshot(row, hosted) {

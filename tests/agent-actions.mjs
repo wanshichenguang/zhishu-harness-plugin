@@ -1,7 +1,7 @@
 /** Exercise the registered Harness tool against a temporary studio and a client API fixture. */
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {resolve,join} from 'node:path'
 import {parse,stringify} from 'yaml'
@@ -127,17 +127,55 @@ try{
   assert(invalidReport.issues.length)
   assert.equal((await call('validate',{source:stringify(invalidInput),inputs:{amount:12}})).runnable,true)
   assert.equal((await call('validate',changes)).valid,true)
+  const preview=await call('publish_plan',{id,hash,access:'local'})
+  assert.equal(preview.requires_confirmation,false)
+  assert.equal(preview.local_version_id,null)
+  assert.equal(preview.hasUnpublishedChanges,true)
+  const savedRequest=approval.request
+  approval.request=async()=>assert.fail('local publication does not prompt')
+  const published=await call('publish',{id,hash,access:'local'})
+  assert.equal(published.verified,true)
+  assert.equal(published.published_hash,hash)
+  assert.equal((await call('draft',{id})).hasUnpublishedChanges,false)
+  const before=await call('versions',{id})
+  const patches=[{node:'start',options:{title:'新版入口'}},{node:'answer',options:{answer:'Batch answer'}}]
+  await assert.rejects(call('patch_nodes',{id,hash,patches:[patches[0],patches[0]]}),/重复/)
+  await assert.rejects(call('patch_nodes',{id,hash,patches:[patches[0],{node:'missing',options:{}}]}),/不存在/)
+  assert.equal((await call('versions',{id})).length,before.length)
+  const batch=await call('patch_nodes',{id,hash,patches})
+  assert.equal((await call('versions',{id})).length,before.length+1)
+  assert.equal((await call('draft',{id,node:'start'})).node.data.title,'新版入口')
+  const listed=(await call('workflows')).find(row=>row.id===id)
+  assert.equal(listed.hasUnpublishedChanges,true)
+  assert.equal(listed.local_version_id,published.local_version_id)
+  assert.equal(listed.published_hash,hash)
+  const historical={id,version_id:published.local_version_id}
+  assert.equal((await call('version_read',{...historical,node:'answer'})).node.data.answer,'Echo {{#sys.query#}}')
+  assert.equal(parse((await call('version_read',historical)).source).workflow.graph.nodes.at(-1).data.answer,'Echo {{#sys.query#}}')
+  await assert.rejects(call('version_read',{...historical,id:routeDraft.id}),/版本不存在/)
+  assert.equal((await call('draft',{id,node:'answer'})).node.data.answer,'Batch answer')
+  await assert.rejects(call('publish',{id,hash,access:'local'}),/草稿已变化/)
+  await call('restore',{id,hash:batch.hash,version_id:batch.backup_version_id})
+  approval.request=savedRequest
   const edit=await call('update',changes)
   await assert.rejects(call('update',changes),/hash/)
   await call('restore',{id,hash:edit.hash,version_id:edit.backup_version_id})
   assert.equal((await call('draft',{id})).hash,hash)
   const changed=await call('patch_node',{id,hash,node:'answer',options:{answer:'Revised {{#sys.query#}}'}})
+  const snapshots=await call('versions',{id})
+  assert(snapshots.some(row=>row.id===changed.backup_version_id))
+  assert.deepEqual(snapshots.filter(row=>row.current).map(row=>row.id),[published.local_version_id])
   assert.equal((await call('run',{id,inputs:{'sys.query':'alpha'}})).outputs.answer,'Revised alpha')
   assert.equal((await call('evaluate',{...args,checks})).passed,true)
   await call('restore',{id,hash:changed.hash,version_id:changed.backup_version_id})
   const publish={id,hash,access:'owner'}
-  await call('publish_plan',publish)
-  await assert.rejects(call('publish',publish),/未获用户确认/)
+  assert.equal((await call('publish_plan',publish)).requires_confirmation,true)
+  await assert.rejects(call('publish',publish),{code:'CONFIRMATION_REJECTED'})
+  approval.request=async()=>'unavailable'
+  await assert.rejects(call('publish',publish),{code:'CONFIRMATION_UNAVAILABLE'})
+  approval.request=async()=>'cancelled'
+  await assert.rejects(call('publish',publish),{code:'CONFIRMATION_CANCELLED'})
+  approval.request=savedRequest
   await assert.rejects(call('delete',{id,hash}),/未获用户确认/)
   const first=await call('logs',{id,limit:1})
   assert.equal(first.more,true)
@@ -152,6 +190,50 @@ try{
   approved=true
   await assert.rejects(call('document_upload',{...file,path:'../outside.md'}),/工作区/)
   assert.equal(uploads,0)
+  const reviewDraft=await call('create',{source:readFileSync(new URL('../examples/hosted-review.yml',import.meta.url),'utf8')})
+  const localArgs={id:reviewDraft.id,hash:reviewDraft.hash,access:'local'}
+  const plan=await call('publish_plan',localArgs)
+  assert.equal(plan.review,true)
+  assert.equal(plan.requires_confirmation,false)
+  const reviewInput={id:reviewDraft.id,inputs:{'sys.query':'验收'}}
+  await assert.rejects(call('run',reviewInput),/INTERACTION_REQUIRED/)
+  const parent=parse(await call('template',{kind:'agentChat'}))
+  parent.workflow.graph.nodes.find(n=>n.id==='agent').data.resources.workflow=[reviewDraft.id]
+  const parentDraft=await call('create',{source:stringify(parent)})
+  assert.equal((await call('publish_plan',{...parentDraft,access:'local'})).review,true)
+  await assert.rejects(call('run',{...reviewInput,id:parentDraft.id}),/INTERACTION_REQUIRED/)
+  await call('delete',parentDraft)
+  const release=await call('publish',localArgs)
+  const waiting=await call('run',{...reviewInput,version_id:release.local_version_id})
+  assert.equal(waiting.needs_interaction,true)
+  assert.equal(waiting.pending_review_count,2)
+  assert.equal(waiting.state,'running')
+  assert(!JSON.stringify(waiting).includes('白板笔'))
+  const desktop=(action,data)=>grant.studio.invoke({action,...data},AbortSignal.timeout(5000))
+  const key={id:reviewDraft.id}
+  assert.equal((await desktop('openLocal',key)).activeConversation,waiting.conversation_id)
+  const running=await desktop('localTurns',{...key,conversation:waiting.conversation_id})
+  assert.equal(running.items.at(-1).runId,waiting.run_id)
+  await assert.rejects(desktop('remove',localArgs),/等待审核/)
+  await assert.rejects(desktop('deleteVersion',{...key,version:release.local_version_id}),/等待审核/)
+  const newer=await call('publish',localArgs)
+  assert.notEqual(newer.local_version_id,release.local_version_id)
+  await assert.rejects(desktop('deleteVersion',{...key,version:newer.local_version_id}),/等待审核/)
+  await assert.rejects(desktop('deleteVersion',{...key,version:release.local_version_id}),/等待审核/)
+  assert.equal((await desktop('openLocal',key)).activeConversation,waiting.conversation_id)
+  const stream=await desktop('stream',{run:waiting.run_id})
+  const reader=stream.body.pipeThrough(new TextDecoderStream()).getReader()
+  const frame=JSON.parse((await reader.read()).value.slice(6))
+  const decide=decisions=>desktop('decide',{run:waiting.run_id,approval:frame.approvals[0].id,decisions})
+  await decide([{id:'1',action:'approve',patch:{qty:7}}])
+  assert.equal(JSON.parse((await reader.read()).value.slice(6)).approvals[0].rows.length,1)
+  const resultArgs={...key,run_id:waiting.run_id,wait_ms:3000}
+  assert.equal((await call('result',resultArgs)).pending_review_count,1)
+  await decide([{id:'2',action:'reject',reason:'换一项'}])
+  assert.equal((await call('result',resultArgs)).outputs.answer,'复核完成，通过 1 笔。')
+  await reader.cancel()
+  await desktop('remove',localArgs)
+  await assert.rejects(decide([{id:'1',action:'approve'}]),/失效/)
   await call('document_upload',file)
   assert.equal(uploads,1)
   assert.equal((await call('publish',publish)).current,version)

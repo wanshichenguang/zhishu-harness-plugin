@@ -1,5 +1,6 @@
 /** Variables a node may read: upstream outputs, its containers' item and loop variables, environment and system values. */
 import { ownerOf } from './graph.ts'
+import { browserRowFields } from './browserNode.ts'
 import { nodeSpec, nodeSpecs, type NodeSpec } from './specs.ts'
 import type { EditorGraph, EditorNode, Selector, VarType, VariableDescriptor, VariableScope } from './types.ts'
 
@@ -44,13 +45,14 @@ const elementType = (type: VarType | undefined): VarType => {
  */
 export function upstreamNodes(graph: EditorGraph, id: string): EditorNode[] {
   const byId = new Map(graph.nodes.map(node => [node.id, node]))
+  const incoming = Map.groupBy(graph.edges, edge => edge.target)
   const found: EditorNode[] = []
   const seen = new Set<string>([id])
   let frontier = [id]
   while (frontier.length) {
     const next: string[] = []
-    for (const current of frontier) for (const item of graph.edges) {
-      if (item.target !== current || seen.has(item.source)) continue
+    for (const current of frontier) for (const item of incoming.get(current) ?? []) {
+      if (seen.has(item.source)) continue
       seen.add(item.source); next.push(item.source)
       const node = byId.get(item.source)
       if (node) found.push(node)
@@ -73,8 +75,11 @@ export function availableVariables(graph: EditorGraph, id: string, scope: Variab
   const byId = new Map(graph.nodes.map(node => [node.id, node]))
   const groups: VariableGroup[] = []
   for (let owner = byId.get(ownerOf(byId.get(id)) ?? ''); owner; owner = byId.get(ownerOf(owner) ?? '')) {
+    const selector = owner.data.iterator_selector
+    const source = Array.isArray(selector) && selector[1]==='rows' ? byId.get(String(selector[0])) : undefined
+    const fields = source?.data.type==='dsh-browser' ? browserRowFields(source.data) : undefined
     const variables = owner.data.type === 'iteration'
-      ? [{ name: 'item', type: elementType(iteratorType(graph, owner)) }, { name: 'index', type: 'number' as const }]
+      ? [{ name: 'item', type: elementType(iteratorType(graph, owner)), children:fields }, { name: 'index', type: 'number' as const }]
       : (nodeSpecs.loop as NodeSpec).outputs(owner.data)
     groups.push({ source: owner.id, title: owner.data.title, kind: 'container', variables })
   }
@@ -147,6 +152,7 @@ export function selectorType(groups: readonly VariableGroup[], selector: Selecto
  */
 export function brokenReferences(graph: EditorGraph, node: EditorNode, scope: VariableScope): Selector[] {
   const references = nodeSpec(node.data.type)?.references(node.data) ?? []
+  if (!references.length) return []
   const groups = availableVariables(graph, node.id, scope)
   // A loop's break conditions read its own variables and its children's outputs from the round that just finished.
   if (node.data.type === 'loop') {

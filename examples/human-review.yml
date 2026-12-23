@@ -1,0 +1,81 @@
+kind: app
+version: 0.7.0
+app:
+  name: 批量发货审核（本地示例）
+  mode: workflow
+  description: 23 笔发货单。跨页勾选，逐条或批量改数量和仓库，再通过或退回。仅返回审核数据，不实际发货。
+workflow:
+  graph:
+    viewport: { x: 0, y: 0, zoom: 1 }
+    nodes:
+      - id: start
+        type: custom
+        position: { x: 64, y: 220 }
+        data: { type: start, title: 开始, variables: [] }
+      - id: review
+        type: custom
+        position: { x: 392, y: 220 }
+        data:
+          type: dsh-human-review
+          title: 发货复核
+          execute: false
+          review:
+            title: 核对发货清单
+            unit: 笔
+            fields:
+              - { key: sku, label: 货号, editable: false }
+              - { key: name, label: 商品, editable: false }
+              - { key: qty, label: 数量 }
+              - { key: warehouse, label: 仓库 }
+              - { key: note, label: 发货备注, widget: textarea }
+          items: |
+            [
+              {"sku":"WH-101","name":"A4 复印纸","qty":5,"warehouse":"宁波仓","note":"常规发货"},
+              {"sku":"WH-102","name":"无线路由器","qty":2,"warehouse":"上海仓","note":"常规发货"},
+              {"sku":"WH-103","name":"文件收纳盒","qty":8,"warehouse":"深圳仓","note":"常规发货"},
+              {"sku":"WH-104","name":"贴标机","qty":1,"warehouse":"宁波仓","note":"常规发货"},
+              {"sku":"WH-105","name":"防静电手套","qty":12,"warehouse":"上海仓","note":"常规发货"},
+              {"sku":"WH-106","name":"牛皮纸信封","qty":4,"warehouse":"深圳仓","note":"常规发货"},
+              {"sku":"WH-107","name":"折叠推车","qty":2,"warehouse":"宁波仓","note":"常规发货"},
+              {"sku":"WH-108","name":"USB-C 转接头","qty":5,"warehouse":"上海仓","note":"常规发货"},
+              {"sku":"WH-109","name":"便签纸","qty":2,"warehouse":"深圳仓","note":"常规发货"},
+              {"sku":"WH-110","name":"无线键盘","qty":8,"warehouse":"宁波仓","note":"发货前确认收货时间，优先安排周三上午到货。"},
+              {"sku":"WH-111","name":"电子秤","qty":1,"warehouse":"上海仓","note":"常规发货"},
+              {"sku":"WH-112","name":"热敏标签纸","qty":12,"warehouse":"深圳仓","note":"核对标签纸规格，按箱发货。"},
+              {"sku":"WH-113","name":"防水桌垫","qty":4,"warehouse":"宁波仓","note":"常规发货"},
+              {"sku":"WH-114","name":"打印机墨盒","qty":2,"warehouse":"上海仓","note":"常规发货"},
+              {"sku":"WH-115","name":"防震包装膜","qty":5,"warehouse":"深圳仓","note":"常规发货"},
+              {"sku":"WH-116","name":"网线","qty":2,"warehouse":"宁波仓","note":"常规发货"},
+              {"sku":"WH-117","name":"打包胶带","qty":8,"warehouse":"上海仓","note":"常规发货"},
+              {"sku":"WH-118","name":"收纳架","qty":1,"warehouse":"深圳仓","note":"常规发货"},
+              {"sku":"WH-119","name":"扎带","qty":12,"warehouse":"宁波仓","note":"常规发货"},
+              {"sku":"WH-120","name":"便携扫码枪","qty":4,"warehouse":"上海仓","note":"常规发货"},
+              {"sku":"WH-121","name":"白板笔","qty":2,"warehouse":"深圳仓","note":"常规发货"},
+              {"sku":"WH-122","name":"充电器","qty":5,"warehouse":"宁波仓","note":"常规发货"},
+              {"sku":"WH-123","name":"周转箱","qty":2,"warehouse":"上海仓","note":"常规发货"}
+            ]
+      - id: end
+        type: custom
+        position: { x: 720, y: 220 }
+        data:
+          type: end
+          title: 返回审核结果
+          outputs:
+            - { variable: count, value_selector: [review, count] }
+            - { variable: approved, value_selector: [review, approved] }
+            - { variable: rejected, value_selector: [review, rejected] }
+    edges:
+      - id: start-source-review-target
+        type: custom
+        source: start
+        target: review
+        sourceHandle: source
+        targetHandle: target
+        data: { sourceType: start, targetType: dsh-human-review }
+      - id: review-source-end-target
+        type: custom
+        source: review
+        target: end
+        sourceHandle: source
+        targetHandle: target
+        data: { sourceType: dsh-human-review, targetType: end }

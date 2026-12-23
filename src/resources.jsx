@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react'
+import {useEffect,useMemo,useState} from 'react'
 import {Plus,UploadCloud,Trash2,CloudUpload,FileArchive,FileCode2,Upload} from 'lucide-react'
 import {Modal} from './controls.jsx'
 import {studio} from './requests.js'
@@ -6,6 +6,10 @@ import {parse} from 'yaml'
 import {DependencyDialog,dependencyZh,dependencyEn} from './dependencies.jsx'
 import {SkillViewer,skillZh,skillEn,skillStatus,skillOrigin} from './skill-viewer.jsx'
 import {ResourcePager,useResourcePage} from './resource-pager.jsx'
+import {defaultMcpTimeoutMs,maxMcpTimeoutMs,mcpTimeoutMs} from './mcp-timeout.js'
+import {skillZipLimit} from './skill-limits.js'
+import {BrowserSetup} from './browser-setup.jsx'
+import {browserZh,browserEn} from './browser-copy.ts'
 
 /** Both ZIP import and the market require the skill slug to match SKILL.md's name. */
 export function resourceTitle(row){
@@ -22,7 +26,7 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
     wait(true);report('')
     try{
       const preview=row.kind==='workflow'?await studio('publicationDependencies',{id:row.local}):null
-      if(preview?.items.length){
+      if(preview?.items.length||preview?.review||preview?.browser){
         setPlan({...preview,local:row.local})
         return
       }
@@ -63,6 +67,7 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
   return <div className={kind==='workflow'?'zs-page zs-versions':'zs-resource-list'}>
     <div className="zs-row"><h2>{title} · {pager.total}</h2>
       {kind!=='workflow'&&<><div className="zs-filters">{['all','own','downloaded',...(kind==='skill'?['harness','directory']:[])].map(k=><button key={k} aria-pressed={mode===k} onClick={()=>setMode(k)}>{t('filter_'+k)}</button>)}</div>
+      {kind==='skill'&&<BrowserSetup t={t}/>}
       <button className="zs-primary" disabled={!data||busy} onClick={()=>create({})}><Plus size={15}/>{t('newResource')+title}</button></>}</div>
     {error&&<p role="alert">{error}</p>}
     {!data&&!error&&<p>{t('loadingData')}</p>}
@@ -108,11 +113,14 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
   </div>
 }
 
-export const resourceZh={...dependencyZh,...skillZh,marketTab:'市场',localTab:'本地',newResource:'创建',resourceName:'资源名称',resourceKey:'唯一标识',saveLocal:'保存到本地',uploadZip:'选择或拖入技能 ZIP',serverUrl:'服务地址',schemaLabel:'OpenAPI 描述',operations:'可用工具',invalidSpec:'请检查 OpenAPI 3 描述和 HTTPS 服务地址',pendingReview:'审核中',fromMarket:'市场拉取',localOnly:'本地创建',sharedResource:'已发布',reviewConfirm:'确认将此版本和包含的文件公开发布到资源市场？其他用户可以下载。',contentLabel:'内容',pickFile:'导入文件',reviewCheck:'更新审核状态',badZip:'请选择不超过 2 MB 的 ZIP 文件'}
-export const resourceEn={...dependencyEn,...skillEn,marketTab:'Market',localTab:'Local',newResource:'Create ',resourceName:'Resource name',resourceKey:'Identifier',saveLocal:'Save locally',uploadZip:'Choose or drop a skill ZIP',serverUrl:'Server URL',schemaLabel:'OpenAPI schema',operations:'Available tools',invalidSpec:'Check your OpenAPI 3 schema and HTTPS server URL',pendingReview:'In review',fromMarket:'From market',localOnly:'Local',sharedResource:'Published',reviewConfirm:'Publish this version and its files to the public market for others to download?',contentLabel:'Content',pickFile:'Import file',reviewCheck:'Check review',badZip:'Select a ZIP of at most 2 MB'}
+export const resourceZh={...dependencyZh,...skillZh,marketTab:'市场',localTab:'本地',newResource:'创建',resourceName:'资源名称',resourceKey:'唯一标识',saveLocal:'保存到本地',uploadZip:'选择或拖入技能 ZIP',serverUrl:'服务地址',schemaLabel:'OpenAPI 描述',operations:'可用工具',invalidSpec:'请检查 OpenAPI 3 描述和 HTTPS 服务地址',pendingReview:'审核中',fromMarket:'市场拉取',localOnly:'本地创建',sharedResource:'已发布',reviewConfirm:'确认将此版本和包含的文件公开发布到资源市场？其他用户可以下载。',contentLabel:'内容',pickFile:'导入文件',reviewCheck:'更新审核状态',badZip:'请选择不超过 5 MiB 的 ZIP 文件'}
+export const resourceEn={...dependencyEn,...skillEn,marketTab:'Market',localTab:'Local',newResource:'Create ',resourceName:'Resource name',resourceKey:'Identifier',saveLocal:'Save locally',uploadZip:'Choose or drop a skill ZIP',serverUrl:'Server URL',schemaLabel:'OpenAPI schema',operations:'Available tools',invalidSpec:'Check your OpenAPI 3 schema and HTTPS server URL',pendingReview:'In review',fromMarket:'From market',localOnly:'Local',sharedResource:'Published',reviewConfirm:'Publish this version and its files to the public market for others to download?',contentLabel:'Content',pickFile:'Import file',reviewCheck:'Check review',badZip:'Select a ZIP of at most 5 MiB'}
 
 Object.assign(resourceZh,{exampleSpec:'使用示例',authSpec:'此工具需要认证，暂只支持免认证接口',rejectedResource:'已退回',withdrawnResource:'已下架',badFile:'请选择 2 MB 以内的 JSON 或 YAML 文件'})
 Object.assign(resourceEn,{exampleSpec:'Use example',authSpec:'This tool requires authentication. Only public endpoints are supported.',rejectedResource:'Rejected',withdrawnResource:'Withdrawn',badFile:'Choose JSON or YAML up to 2 MB'})
+
+Object.assign(resourceZh,browserZh)
+Object.assign(resourceEn,browserEn)
 
 const example = [
   'openapi: 3.0.3','info: {title: Search, version: 1.0.0}','servers:','  - url: https://example.com',
@@ -153,7 +161,7 @@ function operations(source) {
 function Creator({kind,title,t,close,done,initial}) {
   const row=initial.row
   const [name,setName]=useState(row?.name??''),[slug,setSlug]=useState(row?.slug??''),[description,describe]=useState(row?.description??'')
-  const [config,setConfig]=useState(()=>kind==='mcp'&&row?serverConfig(initial.source):{transport:'streamable-http',timeoutMs:30000,url:''})
+  const [config,setConfig]=useState(()=>kind==='mcp'&&row?serverConfig(initial.source):{transport:'streamable-http',timeoutMs:defaultMcpTimeoutMs,url:''})
   const [headers,setHeaders]=useState([]),[tools,setTools]=useState(null)
   const mcpBody=()=>JSON.stringify({mcpServers:{[slug||'preview']:config}})
   const [zip,setZip]=useState(''),[filename,setFile]=useState(''),[busy,wait]=useState(false),[error,report]=useState('')
@@ -169,7 +177,7 @@ function Creator({kind,title,t,close,done,initial}) {
     if(!file||busy)return
     wait(true);report('');setZip('');setFile('')
     try{
-      if(!/\.zip$/i.test(file.name)||file.size>2097152)throw Error(t('badZip'))
+      if(!/\.zip$/i.test(file.name)||!file.size||file.size>skillZipLimit)throw Error(t('badZip'))
       const bytes=await new Promise((resolve,reject)=>{
         const reader=new FileReader()
         reader.onload=()=>resolve(reader.result.split(',')[1])
@@ -233,19 +241,41 @@ function Creator({kind,title,t,close,done,initial}) {
   </Modal>
 }
 
-Object.assign(resourceZh,{filter_harness:'Harness 可用',skillInfo:'查看详情',nativeHint:'此处为只读预览。如需分享，请导入有权发布的技能 ZIP。',modelSkill:'可由模型调用',userOnly:'仅手动调用',importSkill:'导入技能包',paramName:'参数名称',paramType:'类型',paramDefault:'默认值',paramRequired:'必填',paramOptional:'可选',noParams:'无需输入参数',toolSearch:'搜索工具名称或说明',toolList:'工具列表',refreshTools:'刷新工具',lastTools:'上次连接',filter_all:'全部',filter_own:'我创建的',filter_downloaded:'市场下载',manageResource:'管理',noDescription:'暂无描述',protocol:'传输协议',seconds:'超时（秒）',testConnection:'测试连接',connected:'连接成功',authHeaders:'请求头',headerName:'请求头名称',headerValue:'请求头值',privateHeaders:'请求头值仅保存在本机，发布时不上传。SSE 和带认证的服务用于本地预览。',newVersion:'创建新版本',restoreResource:'切换版本',releaseHistory:'版本记录',withdrawResource:'撤回发布',replaceHeaders:'更换请求头',testSave:'测试并保存连接',activeVersion:'当前版本',noVersion:'此资源还没有历史版本',useLocal:'保存到本地后可在工作流中使用',confirmSwitch:'切换后引用此资源的本地工作流将使用该版本。'})
-Object.assign(resourceEn,{filter_harness:'Harness',skillInfo:'View details',nativeHint:'Read-only preview. To share, import a skill ZIP you have permission to publish.',modelSkill:'Model invocable',userOnly:'Manual only',importSkill:'Import skill ZIP',paramName:'Parameter',paramType:'Type',paramDefault:'Default',paramRequired:'Required',paramOptional:'Optional',noParams:'No input parameters',toolSearch:'Search tools',toolList:'Tools',refreshTools:'Refresh tools',lastTools:'Last connection',filter_all:'All',filter_own:'Created by me',filter_downloaded:'Downloads',manageResource:'Manage',noDescription:'No description',protocol:'Transport',seconds:'Timeout (seconds)',testConnection:'Test connection',connected:'Connected',authHeaders:'Headers',headerName:'Header name',headerValue:'Header value',privateHeaders:'Header values stay on this device. SSE and authenticated services are local only.',newVersion:'New version',restoreResource:'Switch version',releaseHistory:'Versions',withdrawResource:'Withdraw',replaceHeaders:'Replace headers',testSave:'Test and save connection',activeVersion:'Current',noVersion:'No earlier versions',useLocal:'Save locally to use in workflows',confirmSwitch:'Local workflows referencing this resource will use the selected version.'})
+Object.assign(resourceZh,{filter_harness:'Harness 可用',skillInfo:'查看详情',nativeHint:'此处为只读预览。如需分享，请导入有权发布的技能 ZIP。',modelSkill:'可由模型调用',userOnly:'仅手动调用',importSkill:'导入技能包',paramName:'参数名称',paramType:'类型',paramDefault:'默认值',paramRequired:'必填',paramOptional:'可选',noParams:'无需输入参数',toolSearch:'搜索工具名称或说明',toolList:'工具列表',refreshTools:'刷新工具',lastTools:'上次连接',filter_all:'全部',filter_own:'我创建的',filter_downloaded:'市场下载',manageResource:'管理',noDescription:'暂无描述',protocol:'传输协议',seconds:'超时（秒）',testConnection:'测试连接',connected:'连接成功',authHeaders:'请求头',headerName:'请求头名称',headerValue:'请求头值',privateHeaders:'请求头值仅保存在本机，发布时不上传。使用本机认证的服务仅供本地运行。',newVersion:'创建新版本',restoreResource:'切换版本',releaseHistory:'版本记录',withdrawResource:'撤回发布',replaceHeaders:'更换请求头',testSave:'测试并保存连接',activeVersion:'当前版本',noVersion:'此资源还没有历史版本',useLocal:'保存到本地后可在工作流中使用',confirmSwitch:'切换后引用此资源的本地工作流将使用该版本。'})
+Object.assign(resourceEn,{filter_harness:'Harness',skillInfo:'View details',nativeHint:'Read-only preview. To share, import a skill ZIP you have permission to publish.',modelSkill:'Model invocable',userOnly:'Manual only',importSkill:'Import skill ZIP',paramName:'Parameter',paramType:'Type',paramDefault:'Default',paramRequired:'Required',paramOptional:'Optional',noParams:'No input parameters',toolSearch:'Search tools',toolList:'Tools',refreshTools:'Refresh tools',lastTools:'Last connection',filter_all:'All',filter_own:'Created by me',filter_downloaded:'Downloads',manageResource:'Manage',noDescription:'No description',protocol:'Transport',seconds:'Timeout (seconds)',testConnection:'Test connection',connected:'Connected',authHeaders:'Headers',headerName:'Header name',headerValue:'Header value',privateHeaders:'Header values stay on this device. Connections with local credentials run on this device only.',newVersion:'New version',restoreResource:'Switch version',releaseHistory:'Versions',withdrawResource:'Withdraw',replaceHeaders:'Replace headers',testSave:'Test and save connection',activeVersion:'Current',noVersion:'No earlier versions',useLocal:'Save locally to use in workflows',confirmSwitch:'Local workflows referencing this resource will use the selected version.'})
 
-function serverConfig(source){
-  return {transport:'streamable-http',timeoutMs:30000,...Object.values(JSON.parse(source).mcpServers)[0]}
+Object.assign(resourceZh,{mcpSeconds:'单次调用超时（秒）',saveTimeout:'保存超时设置',defaultTimeout:'恢复默认',timeoutSaved:'已保存，下次本机运行生效',timeoutRange:'请输入 1–{max} 的整数',timeoutHint:'每次调用单独计时，默认 {default} 秒，可设 1–{max} 秒。',hostTimeout:'仅更改本机设置。此版本托管超时：{seconds} 秒。'})
+Object.assign(resourceEn,{mcpSeconds:'Timeout per call (seconds)',saveTimeout:'Save timeout',defaultTimeout:'Reset to default',timeoutSaved:'Saved for the next local run',timeoutRange:'Enter a whole number from 1 to {max}',timeoutHint:'Each call has its own timeout. Default: {default} seconds. Range: 1–{max} seconds.',hostTimeout:'Local override only. Hosted timeout for this version: {seconds} s.'})
+
+function serverConfig(source,row){
+  const server=Object.values(JSON.parse(source).mcpServers)[0]
+  return {transport:'streamable-http',...server,timeoutMs:mcpTimeoutMs(server,row)}
 }
 
 function Connection({row,t,config,setConfig,headers,setHeaders,content,tools,setTools}){
   const [busy,wait]=useState(false),[error,report]=useState('')
   const [replace,change]=useState(!row?.headerNames?.length)
+  const [savedTimeout,setSavedTimeout]=useState(config.timeoutMs)
+  const [saved,confirmSaved]=useState(false)
+  const seconds=config.timeoutMs/1000
+  const maxSeconds=maxMcpTimeoutMs/1000
+  const valid=Number.isInteger(seconds)&&seconds>=1&&seconds<=maxSeconds
+  const changed=row&&config.timeoutMs!==savedTimeout
   const platform=config.authentication==='platform'
+  const hostedSeconds=useMemo(()=>row?serverConfig(content).timeoutMs/1000:null,[row,content])
   const update=patch=>{setTools(null);setConfig({...config,...patch})}
   const edit=rows=>{setTools(null);setHeaders(rows)}
+  function changeTimeout(timeoutMs){
+    report('');confirmSaved(false)
+    setConfig({...config,timeoutMs})
+  }
+  async function saveTimeout(){
+    wait(true);report('')
+    try{
+      const value=await studio('saveMcpTimeout',{id:row.local,version:row.version,timeoutMs:config.timeoutMs})
+      setSavedTimeout(value);confirmSaved(true)
+    }catch(e){report(e.message)}finally{wait(false)}
+  }
   async function test(){
     wait(true);report('');setTools(null)
     try{setTools(await studio('mcpTest',{id:row?.local,content,headers:replace&&!platform?headers:undefined}))}
@@ -255,8 +285,18 @@ function Connection({row,t,config,setConfig,headers,setHeaders,content,tools,set
     <div className="zs-resource-pair">
       <label>{t('protocol')}<select disabled={!!row||busy} value={config.transport} onChange={e=>update({transport:e.target.value})}>
         <option value="streamable-http">Streamable HTTP</option><option value="sse">SSE</option></select></label>
-      <label>{t('seconds')}<input disabled={!!row||busy} required type="number" min={1} max={120} value={config.timeoutMs/1000||''} onChange={e=>update({timeoutMs:1000*Number(e.target.value)})}/></label>
+      <label>{t('mcpSeconds')}<input disabled={busy} required type="number" min={1} max={maxSeconds} step={1} aria-invalid={!valid}
+        value={seconds||''} onChange={e=>changeTimeout(1000*Number(e.target.value))}/></label>
     </div>
+    <div className="zs-row">
+      {valid?<small role="status">{saved?t('timeoutSaved'):t('timeoutHint').replace('{default}',defaultMcpTimeoutMs/1000).replace('{max}',maxSeconds)}</small>:
+        <small role="alert">{t('timeoutRange').replace('{max}',maxSeconds)}</small>}
+      <div className="zs-row">
+        {config.timeoutMs!==defaultMcpTimeoutMs&&<button type="button" disabled={busy} onClick={()=>changeTimeout(defaultMcpTimeoutMs)}>{t('defaultTimeout')}</button>}
+        {row&&<button type="button" disabled={busy||!changed||!valid} onClick={saveTimeout}>{t('saveTimeout')}</button>}
+      </div>
+    </div>
+    {row&&<small>{t('hostTimeout').replace('{seconds}',hostedSeconds)}</small>}
     <label>{t('serverUrl')}<input type="url" disabled={!!row||busy} required value={config.url} onChange={e=>update({url:e.target.value})} placeholder="https://example.com/mcp"/></label>
     {!platform&&<>
       <div className="zs-row"><strong>{t('authHeaders')}</strong>
@@ -269,7 +309,7 @@ function Connection({row,t,config,setConfig,headers,setHeaders,content,tools,set
       </div>)}
       <small>{t('privateHeaders')}</small>
     </>}
-    <div className="zs-row"><button type="button" onClick={test} disabled={busy||!config.url}>{t(busy?'loadingData':row?'testSave':'testConnection')}</button>
+    <div className="zs-row"><button type="button" onClick={test} disabled={busy||!config.url||!valid||changed}>{t(row&&!platform?'testSave':'testConnection')}</button>
       {tools&&<strong>{t('connected')} · {t('operations')} {tools.length}</strong>}</div>
     {error&&<p role="alert">{error}</p>}
     {tools&&<ToolList tools={tools} t={t}/>}
@@ -285,7 +325,7 @@ function ResourceDetail({row,t,close,next,share}){
   useEffect(()=>{
     const fields={id:row.local}
     Promise.all(['resourceHistory','resource','resourceSource','resourceTools','localReferences'].map(k=>studio(k,fields))).then(([history,content,source,cached,refs])=>{
-      const config=row.kind==='mcp'?serverConfig(content):null
+      const config=row.kind==='mcp'?serverConfig(content,row):null
       set({history,content,source,config,cached,refs})
     }).catch(e=>report(e.message))
   },[row.local])
@@ -310,9 +350,9 @@ function ResourceDetail({row,t,close,next,share}){
       {error&&<p role="alert">{error}</p>}
       {data&&<>
         <p className="zs-life-info">{data.refs.length?t('activeRefs')+' · '+data.refs.join('、'):t('noneUsing')}</p>
-        {!tools&&data.cached&&<ToolList tools={data.cached} t={t} cached/>}
-        {data.config?<Connection {...{row,t,headers,setHeaders,tools,setTools}} content={data.content} config={data.config}/>:
+        {data.config?<Connection {...{row,t,headers,setHeaders,tools,setTools}} content={data.content} config={data.config} setConfig={config=>set(old=>({...old,config}))}/>:
           <ResourcePreview data={data} kind={row.kind} local={row.local} t={t}/>}
+        {!tools&&data.cached&&<ToolList tools={data.cached} t={t} cached/>}
         <div className="zs-row"><strong>{t('releaseHistory')}</strong>
           {row.own&&row.id&&<button disabled={busy} onClick={()=>act('reviewStatus')}>{t('reviewCheck')}</button>}
           {row.own&&['pending','published'].includes(row.state)&&<button disabled={busy} onClick={()=>act('withdrawResource')}>{t('withdrawResource')}</button>}</div>
@@ -332,7 +372,7 @@ export function ResourcePreview({data,kind,t,marketId,local}){
     try{spec=JSON.parse(data.content)}catch{return <p role="alert">{t('invalidSpec')}</p>}
     if(kind==='mcp')return <>{Object.entries(spec.mcpServers??{}).map(([name,item])=>
       <div key={name} className="zs-connection"><strong>{name}</strong><small>{item.transport==='sse'?'SSE':'Streamable HTTP'}</small>
-        <code>{item.url}</code><small>{t('useLocal')}</small></div>)}</>
+        <code>{item.url}</code><small>{t('mcpSeconds')} · {mcpTimeoutMs(item)/1000}</small><small>{t('useLocal')}</small></div>)}</>
     const fields=Object.entries(spec.input_schema?.properties??{})
     return <section className="zs-connection">
       <strong>{spec.request?.method} · {spec.name}</strong><code>{spec.request?.url}</code>
@@ -342,7 +382,12 @@ export function ResourcePreview({data,kind,t,marketId,local}){
       <details><summary>{t('contentLabel')}</summary><pre>{JSON.stringify(spec,null,2)}</pre></details>
     </section>
   }
-  return <><strong>{t('contentLabel')}</strong><pre>{data.content}</pre></>
+  return <>
+    {kind==='workflow'&&data.capabilities?.includes('local_browser')&&<p>{t('dependencyBrowser')}</p>}
+    {kind==='workflow'&&data.capabilities?.includes('human_review')&&<p>{t('dependencyReviewTemplate')}</p>}
+    {kind==='workflow'&&data.capabilities?.includes('hostable')&&<p>{t('hostable')}</p>}
+    <strong>{t('contentLabel')}</strong><pre>{data.content}</pre>
+  </>
 }
 
 function ToolList({tools,t,cached}){

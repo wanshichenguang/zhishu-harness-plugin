@@ -26,11 +26,33 @@
 .zs-debug .zs-row { justify-content:space-between; margin-bottom:12px }
 .zs-debug>.zs-row>strong {margin-right:auto}
 .zs-main .zs-studio .zs-debug[data-expanded=true] {position:absolute;inset:0;z-index:30;width:100%;max-width:none;border:0;background:var(--zs-paper)}
-.zs-main .zs-studio.zs-local-app>.zs-debug {margin:0 auto;flex:1;width:min(100%,920px);border:0;color:inherit;background:transparent}
+.zs-local-body {display:flex;position:relative;min-height:0;flex:1;isolation:isolate}
+.zs-main .zs-local-app .zs-local-body>.zs-debug {position:static;z-index:0;margin:0 auto;flex:1;max-width:920px;min-width:0;border:0;color:inherit;background:transparent}
+.zs-local-history {display:flex;flex-direction:column;flex:none;width:clamp(212px,19%,276px);padding:14px 12px;gap:12px;background:color-mix(in srgb,var(--zs-paper) 97%,currentColor);border-right:1px solid var(--zs-line)}
+.zs-local-history header,.zs-local-history button {display:flex;align-items:center;gap:8px}
+.zs-local-history header {justify-content:space-between;padding-left:8px}
+.zs-local-history button {cursor:pointer;border:0;padding:8px;background:transparent;font:inherit;color:inherit;border-radius:7px;text-align:left}
+.zs-local-history button:hover:not(:disabled) {background:var(--zs-soft)}
+.zs-local-history button:disabled {cursor:default}
+.zs-local-history button[aria-current=true] {background:var(--zs-tint);color:var(--zs-accent);font-weight:600}
+.zs-local-history .zs-compose-chat {justify-content:center;border:1px solid var(--zs-line);background:var(--zs-paper)}
+.zs-local-history nav {min-height:0;overflow:auto;overscroll-behavior:contain}
+.zs-local-history section {margin-bottom:12px}
+.zs-local-history section>small,.zs-local-history nav p {display:block;color:var(--zs-muted);padding:5px 8px;overflow-wrap:anywhere}
+.zs-local-history nav button {width:100%;font-size:13px}
+.zs-local-history nav span {flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.zs-local-history nav button small {color:var(--zs-muted);font-variant-numeric:tabular-nums}
+.zs-local-history nav button small[data-state=running] {color:var(--zs-accent)}
+.zs-local-history .zs-chat-more {color:var(--zs-accent);font-size:12px}
+.zs-history-shade {display:none}
+.zs-main .zs-local-body .zs-earlier {display:flex;margin:0 auto 18px;color:var(--zs-accent)}
+@container zs (max-width:720px) {
+  .zs-local-history {position:absolute;z-index:2;inset:0 auto 0 0;width:min(84%,280px);background:var(--zs-paper)}
+  .zs-history-shade {display:block;position:absolute;inset:0;z-index:1;background:#14243733;border:0}
+}
 .zs-local-app .zs-bar strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .zs-placement {padding:10px 14px;text-align:center;color:var(--zs-muted)}
 .zs-local-app .zs-placement {display:block}
-.zs-main .zs-workflow-card>.zs-local-launch {align-self:stretch;margin:0 14px 14px;color:var(--zs-accent);background:var(--zs-tint);border:0}
 .zs-debug[data-expanded=true] .zs-composer {width:min(920px,calc(100% - 28px));margin-inline:auto}
 .zs-debug[data-expanded=true] .zs-transcript>* {max-width:920px;margin-inline:auto}
 .zs-debug .zs-trace {overflow-wrap:anywhere}

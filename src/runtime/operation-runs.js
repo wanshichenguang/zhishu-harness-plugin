@@ -51,8 +51,14 @@ async function filesForRun(input,readFiles){
   return files
 }
 
+// A missing review event is not evidence that the user has nothing to review.
+function reviewProgress(count){
+  if(!Number.isSafeInteger(count)||count<0)return {}
+  return {pending_review_count:count,needs_interaction:count>0}
+}
+
 async function waitLocal(run,wait,signal){
-  if(!active(run.result.state)||!wait)return
+  if(!active(run.result.state)||run.approvals.size||!wait)return
   await new Promise((resolve,reject)=>{
     const end=()=>{
       clearTimeout(timer)
@@ -61,7 +67,7 @@ async function waitLocal(run,wait,signal){
       resolve()
     }
     const abort=()=>{reject(signal.reason);end()}
-    const changed=()=>{if(!active(run.result.state))end()}
+    const changed=()=>{if(!active(run.result.state)||run.approvals.size)end()}
     const timer=setTimeout(end,wait)
     run.listeners.add(changed)
     signal.addEventListener('abort',abort,{once:true})
@@ -73,9 +79,14 @@ async function remoteTrace(path,request,signal,wait,detail){
   const deadline=AbortSignal.timeout(wait)
   const combined=AbortSignal.any([signal,deadline])
   const steps=new Map()
-  let status,bytes=0
+  let status,pending,bytes=0,interrupted=false
   const parser=createParser({onEvent({event,data}){
     if(event==='status'){status=JSON.parse(data);return}
+    if(event==='review'){
+      const count=JSON.parse(data).pending
+      if(Number.isSafeInteger(count)&&count>=0)pending=count
+      return
+    }
     if(!detail||event!=='workflow')return
     const item=JSON.parse(data)
     const payload=item.data?.event??item.data
@@ -92,16 +103,18 @@ async function remoteTrace(path,request,signal,wait,detail){
       bytes+=text.length
       if(bytes>16000000)throw Error('事件记录过大，请按运行 ID 在运行日志查看')
       parser.feed(text)
+      if(pending>0){interrupted=true;break}
     }
   }catch(e){
     signal.throwIfAborted()
     if(!deadline.aborted)throw e
   }
   if(!status||active(status.state))status=await request(path,'GET',null,signal)
-  return {...status,...(detail&&{steps:[...steps.values()],trace_incomplete:deadline.aborted})}
+  if(pending!==undefined&&(status.state!=='running'||status.cancel_requested))pending=0
+  return {...status,...reviewProgress(pending),...(detail&&{steps:[...steps.values()],trace_incomplete:deadline.aborted||interrupted})}
 }
 
-export async function runOperation(input,{invoke,request,signal,readFiles,runs,approve}){
+export async function runOperation(input,{invoke,request,signal,readFiles,runs}){
   const id=uuid.parse(input.id)
   const hosted=z.enum(['local','hosted']).default('local').parse(input.target)==='hosted'
   const path='/workflow-apps/'+id+'/runs'
@@ -136,7 +149,7 @@ export async function runOperation(input,{invoke,request,signal,readFiles,runs,a
     }else{
       if(input.previous_run_id)throw Error('本地续聊请传 history')
       runId=await invoke(version?'runVersion':'debug',{id,version,hash:local?.hash,inputs,files,history:input.history,node:input.node,pool:input.pool,
-        conversation:input.conversation_id},{approve})
+        conversation:input.conversation_id},{headless:true})
     }
   }
   runId=uuid.parse(runId)
@@ -164,7 +177,12 @@ export async function runOperation(input,{invoke,request,signal,readFiles,runs,a
     }
   }else{
     if(run)await waitLocal(run,wait,signal)
-    if(run&&active(run.result.state))return {run_id:runId,state:'running',version_id:run.hash}
+    if(run&&active(run.result.state)){
+      let pending=0
+      for(const {view} of run.approvals.values())pending+=view.rows.length
+      return {run_id:runId,state:run.result.state,version_id:run.hash,
+        ...(pending&&{conversation_id:run.summary?.().conversation_id}),...reviewProgress(pending)}
+    }
     result=await invoke('trace',{id,run:runId})
   }
   if(partialRun(result))result={...result,partial:true}
@@ -174,5 +192,6 @@ export async function runOperation(input,{invoke,request,signal,readFiles,runs,a
     return result
   }
   const {id:run_id,conversation_id,version_id,state,outputs,error,warning,questions,approvals,artifacts}=result
-  return {run_id,conversation_id,version_id,state,outputs,error,warning,questions,approvals,artifacts,...(result.partial&&{partial:true})}
+  return {run_id,conversation_id,version_id,state,outputs,error,warning,questions,approvals,artifacts,
+    ...reviewProgress(result.pending_review_count),...(result.partial&&{partial:true})}
 }

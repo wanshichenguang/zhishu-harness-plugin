@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Workflow, Database, LayoutGrid, Blocks, CircleUserRound, Mail, LockKeyhole, Eye, EyeOff, ArrowRight, RefreshCw, LogOut, Server, Cpu, Clock3, CalendarDays } from 'lucide-react'
+import { Workflow, Database, LayoutGrid, Blocks, Monitor, CircleUserRound, Mail, LockKeyhole, Eye, EyeOff, ArrowRight, RefreshCw, LogOut, Server, Cpu, Clock3, CalendarDays } from 'lucide-react'
 import { KnowledgePage } from './knowledge/KnowledgePage.tsx'
 import * as knowledge from './knowledge/knowledge-locales.ts'
 import { CurrentSession, studio } from './requests.js'
@@ -7,8 +7,9 @@ import { Business, Usage, businessZh, businessEn, knowledgeProps } from './busin
 import './style.css'
 import * as editorCopy from './editor/locales.ts'
 import { studioEn, studioZh } from './studio.jsx'
+import { BrowserHistory, browserHistoryZh, browserHistoryEn } from './browser-history.jsx'
 const id = 'zhishu-platform'
-const zh = { ...businessZh, ...studioZh,
+const zh = { ...businessZh, ...studioZh, ...browserHistoryZh,
   welcome: '登录智枢平台', emailHint: '请输入邮箱地址', passwordHint: '请输入密码', reveal: '显示密码', conceal: '隐藏密码',
   connected:'已连接', accountTitle:'账号与用量', serverLabel:'平台地址',
   account: '平台账号', email: '邮箱', password: '密码', signIn: '登录智枢', signOut: '退出登录',
@@ -17,7 +18,7 @@ const zh = { ...businessZh, ...studioZh,
   reserved: '预占', remaining: '剩余', used: '已用', limit: '上限', models: '可用模型', none: '暂无数据',
   title: '智枢', workflow: '工作流', knowledge: '知识库',
 }
-const en = { ...businessEn, ...studioEn,
+const en = { ...businessEn, ...studioEn, ...browserHistoryEn,
   welcome:'Sign in to Zhishu', emailHint:'Email address', passwordHint:'Password', reveal:'Show password', conceal:'Hide password',
   connected:'Connected', accountTitle:'Account and usage', serverLabel:'Server',
   account: 'Platform account', email: 'Email', password: 'Password', signIn: 'Sign in to Zhishu', signOut: 'Sign out',
@@ -33,7 +34,7 @@ const Mark = ({size=18}) => <svg aria-hidden="true" width={size} height={size} v
   <path d="M8 10.5h12l-12 11h12" stroke="white" strokeWidth="3.3" strokeLinejoin="round" strokeLinecap="round"/>
   <path d="m23 13 1.3 3.2L27.5 18l-3.2 1.3L23 23l-1.4-3.7-3.1-1.3 3.1-1.8Z" fill="#a8f5ff"/>
 </svg>
-const tabs = { workflow:Workflow, knowledge:Database, gallery:LayoutGrid, market:Blocks, account:CircleUserRound }
+const tabs = { workflow:Workflow, knowledge:Database, gallery:LayoutGrid, market:Blocks, browserHistory:Monitor, account:CircleUserRound }
 
 export const inject = ['slots', 'locale','sessions','remote','remote.skills']
 export function apply(ctx) {
@@ -178,6 +179,7 @@ export function apply(ctx) {
           </div>
           <Usage key={account.user.email} t={t}/>
         </section> : tab === 'knowledge' ? <div className="zs-content"><KnowledgePage {...knowledgeProps} t={kt}/></div> :
+        tab === 'browserHistory' ? <BrowserHistory t={t}/> :
         <CurrentSession.Provider value={currentSession}>
           <Business harnessSkills={harnessSkills} key={tab} tab={tab} t={t} editorT={editorT} running={running} setRunning={setRunning}/>
         </CurrentSession.Provider>}
