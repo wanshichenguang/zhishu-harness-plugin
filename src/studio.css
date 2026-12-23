@@ -27,7 +27,8 @@
 .zs-debug>.zs-row>strong {margin-right:auto}
 .zs-main .zs-studio .zs-debug[data-expanded=true] {position:absolute;inset:0;z-index:30;width:100%;max-width:none;border:0;background:var(--zs-paper)}
 .zs-local-body {display:flex;position:relative;min-height:0;flex:1;isolation:isolate}
-.zs-main .zs-local-app .zs-local-body>.zs-debug {position:static;z-index:0;margin:0 auto;flex:1;max-width:920px;min-width:0;border:0;color:inherit;background:transparent}
+.zs-main .zs-local-app .zs-local-body>.zs-debug {position:static;z-index:0;margin:0 auto;flex:1;min-width:0;border:0;color:inherit;background:transparent}
+.zs-local-body>.zs-debug:not(:has(.zs-chat)) {max-width:920px}
 .zs-local-history {display:flex;flex-direction:column;flex:none;width:clamp(212px,19%,276px);padding:14px 12px;gap:12px;background:color-mix(in srgb,var(--zs-paper) 97%,currentColor);border-right:1px solid var(--zs-line)}
 .zs-local-history header,.zs-local-history button {display:flex;align-items:center;gap:8px}
 .zs-local-history header {justify-content:space-between;padding-left:8px}
@@ -53,8 +54,6 @@
 .zs-local-app .zs-bar strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .zs-placement {padding:10px 14px;text-align:center;color:var(--zs-muted)}
 .zs-local-app .zs-placement {display:block}
-.zs-debug[data-expanded=true] .zs-composer {width:min(920px,calc(100% - 28px));margin-inline:auto}
-.zs-debug[data-expanded=true] .zs-transcript>* {max-width:920px;margin-inline:auto}
 .zs-debug .zs-trace {overflow-wrap:anywhere}
 .zs-trace { margin-top:10px; border-bottom:1px solid var(--zs-line); padding-block:8px }
 .zs-trace summary { cursor:pointer }

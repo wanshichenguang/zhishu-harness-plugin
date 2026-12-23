@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ImagePlus, Paperclip, RotateCcw, Square, X, Settings2, CheckCircle2, LoaderCircle, CircleAlert, CircleStop, ChevronRight } from 'lucide-react'
 import { followLiveContent } from './workflow-chat-shared.ts'
-import { ToolActivity, duration, toolTitle } from './tool-activity.jsx'
+import { ToolActivity, StepCalls, duration, hasAgentActivity, toolTitle } from './tool-activity.jsx'
 import { toolSummary } from './tool-display.js'
 import { browserActionsZh, browserActionsEn } from './browser-actions.js'
 import { Elapsed, StepTimeline, timelineZh, timelineEn } from './step-timeline.jsx'
@@ -9,6 +9,7 @@ import { MarkdownText } from './controls.jsx'
 import { Evidence } from './Evidence.jsx'
 import { Artifacts, artifactEn, artifactZh } from './artifacts.jsx'
 import { fileTypes, isFileInput, readUploads } from './editor/previewUploads.ts'
+import visitorAvatar from './visitor-avatar.png'
 import './chat.css'
 
 export const chatZh = {
@@ -103,11 +104,12 @@ function Activity({item,t}) {
 }
 
 /** The collapsed step always shows the live phase, even before a node has outputs. */
-export function Trace({row,t}) {
+export function Trace({row,t,run}) {
   const active=row.state==='running'
   const Icon=active?LoaderCircle:row.state==='succeeded'?CheckCircle2:row.state==='cancelled'?CircleStop:CircleAlert
   const latest=row.activity.at(-1)
   const [open,setOpen]=useState(false)
+  const fixed=open && !hasAgentActivity(row) && row.activity.some(item=>item.phase==='callingTool')
   return <details className="zs-trace" data-state={row.state} onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>
       <Icon size={16}/><strong title={row.node_title}>{row.node_title}
@@ -118,14 +120,14 @@ export function Trace({row,t}) {
     </summary>
     {open && <div className="zs-trace-details">
       {row.error && <span className="zs-trace-error">{row.error}</span>}
-      {row.activity.map((item,i)=><Activity item={item} key={i} t={t}/>)}
+      {fixed ? <StepCalls row={row} run={run} t={t}/> : row.activity.map((item,i)=><Activity item={item} key={i} t={t}/>)}
       {active && !latest && <span>{t('running')}</span>}
       {row.node_run_result && <><strong>{t('nodeResult')}</strong><pre>{JSON.stringify(row.node_run_result,null,2)}</pre></>}
     </div>}
   </details>
 }
 
-function Reply({ turn, t, trace }) {
+function Reply({ turn, t, identity }) {
   const [zoom,setZoom]=useState(null)
   const [selected,select]=useState(null)
   const text=turn.text || ''
@@ -137,9 +139,14 @@ function Reply({ turn, t, trace }) {
     }
   }
   const steps=turn.traces ?? []
-  return <div onClick={event=>{if(event.target.tagName==='IMG')setZoom(event.target.src)}}>
-    <div className="zs-question"><Pictures files={turn.files} t={t}/>{turn.query}</div>
-    <StepTimeline steps={steps} state={turn.state} waiting={turn.waiting} t={t} trace={trace}/>
+  return <div onClick={event=>{if(event.target.matches('img:not(.zs-app-icon,.zs-visitor)'))setZoom(event.target.src)}}>
+    <div className="zs-user">
+      <div className="zs-question"><Pictures files={turn.files} t={t}/>{turn.query}</div>
+      <img className="zs-visitor" src={visitorAvatar} width={32} height={32} alt=""/>
+    </div>
+    <b className="zs-turn-identity">{identity}</b>
+    <StepTimeline steps={steps} state={turn.state} waiting={turn.waiting} t={t}
+      trace={row=><Trace key={row.id} row={row} t={t} run={turn.runId}/>}/>
     <ToolActivity steps={steps} run={turn.runId} t={t} active={turn.state==='running'}/>
     {parts.map((part,i)=>part.startsWith('<think>')?
       <details className="zs-steps" key={i} open={!part.endsWith('</think>') && turn.state==='running'}>
@@ -157,7 +164,7 @@ function Reply({ turn, t, trace }) {
   </div>
 }
 
-export function Chat({ t, et, chat, current, fields, policy, active, busy, send, stop, reset, trace, children, intro, error, maxLength, earlier }) {
+export function Chat({ t, et, chat, current, fields, policy, active, busy, send, stop, reset, children, intro, identity, error, maxLength, earlier }) {
   const transcript = useRef(null), picker = useRef(null), box = useRef(null)
   const [issue, report] = useState('')
   const [reading, load] = useState(false)
@@ -231,7 +238,7 @@ export function Chat({ t, et, chat, current, fields, policy, active, busy, send,
       }}>{t('earlierTurns')}</button>}
       {!chat.turns.length && intro}
       {chat.turns.map((turn,index)=><article key={turn.id}>
-        <Reply t={t} trace={trace} turn={index===chat.turns.length-1 ? {...turn,...current}:turn}/>
+        <Reply t={t} identity={identity} turn={index===chat.turns.length-1 ? {...turn,...current}:turn}/>
       </article>)}
       {children}
       </div>

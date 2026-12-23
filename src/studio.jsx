@@ -24,10 +24,10 @@ import { isFileInput, pictureTypes, readUploads } from './editor/previewUploads.
 import { Artifacts } from './artifacts.jsx'
 import { appIcon, ICON_EMOJIS, ICON_BACKGROUNDS } from './app-icon.js'
 
-export function AppIcon({ value, size = 38 }) {
+export function AppIcon({ value, size = 38, fontSize = Math.round(size*.55) }) {
   const [broken, setBroken] = useState('')
   const icon = appIcon(value)
-  const style = { width:size, height:size, fontSize:Math.round(size*.55) }
+  const style = { width:size, height:size, fontSize }
   if (icon.type === 'image' && broken !== icon.value) return <img className="zs-app-icon" style={style} src={icon.value}
     alt="" referrerPolicy="no-referrer" loading="lazy" onError={()=>setBroken(icon.value)}/>
   const shown = icon.type === 'emoji' ? icon : appIcon()
@@ -196,7 +196,7 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,local,onLaunch,newC
   },[progress.events,progress.state,progress.error,progress.finishedAt,doc.workflow.graph,query])
   const traces=useMemo(()=>progress.byNode?baseTraces.map(row=>progress.byNode.has(row.id)
     ?{...row,agentRounds:progress.byNode.get(row.id)}:row):baseTraces,[baseTraces,progress.byNode])
-  const trace=row=><Trace key={row.id} row={row} t={t}/>
+  const trace=row=><Trace key={row.id} row={row} t={t} run={progress.runId}/>
   const fields = (doc.workflow.graph.nodes.find(node => node.data.type === 'start')?.data.variables ?? []).filter(field=>!field.hide)
   const stream = progress.stream??''
   const current = progress.runId ? { traces, state:progress.state, text:outputText(progress.outputs) || stream, evidence:progress.evidence,
@@ -210,7 +210,8 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,local,onLaunch,newC
     update({events:[]});setQuery(page?.items.at(-1)?.query??'');report('');chat.restore(page,keepDraft)
     follow(activeRun(page))
   }
-  const view=isChat ? <Chat key={chat.session} chat={chat} t={t} et={et} fields={fields} current={current} trace={trace}
+  const view=isChat ? <Chat key={chat.session} chat={chat} t={t} et={et} fields={fields} current={current}
+      identity={<><AppIcon value={doc.app} size={28} fontSize={19}/>{doc.app.name}</>}
       policy={policy} active={!!run} busy={busy} send={submit}
       reset={newChat??restore}
       earlier={()=>action(async()=>chat.prepend(await studio('localTurns',{id,conversation:chat.session,before:chat.before})))}
@@ -234,7 +235,7 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,local,onLaunch,newC
     {progress.state && <p role="status">{t(progress.state)}</p>}
     {approvals}
     <StepTimeline steps={traces} state={progress.state} waiting={current.waiting} t={t} trace={trace}/>
-    {traces.some(row=>row.agentRounds?.length) && <ToolActivity key={progress.runId} steps={traces} active={!!run} run={progress.runId} t={t}/>}
+    <ToolActivity key={progress.runId} steps={traces} active={!!run} run={progress.runId} t={t}/>
     {progress.error && <div role="alert">{progress.error}</div>}
     {progress.warning && <div role="alert">{progress.warning}</div>}
     {progress.outputs ? <MarkdownText text={progress.outputs.answer ?? JSON.stringify(progress.outputs, null, 2)}/> :

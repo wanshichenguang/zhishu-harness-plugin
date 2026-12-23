@@ -1,9 +1,9 @@
 /** A compact run summary and a searchable, windowed execution list. */
 import {useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {useVirtualizer} from '@tanstack/react-virtual'
-import {CheckCircle2,ChevronRight,CircleAlert,CircleStop,LoaderCircle,Search,ListFilter} from 'lucide-react'
+import {Check,ChevronRight,CircleAlert,CircleStop,LoaderCircle,Search,ListFilter} from 'lucide-react'
 import {Modal} from './controls.jsx'
-import {duration,Elapsed} from './tool-activity.jsx'
+import {duration,Elapsed,useDisclosure} from './tool-activity.jsx'
 import './step-timeline.css'
 
 export {Elapsed}
@@ -121,12 +121,13 @@ function StepBrowser({model,t,trace,initial,close}){
 export function StepTimeline({steps,state,waiting,t,trace}){
   const model=useMemo(()=>summarize(steps),[steps])
   const [filter,show]=useState(null)
+  const panel=useDisclosure(state==='running'||state==='failed')
   if(!steps.length)return null
-  const Icon=state==='succeeded'?CheckCircle2:state==='failed'?CircleAlert:state==='cancelled'?CircleStop:LoaderCircle
+  const Icon=state==='succeeded'?Check:state==='failed'?CircleAlert:state==='cancelled'?CircleStop:LoaderCircle
   const hidden=steps.length-model.recent.length
   const large=steps.length>previewSize || hidden>0
   return <>
-    <details className="zs-steps zs-timeline" open={state==='running'||state==='failed'}>
+    <details className="zs-steps zs-timeline" data-state={state} {...panel}>
       <summary><Icon size={15}/><strong>{t('steps')} · {steps.length}</strong>
         {waiting>0 && state==='running' && <span>{t('awaitingApproval')}</span>}
         {model.counts.failed>0&&<span className="zs-step-issue">{t(model.handled?'stepIssues':'stepFailures')} {model.counts.failed}</span>}

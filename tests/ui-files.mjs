@@ -8,6 +8,7 @@ import { unzipSync, zipSync } from 'fflate'
 import { checkLargeWorkflow } from './ui-large.mjs'
 
 const compiled = await build({
+  loader: { '.png': 'dataurl' },
   stdin: { resolveDir:process.cwd(), loader:'jsx', contents:[
     'import {createRoot} from "react-dom/client"',
     'import {LocalWorkflows, studioZh} from "./src/studio.jsx"',
@@ -63,7 +64,7 @@ const graph = {
   })),
   edges:[['start','agent'],['agent','answer']].map(([source,target])=>({id:source,type:'custom',source,target,sourceHandle:'source',targetHandle:'target'})),
 }
-const draft = {id:'qa',name:'报表助手',document:{kind:'app',version:'0.7.0',app:{name:'报表助手',mode:'advanced-chat'},
+const draft = {id:'qa',name:'测试发布agent',document:{kind:'app',version:'0.7.0',app:{name:'测试发布agent',mode:'advanced-chat'},
   workflow:{graph,environment_variables:[],conversation_variables:[],features:{file_upload:{enabled:true}}}}}
 const result = {state:'succeeded',events:[],outputs:{answer:'报告生成完毕。'},artifacts:files}
 let published='latest'
@@ -74,6 +75,21 @@ const running={state:'running',events:[
   {name:'NodeActivity',data:{id:'second',phase:'callingTool',round:2,limit:20,tool:'read_file'}},
 ]}
 const record = {id:'r1',conversation_id:'test',created_at:123,question:'生成月报',state:'succeeded',answer:result.outputs.answer}
+const greeting={id:'greeting',query:'你好',text:'你好！有什么可以帮你的吗？',state:'succeeded',traces:[
+  {id:'start',node_title:'开始',state:'succeeded',activity:[],start:1000,elapsed:1},
+  {id:'agent',node_title:'Agent',state:'succeeded',activity:[],start:1001,elapsed:1298,
+    agentRounds:[{attempt:1,round:1,started:1001,elapsed:1298,callIndices:[]}]},
+  {id:'answer',node_title:'回复',state:'succeeded',activity:[],start:2299,elapsed:1},
+]}
+const browserStep={id:'scan',node_id:'scan',node_title:'固定读取报表'}
+const fixedActions=[
+  {id:'scan',phase:'callingTool',tool:'浏览器',kind:'zhishu_browser.read',callIndex:99,hint:'1/1 · main · .report'},
+  {id:'scan',phase:'toolDone',tool:'浏览器',kind:'zhishu_browser.read',elapsed:31},
+]
+const reports={id:'old-run',runId:'old-run',query:'汇总本月报表',text:'上次共处理 6 份报表。',state:'succeeded',traces:[
+  {...browserStep,state:'succeeded',start:1000,elapsed:31,activity:fixedActions},
+  {id:'data',node_title:'报表',state:'succeeded',start:1031,elapsed:10,activity:[],node_run_result:{outputs:{steps:[{name:'指标'}]}}},
+]}
 const reportPath = 'outputs/第一轮/汇总 #1.xlsx'
 const liveCall={name:'zhishu_browser',arguments:{action:'read',page:'main',selector:'.report'}}
 let liveLog,backgroundChat
@@ -102,6 +118,7 @@ await page.route('https://test.local/**', async route=>{
     }]}})
     if(body.action==='toolCall'&&body.run===liveLog.row.id)return route.fulfill({json:{...liveCall,result:{text:'匹配到三条报价'}}})
   }
+  if(body.action==='toolCall'&&body.run==='old-run')return route.fulfill({json:{...liveCall,result:{page:'main',field:'report',value:'本月报表 6 份'}}})
   if(body.action==='toolCall')return route.fulfill({json:liveCall})
   if(body.action==='browserSetup'&&connection.state==='unconfigured')connection.state='waiting'
   if(body.action==='browserStatus'||body.action==='browserSetup')return route.fulfill({json:connection})
@@ -123,10 +140,11 @@ await page.route('https://test.local/**', async route=>{
     ],drafts:[draft,{id:'report',name:'生成图表'}]},
     openLocal:body.known===published?{version:published}:{...draft,version:published},runVersion:'local',open:draft,
     localChats:{items:[
+      {id:'greeting',title:greeting.query,updated:Date.now()},
       {id:'old-chat',title:'汇总本月报表',updated:Date.now()},
       {id:'previous',title:'查看季度收入趋势',updated:Date.now()-86400000},
     ]},
-    localTurns:{id:body.conversation,items:[{id:'old-run',query:'汇总本月报表',text:'上次共处理 6 份报表。',state:'succeeded'}]},
+    localTurns:{id:body.conversation,items:[body.conversation==='greeting'?greeting:reports]},
     plugins:[],debug:'r'+requests.filter(item=>item.action==='debug').length,
     artifact:{id:body.file,data},logs:{items:[record]},trace:{...record,...result},revealArtifact:{directory:'output'},
   }[body.action] ?? {items:[],rerank_models:[]}})
@@ -171,6 +189,12 @@ try {
   await composer.getByRole('button',{name:'发送'}).click()
   const delivery = page.locator('.zs-transcript .zs-delivery').first()
   await delivery.locator('img').waitFor()
+  assert((await page.locator('.zs-turn-identity').innerText()).includes(draft.name))
+  await page.locator('.zs-user .zs-visitor').click()
+  assert.equal(await page.locator('dialog.zs-zoom[open]').count(),0)
+  await page.locator('.zs-question img').click()
+  await page.locator('dialog.zs-zoom[open]').waitFor()
+  await page.keyboard.press('Escape')
   const debug = requests.find(item=>item.action==='debug')
   assert.deepEqual(debug.files.map(file=>file.variable),['sys_files','doc','other','other'])
   assert.deepEqual(debug.inputs,{'sys.query':'请查看附件'})
@@ -454,9 +478,44 @@ try {
   await page.locator('.zs-local-app[data-version=latest]').waitFor()
   assert.equal(await page.locator('.zs-local-app .zs-bar select').count(),0)
   const history=page.getByRole('complementary',{name:'对话历史'})
+  await history.getByRole('button',{name:/你好/}).click()
+  const turn=page.locator('.zs-local-app article')
+  await turn.getByText(greeting.text,{exact:true}).waitFor()
+  assert((await turn.locator('.zs-turn-identity').innerText()).includes(draft.name))
+  assert(await turn.locator('.zs-visitor').evaluate(img=>img.src.startsWith('data:image/png;base64,')&&img.naturalWidth>0))
+  assert.equal(await turn.locator('.zs-timeline>summary time').innerText(),'1.3 s')
+  await turn.locator('.zs-process>summary').getByText('1 轮',{exact:true}).waitFor()
+  await turn.locator('.zs-process>summary').getByText('0 次工具调用',{exact:true}).waitFor()
+  assert.equal(await turn.locator('details[open]').count(),0)
+  if(process.env.ZHISHU_SCREENSHOTS){
+    await page.setViewportSize({width:1440,height:820})
+    await page.locator('.zs-local-app .zs-options[open]>summary').click()
+    await page.mouse.move(1,1)
+    await page.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'local-run.png')})
+    await turn.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'local-turn.png')})
+    await page.setViewportSize({width:1280,height:875})
+  }
   await history.getByRole('button',{name:/汇总本月报表/}).click()
   await page.getByText('上次共处理 6 份报表。',{exact:true}).waitFor()
   assert.equal(requests.findLast(item=>item.action==='localTurns').version,undefined)
+  assert.equal(await turn.locator('.zs-process').count(),0,'neither fixed nodes nor arbitrary named output steps are model calls')
+  await turn.locator('.zs-timeline>summary').click()
+  await turn.getByText(browserStep.node_title,{exact:true}).click()
+  const fixed=turn.locator('.zs-step-calls .zs-call')
+  await fixed.getByText('读取内容',{exact:true}).waitFor()
+  assert.equal(requests.some(item=>item.action==='toolCall'&&item.run==='old-run'),false)
+  await fixed.locator('summary').click()
+  await fixed.locator('pre').filter({hasText:'.report'}).waitFor()
+  await fixed.locator('pre').filter({hasText:'本月报表 6 份'}).waitFor()
+  assert.deepEqual(requests.findLast(item=>item.action==='toolCall'),{action:'toolCall',run:'old-run',index:99})
+  if(process.env.ZHISHU_SCREENSHOTS){
+    await page.setViewportSize({width:1440,height:1000})
+    await page.locator('.zs-local-app .zs-options[open]>summary').click()
+    await page.mouse.move(1,1)
+    await turn.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'local-fixed-action.png')})
+    await page.setViewportSize({width:1280,height:875})
+  }
+  await turn.locator('.zs-timeline>summary').click()
   await page.locator('.zs-local-app .zs-write textarea').fill('继续汇总')
   published='updated-in-another-window'
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
@@ -549,6 +608,14 @@ try {
   await transcript.getByText('第三段结束',{exact:true}).waitFor()
   await pinned()
   await sendFrame({state:'running',events:[...running.events.slice(0,2),
+    {name:'NodeRunStartedEvent',time:running.events[2].time,data:browserStep},
+    ...fixedActions.map(data=>({name:'NodeActivity',data})),
+    {name:'NodeRunSucceededEvent',time:running.events[2].time+31,data:browserStep},
+  ]})
+  await localChat.getByText(browserStep.node_title,{exact:true}).click()
+  await localChat.locator('.zs-step-calls .zs-call').getByText('读取内容',{exact:true}).waitFor()
+  assert.equal(await localChat.locator('.zs-process').count(),0,'a browser-only stream has no model activity')
+  await sendFrame({state:'running',events:[
     {name:'NodeRunStartedEvent',time:running.events[2].time,data:parallel},running.events[2],...actions]})
   await localChat.locator('.zs-process[open]').getByText('python analyze_sales.py').waitFor()
   await sendFrame({state:'running',events:[
@@ -556,6 +623,7 @@ try {
   ]})
   const liveRow=localChat.locator('.zs-process .zs-call').filter({hasText:'读取内容'})
   await liveRow.waitFor()
+  await localChat.locator('.zs-process>summary').getByText('9 次工具调用',{exact:true}).waitFor()
   assert.equal(requests.some(item=>item.action==='toolCall'&&item.run==='local'),false)
   await liveRow.locator('summary').click()
   await liveRow.getByText('正在等待工具返回…').waitFor()
@@ -583,10 +651,15 @@ try {
   ]})
   await localChat.locator('.zs-trace [data-phase=waitingModel]').waitFor()
   assert.equal(await processPanel.evaluate(el=>el.open),false,'do not reopen a manually collapsed process')
+  const stepPanel=localChat.locator('.zs-timeline')
+  await stepPanel.locator(':scope > summary').click()
+  await stepPanel.locator(':scope > summary').click()
   await sendFrame({state:'succeeded',outputs:{answer:'已核对 3 个月的销售数据，并生成了 **销售分析报告.md**。'},events:[
     {name:'NodeRunSucceededEvent',time:Date.now(),data:{...checkRow,node_run_result:{outputs:{}}}},
     {name:'NodeRunSucceededEvent',time:Date.now(),data:{id:'last',node_id:'answer',node_title:'回复',node_run_result:{outputs:{}}}},
   ]})
+  await localChat.locator('.zs-timeline[data-state=succeeded]').waitFor()
+  assert.equal(await stepPanel.evaluate(el=>el.open),true,'preserve manual step expansion on completion')
   await processPanel.locator(':scope > summary').click()
   await processPanel.getByText('1 次失败',{exact:true}).waitFor()
   await processPanel.getByRole('button',{name:'按时间'}).click()

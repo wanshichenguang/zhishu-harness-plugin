@@ -9,6 +9,7 @@ const worker = await build({
 })
 const { outputFiles } = await build({
   entryPoints: ['src/client.jsx'], outfile: 'client.js', format: 'cjs', write: false, bundle: true,
+  loader: { '.png': 'dataurl' },
   jsx: 'automatic', target: 'es2022', external: ['react', 'react-dom'], minify: true,
   define: { 'process.env.NODE_ENV': '"production"', __ZHISHU_ATLAS_WORKER__: JSON.stringify(worker.outputFiles[0].text) },
 })

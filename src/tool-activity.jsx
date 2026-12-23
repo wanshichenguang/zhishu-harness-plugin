@@ -31,8 +31,13 @@ export function Elapsed({start}) {
   return duration(Math.max(0,now-start))
 }
 
-// Agent calls within one node run serially. Match live summaries with the final outputs when available.
-function callsFor(row) {
+// A fixed browser node and an Agent can use the same tool. Only the Agent owns a model round.
+export function hasAgentActivity(row) {
+  return !!row.agentRounds?.length || row.activity?.some(item=>item.phase==='callingTool' && Number.isInteger(item.round))
+}
+
+// Calls within one node run serially. Only an Agent's outputs.steps contains tool results.
+function callsFor(row,steps) {
   const events=[]
   let offset=0
   for(const item of row.activity??[]) {
@@ -44,7 +49,6 @@ function callsFor(row) {
     if((item.phase==='toolDone'||item.phase==='toolError') && events.length)
       Object.assign(events.at(-1),{elapsed:item.elapsed,kind:item.kind??events.at(-1).kind,state:item.phase==='toolError'?'failed':'succeeded'})
   }
-  const steps=row.node_run_result?.outputs?.steps
   const completed=Array.isArray(steps)?steps.filter(step=>typeof step?.name==='string'):[]
   return Array.from({length:Math.max(offset+completed.length,events.length)},(_,index)=>{
     const step=completed[index-offset],event=events[index]
@@ -60,6 +64,7 @@ function groupedCalls(steps) {
   const calls=[],timeline=[]
   let rounds=0
   for(const row of steps) {
+    if(!hasAgentActivity(row))continue
     const indexed=new Map(),byRound=new Map()
     for(const round of row.agentRounds??[]) {
       const entry={id:row.id+':round:'+round.attempt+':'+round.round,row,round,latest:round===row.agentRounds.at(-1),started:round.started,calls:[]}
@@ -68,7 +73,7 @@ function groupedCalls(steps) {
       timeline.push(entry)
       rounds++
     }
-    for(const call of callsFor(row)) {
+    for(const call of callsFor(row,row.node_run_result?.outputs?.steps)) {
       calls.push(call)
       const entry=indexed.get(call.callIndex)??byRound.get(call.round)
       if(entry)entry.calls.push(call)
@@ -152,8 +157,14 @@ function CallRow({calls,t,position,run}) {
   </details>
 }
 
-// Follow the active round until the user explicitly opens or closes this disclosure.
-function useDisclosure(auto) {
+/** Render fixed node operations in their own step, keeping indexed detail requests lazy. */
+export function StepCalls({row,run,t}) {
+  return <div className="zs-step-calls">{callsFor(row).map(call=>
+    <CallRow key={call.id} calls={[call]} run={run} t={t}/>)}</div>
+}
+
+// Follow the run until the user explicitly opens or closes this disclosure.
+export function useDisclosure(auto) {
   const [choice,choose]=useState(null)
   const open=choice??auto
   return {open,onToggle(event){
