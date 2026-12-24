@@ -15,6 +15,7 @@ import { createDeferredTools, deferredWorkflowParameters, isAgentReadOnly } from
 import { withMcp } from './mcp.js'
 import { reviewQueue, reviewNode } from './human-review.js'
 import { agentClock, agentReviews } from './agent-review.js'
+import { agentContext } from './agent-context.js'
 import { browserDefinition, browserSession } from './browser-tools.js'
 import { browserNode } from './browser-node.js'
 import { runLocalCode } from './local-code.js'
@@ -29,7 +30,8 @@ import { workflowCodeFileInputs, withWorkflowCodeFiles } from './workflow-files.
 import { SandboxUncertainError } from './sandbox-transport.ts'
 import { redactTrace, toolFailed, toolSummary } from '../tool-display.js'
 import { liveLog } from './live-log.js'
-import { interruptedSummary } from './turn-memory.js'
+import { conversationVariables, interruptedSummary } from './turn-memory.js'
+import { historyLimit } from '../chat-defaults.ts'
 
 const outputBytes = 2 * 1024 * 1024
 async function* modelStream(prepared, options, activity) {
@@ -223,16 +225,38 @@ async function agentLoop(node, inputs, grant, request, signal, chunk, available,
   if (knowledge.length) tools.push({ name: 'knowledge_search', description: 'Search the selected knowledge bases.',
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false } })
   const system = [agentGuidance, prompt.system, available.get('functions_exec')?.directory, knowledge.length && refs ? citationRule : ''].filter(Boolean).join('\n\n')
-  const messages = [{ role: 'user', content: [{ type: 'text', text: prompt.text + '\n\n' + environment },...pictures] }]
+  const currentTask = { role: 'user', content: [{ type: 'text', text: prompt.text + '\n\n' + environment },...pictures] }
+  let messages = [currentTask]
   let imageSize=pictures.reduce((sum,image)=>sum+image.url.length,0)
   const loggedMessages = () => imageSize ? messages.map(message=>({...message,
     content:message.content.map(block=>block.type==='workflow-image'?{type:block.type}:block)})) : messages
-  if (node.context.turns) messages.unshift(...history.slice(-node.context.turns).flatMap(turn=>[
+  const turns = node.context.turns ?? (node.context.enabled ? 10 : 0)
+  if (turns) messages.unshift(...history.slice(-turns).flatMap(turn=>[
     {role:'user',content:[{type:'text',text:turn.query}]},
     {role:'assistant',content:[{type:'text',text:answerMemory(turn.answer, knowledge.length > 0)}]},
   ]))
   const params=node.model.completion_params ?? {}
   const prepared = await grant.adapter.prepareCall('zhishu', node.model.name, signal)
+  const context=node.context.enabled ? agentContext(node.context,grant.catalog.find(item=>item.id===node.model.name),
+    params.max_tokens,system,tools) : undefined
+  async function summarize(messages,maxTokens,entry){
+    journal.startModel()
+    let text='',finish
+    try {
+      for await(const item of modelStream(prepared,{model:node.model.name,messages,maxTokens,signal},undefined)){
+        if(item.type==='text-delta'){
+          text+=item.text
+          if(text.length>outputBytes)throw new WorkflowNodeFailure('Agent 摘要过长',false)
+        }
+        if(item.type==='usage')entry.usage=item.usage
+        if(item.type==='finish')finish=item.reason.kind
+        if(item.type==='tool-call-delta')throw new WorkflowNodeFailure('Agent 压缩摘要不允许调用工具',false)
+      }
+      signal.throwIfAborted()
+      if(finish!=='stop')throw new WorkflowNodeFailure('Agent 上下文摘要未完整返回，保留原始消息',false)
+      return text
+    } finally {journal.finishModel()}
+  }
   const steps = []
   trace.system=system
   trace.tools=tools
@@ -240,6 +264,11 @@ async function agentLoop(node, inputs, grant, request, signal, chunk, available,
   let retryable=true
   for (let step = 0; step < node.max_steps; step++) {
     signal.throwIfAborted()
+    if(context){
+      trace.messages=loggedMessages()
+      messages=await context.prepare(messages,currentTask,trace,summarize)
+      signal.throwIfAborted()
+    }
     let text = '', reasoning = ''
     const calls = []
     const round={started:Date.now(),messageCount:messages.length,calls:[]}
@@ -250,7 +279,7 @@ async function agentLoop(node, inputs, grant, request, signal, chunk, available,
     journal.startModel()
     try {
     for await (const item of modelStream(prepared, { model: node.model.name, system, messages, tools, signal,
-      temperature:params.temperature, maxTokens:params.max_tokens, reasoningEffort:params.reasoning_effort },report)) {
+      temperature:params.temperature, maxTokens:context?.output??params.max_tokens, reasoningEffort:params.reasoning_effort },report)) {
       if (item.type === 'text-delta') { text += item.text; chunk?.(item.text) }
       if (item.type === 'reasoning-delta') {
         reasoning += item.text
@@ -271,6 +300,7 @@ async function agentLoop(node, inputs, grant, request, signal, chunk, available,
       journal.finishModel()
     }
     const reply = refs?.size ? answerBody(text) : text
+    context?.observe(round.usage)
     const partial = checkReply(reply, round.finish_reason, !!calls.length, {retryable})
     if (!calls.length) return { text:reply, steps, ...(partial ? {__zhishu_partial:true} : {}) }
     messages.push({ role:'assistant', content: [...(reasoning ? [{type:'reasoning', text:reasoning}] : []),
@@ -370,7 +400,7 @@ function containerEvents(graph,send) {
 export async function debugGraph(local, args, grant, request, runs, resource, attachSkills, record, options) {
   const started = Date.now()
   const inputs = z.record(z.string(), z.json()).parse(args.inputs)
-  const history = z.array(z.object({query:z.string(),answer:z.string()})).max(100).parse(args.history ?? [])
+  const suppliedHistory = z.array(z.object({query:z.string(),answer:z.string()})).max(historyLimit).optional().parse(args.history)
   const id = randomUUID()
   const pool = z.array(z.object({ selector: z.array(z.string()).min(2), value: z.json() })).parse(args.pool ?? [])
   const delivery = previewFiles(id,local.document.workflow.graph,args.files,inputs,args.node?pool:null)
@@ -401,9 +431,19 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   const version = local.version ?? local.hash
   const run={ draft:local.id, hash:version, controller, result, events, approvals, reviewRevision:0, listeners,answer:'',toolCalls:[] }
   const header={id,conversation_id:conversation,created_at:started,inputs,version_id:version,local:!!local.version,node:args.node}
-  const journal=liveLog(run,header,requests,body=>record(local.id,id,started,body,[]))
+  const journal=liveLog(run,header,requests,body=>record(local.id,id,started,body,[]),options.progress)
   // After asynchronous compilation, register the first checkpoint under the deletion lock.
-  options.registerRun(conversation,journal.register)
+  const chat = !args.node && local.document.app.mode === 'advanced-chat'
+  const declarations = chat ? local.document.workflow.conversation_variables ?? [] : []
+  const window = Math.max(0,...graph.nodes.map(({data}) =>
+    data.type==='dsh-agent' ? data.context?.turns ?? (data.context?.enabled ? 10 : 0) :
+    data.type==='llm' && data.memory ? data.memory.window?.size ?? 10 : 0))
+  const prior = options.registerRun(conversation,journal.register, {
+    chat, variables:declarations.length>0, turns:suppliedHistory===undefined ? window : 0,
+  })
+  const history = suppliedHistory ?? prior.history
+  const variables = conversationVariables(declarations,prior.variables)
+  const byName = new Map(variables.map(item=>[item.name,item]))
   runs.set(id,run)
   const review=reviewQueue(approvals,()=>{run.reviewRevision++;notify()},journal.checkpoint,!!options?.headless)
   let workspaceReady
@@ -459,7 +499,10 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
     system: { query: inputs['sys.query'] ?? '', conversation_id:conversation, workflow_id:chain.at(-1), workflow_run_id: id, user_id: grant.user.id },
     environment: workflow.environment_variables,
     files:root ? files : [],
-    conversation: { variables: workflow.conversation_variables, history:root && !args.node ? history : [] },
+    conversation: root && chat ? {variables,history,update(name,value){
+      const variable=byName.get(name)
+      if(variable)variable.value=value
+    }} : {variables:workflow.conversation_variables,history:[]},
     async call(nodeId, executionId, service, payload, chunk, childSignal) {
       const activity = (data,call)=>{
         // Keep references, not copies of large results. Model call IDs can repeat across nodes or retries.
@@ -571,7 +614,8 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       const log={...header,...journal.counts(),finished_at:result.finishedAt,state:result.state,error:result.error,
         outputs:recordedOutputs,evidence:local.version?result.evidence:undefined,partial:result.partial,steps:[...steps.values()],files,artifacts:result.artifacts,pool,history,warning:result.warning}
       if(result.state==='cancelled'||result.state==='failed')log.resume=result.resume=interruptedSummary(result.state,log.steps)
-      record(local.id,id,started,JSON.stringify(log,redactTrace),captures)
+      if(chat && result.state==='succeeded' && !result.partial && variables.length)log.conversationValues=variables
+      record(local.id,id,started,JSON.stringify(log,redactTrace),captures,log)
       run.toolCalls.length=0
     } catch {
       // A failed artifact insert rolls back the transaction. Retire the running checkpoint
@@ -580,7 +624,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       const fallback={...run.snapshot(),state:result.state,finished_at:result.finishedAt,
         error:result.error,warning:result.warning,resume:result.resume}
       for(const step of fallback.steps)if(step.state==='running')step.state=result.state
-      try { record(local.id,id,started,JSON.stringify(fallback,redactTrace),[]) }
+      try { record(local.id,id,started,JSON.stringify(fallback,redactTrace),[],fallback) }
       catch { run.fallback=fallback; result.warning='本次运行日志未保存' }
     }
     journal.release()

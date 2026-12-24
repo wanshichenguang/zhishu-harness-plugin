@@ -2,6 +2,7 @@
 import { KnowledgeMarkdown } from './KnowledgeMarkdown.tsx'
 import { useEffect, useRef, useState } from 'react'
 import { InlineNotice, PageShell } from '../controls.jsx'
+import { readUploadBatch } from './upload-batch.ts'
 import { uploadBase64 } from './file-upload.ts'
 import type { ChunkSettings, Dataset, KnowledgeApi, KnowledgeConfig, KnowledgeFile, Preview, Processing, RetrievalSettings, UploadInput } from './knowledge-api.ts'
 import { ChunkForm, RetrievalForm, StatusTag, chunkProblem, processingProblem, message, plain, type Translate } from './KnowledgeForms.tsx'
@@ -11,7 +12,7 @@ const MAX_FILE = 10 * 1024 * 1024
 const ACCEPT = '.txt,.md,.markdown,.csv,.json,.log,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.rtf,.epub,.png,.jpg,.jpeg,.webp'
 
 /** A file or pasted text waiting to be added. */
-interface Source { key: string; name: string; file_name: string; file_base64: string; content: string; size: number }
+interface Source { key: string; name: string; file_name: string; file?: File; content: string; size: number }
 
 /** What the wizard ends with: the knowledge base it created or added to. */
 export interface CreateResult { dataset: Dataset }
@@ -45,6 +46,9 @@ export function KnowledgeCreate({ api, config, t, dataset, image, cancel, done }
   const [error, setError] = useState('')
   const [created, setCreated] = useState<Dataset | null>(null)
   const [files, setFiles] = useState<KnowledgeFile[]>([])
+  const [pollError, setPollError] = useState('')
+  const [retry, refresh] = useState(0)
+  const posted = useRef(0)
   const batch = useRef(`b${Date.now().toString(36)}`)
   const alive = useRef(true)
   useEffect(() => {
@@ -53,7 +57,7 @@ export function KnowledgeCreate({ api, config, t, dataset, image, cancel, done }
   }, [])
   const economy = technique === 'economy'
 
-  const add = async (list: FileList | File[]) => {
+  const add = (list: FileList | File[]) => {
     setError('')
     const pending = new Map<string, File>()
     const known = new Set(sources.map(item => item.key))
@@ -62,21 +66,18 @@ export function KnowledgeCreate({ api, config, t, dataset, image, cancel, done }
       const key = `${file.name}:${file.size}:${file.lastModified}`
       if (!known.has(key)) pending.set(key, file)
     }
-    try {
-      const read = await Promise.all([...pending].map(async ([key, file]) => ({
-        key, name: file.name, file_name: file.name,
-        file_base64: await uploadBase64(file, t('unavailable')), content: '', size: file.size })))
-      if (alive.current) setSources(current => {
-        const keys = new Set(current.map(item => item.key))
-        return [...current, ...read.filter(item => !keys.has(item.key))]
-      })
-    } catch (failure) { if (alive.current) setError(message(failure, t('unavailable'))) }
+    const read = [...pending].map(([key, file]) => ({
+      key, name: file.name, file_name: file.name, file, content: '', size: file.size }))
+    setSources(current => {
+      const keys = new Set(current.map(item => item.key))
+      return [...current, ...read.filter(item => !keys.has(item.key))]
+    })
   }
   const all = (): Source[] => [...sources, ...text.content.trim()
-    ? [{ key: `text:${text.revision}`, name: text.name.trim() || t('textContent'), file_name: '', file_base64: '', content: text.content, size: text.content.length }]
+    ? [{ key: `text:${text.revision}`, name: text.name.trim() || t('textContent'), file_name: '', content: text.content, size: text.content.length }]
     : []]
-  const input = (source: Source, preparation?: string): UploadInput => ({
-    name: source.name, content: source.content, file_name: source.file_name, file_base64: source.file_base64,
+  const input = async (source: Source, preparation?: string): Promise<UploadInput> => ({
+    name: source.name, content: source.content, file_name: source.file_name, file_base64: source.file ? await uploadBase64(source.file, t('unavailable')) : '',
     processing, settings, batch: batch.current, ...preparation ? { preparation_id: preparation } : {} })
   const settingsKey = JSON.stringify([settings, processing])
 
@@ -85,7 +86,7 @@ export function KnowledgeCreate({ api, config, t, dataset, image, cancel, done }
     if (!source) return
     setBusy(true); setError('')
     try {
-      const value = await api.preview({ ...input(source), ...dataset ? { collection_id: dataset.id } : {} })
+      const value = await api.preview({ ...await input(source), ...dataset ? { collection_id: dataset.id } : {} })
       if (alive.current) setPreview({ key: `${source.key}|${settingsKey}`, value })
     } catch (failure) { if (alive.current) setError(message(failure, t('unavailable'))) }
     finally { if (alive.current) setBusy(false) }
@@ -114,34 +115,49 @@ export function KnowledgeCreate({ api, config, t, dataset, image, cancel, done }
       for (const source of all()) {
         // The previewed file reuses the platform's parse instead of parsing it again.
         const reuse = preview && preview.key === `${source.key}|${settingsKey}` ? preview.value.preparation_id : undefined
-        await api.upload(target.id, input(source, reuse))
+        const data = await input(source, reuse)
+        if (!alive.current) return
+        const uploaded = await api.upload(target.id, data)
+        if (!alive.current) return
+        posted.current++
+        setFiles(current => [...current, uploaded])
       }
-      // oxlint-disable-next-line typescript/no-unnecessary-condition -- the page can unmount while files upload.
-      if (alive.current) setFiles((await api.documents(target.id, { page: 1, batch: batch.current })).items)
     } catch (failure) { if (alive.current) setError(message(failure, t('unavailable'))) }
     finally { if (alive.current) setBusy(false) }
   }
 
   useEffect(() => {
-    if (step !== 3 || !created) return
-    const final = new Set(['available', 'error', 'disabled', 'archived', 'paused'])
-    if (files.length && files.every(file => final.has(file.display_status))) return
-    const timer = setTimeout(() => {
-      void api.documents(created.id, { page: 1, batch: batch.current })
-        .then((page) => { if (alive.current) setFiles(page.items) }).catch(() => {})
-    }, 1500)
-    return () => { clearTimeout(timer) }
-  }, [step, created, files, api])
+    if (step !== 3 || !created || busy) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      try {
+        const snapshot = await readUploadBatch(api, created.id, batch.current, () => active)
+        if (!active) return
+        setPollError('')
+        if (snapshot.items.length >= posted.current) {
+          setFiles(snapshot.items)
+          if (snapshot.complete) return
+        }
+      } catch (failure) {
+        if (!active) return
+        setPollError(message(failure, t('unavailable')))
+      }
+      timer = setTimeout(poll, 1500)
+    }
+    void poll()
+    return () => { active = false; clearTimeout(timer) }
+  }, [api, busy, created, retry, step, t])
 
   const steps = [t('stepSource'), t('stepChunk'), t('stepProcess')]
   const count = all().length
   const current = preview?.key.startsWith(`${(all().find(item => item.key === selected) ?? all()[0])?.key ?? ''}|`) && preview.key.endsWith(settingsKey) ? preview.value : null
-  return <PageShell width="wide" title={dataset ? dataset.name : t('create')}
+  return <PageShell title={dataset ? dataset.name : t('create')}
     back={{ label: dataset ? dataset.name : t('back'), onClick: cancel }}
     toolbar={<ol className={css.steps}>{steps.map((label, index) => <li key={label} data-state={index + 1 === step ? 'current' : index + 1 < step ? 'done' : 'todo'}>
       <span>{index + 1}</span>{label}</li>)}</ol>}>
     <div className={css.root}>
-      {error !== '' && <InlineNotice tone="error">{error}</InlineNotice>}
+      {error !== '' && <InlineNotice>{error}</InlineNotice>}
       {step === 1 && <section className={css.wizardBody}>
         <label className={css.drop} onDragOver={(event) => { event.preventDefault() }}
           onDrop={(event) => { event.preventDefault(); void add(event.dataTransfer.files) }}>
@@ -208,6 +224,7 @@ export function KnowledgeCreate({ api, config, t, dataset, image, cancel, done }
       {step === 3 && <section className={css.wizardBody}>
         <h2>{dataset ? t('processing') : t('processed')}</h2>
         <p className={css.muted}>{t('processedHint')}</p>
+        {pollError && <InlineNotice>{pollError} <button onClick={() => refresh(x => x + 1)}>{t('retry')}</button></InlineNotice>}
         <ul className={css.fileList}>{files.map(file => <li key={file.id}>
           <span>▤ {file.name}</span><StatusTag status={file.display_status} t={t} />
           {file.error_code && <small className={css.error}>{file.error_code}</small>}

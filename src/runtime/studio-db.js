@@ -2,9 +2,16 @@
 import {DatabaseSync} from 'node:sqlite'
 import {z} from 'zod'
 import {conversationHistory,interruptedSummary} from './turn-memory.js'
-import {chatRounds,restoreRounds} from './agent-rounds.js'
+import {historyLimit} from '../chat-defaults.ts'
+import {chatRounds} from './agent-rounds.js'
+import {readLive} from './live-log.js'
+import {redactTrace} from '../tool-display.js'
 
-const schemaVersion=3
+const schemaVersion=4
+const progressTables=`
+  CREATE TABLE preview_chat(run TEXT PRIMARY KEY REFERENCES previews(id) ON DELETE CASCADE, summary TEXT NOT NULL);
+  CREATE TABLE preview_progress(run TEXT NOT NULL REFERENCES previews(id) ON DELETE CASCADE,
+    node TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(run,node));`
 const pageLimit=z.number().int().min(1).max(100)
 
 export function openStudioDatabase(path){
@@ -13,11 +20,15 @@ export function openStudioDatabase(path){
     db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON')
     const readVersion=db.prepare('PRAGMA user_version')
     const hasPublicationTable=()=>db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='local_publications'").get()
-    if(readVersion.get().user_version===schemaVersion && hasPublicationTable())return db
+    if(readVersion.get().user_version===schemaVersion)return db
     // Another window may create this account's database before the writer lock is acquired.
     db.exec('BEGIN IMMEDIATE')
     const version=readVersion.get().user_version
     if(version===schemaVersion){
+      db.exec('COMMIT')
+      return db
+    }
+    if(version===3){
       // Older v3 installations kept unlabelled snapshots. Seed once, never resurrect an
       // older snapshot after the current publication is removed.
       if(!hasPublicationTable()){
@@ -27,7 +38,12 @@ export function openStudioDatabase(path){
             SELECT id FROM versions WHERE draft=d.id AND url IS NULL ORDER BY created DESC,rowid DESC LIMIT 1
           )`)
       }
-      db.exec('COMMIT')
+      db.exec(progressTables)
+      // Before the publication pointer, chat runs stored version UUIDs and previews stored draft hashes.
+      db.exec(`UPDATE previews SET body=json_set(body,'$.local',json('true'))
+        WHERE json_type(body,'$.local') IS NULL AND json_extract(body,'$.node') IS NULL
+          AND json_extract(body,'$.version_id') GLOB '????????-????-????-????-????????????'`)
+      db.exec(`PRAGMA user_version=${schemaVersion}; COMMIT`)
       return db
     }
     if(version>schemaVersion)throw Error('请更新智枢插件后打开此工作室')
@@ -49,6 +65,7 @@ export function openStudioDatabase(path){
       CREATE INDEX preview_conversation ON previews(draft,json_extract(body,'$.conversation_id'),started DESC,id DESC);
       CREATE TABLE preview_files(run TEXT NOT NULL REFERENCES previews(id) ON DELETE CASCADE,
         id TEXT NOT NULL,info TEXT NOT NULL,root TEXT,data BLOB NOT NULL,PRIMARY KEY(run,id));
+      ${progressTables}
       PRAGMA user_version=${schemaVersion};
       COMMIT;
     `)
@@ -105,18 +122,15 @@ export function catalog(db,input){
   const rows=db.prepare(`SELECT ${fields} FROM ${table}${where} ORDER BY ${order} LIMIT ? OFFSET ?`)
     .all(...args,limit,(page-1)*limit)
   const items=workflows?rows.map(withStatus):rows.map(row=>{
-    const {name,kind,version,state,draftId,own}=JSON.parse(row.info)
-    return {id:row.id,name,kind,version,state,draftId,source:own?'local':'market'}
+    const {name,kind,version,state,draftId,own,workflowOnly,localApproved}=JSON.parse(row.info)
+    return {id:row.id,name,kind,version,state,draftId,source:own?'local':'market',workflowOnly,localApproved}
   })
   if(!paged)return items
   const total=db.prepare(`SELECT count(*) AS n FROM ${workflows?'drafts d':table}${where}`).get(...args).n
   return {items,page,limit,total,more:page*limit<total}
 }
 
-// Chat history outlives version snapshots. Before the explicit marker, local runs
-// stored a publication UUID and editor previews stored the draft's SHA-256 hash.
-const localChatTurn = `json_extract(body,'$.node') IS NULL AND coalesce(json_extract(body,'$.local'),
-  json_extract(body,'$.version_id') GLOB '????????-????-????-????-????????????')=1`
+const localChatTurn = `json_extract(body,'$.node') IS NULL AND json_extract(body,'$.local')=1`
 
 /** Conversation identity survives a new local publication. Exclude draft previews and single-node tests. */
 export function localChats(db,args){
@@ -138,6 +152,44 @@ export function localChats(db,args){
   return {items:items.slice(0,limit),more:items.length>limit}
 }
 
+// Only an expanded historical step needs its output, review data and model reasoning.
+function chatTraces(steps=[]){
+  return steps.map(({id,title,node_id,state,start,elapsed,error,node_run_result,activity,attempts,iteration,parentExecution,roundLimit,container})=>{
+    const reviews=attempts?.flatMap(attempt=>attempt.reviews?.map(({total,decisions,decided})=>
+      ({total,decided:decisions?.length??decided??0}))??[])
+    const agentRounds=chatRounds(attempts)?.map(({reasoning,text,...round})=>
+      reasoning||text?{...round,hasContent:true}:round)
+    return {id,node_id,node_title:title,state,start,elapsed,error,activity:activity??[],iteration,parentExecution,roundLimit,container,
+      ...(reviews?.length && {reviews}),...(node_run_result!=null && {hasResult:true}),agentRounds}
+  })
+}
+
+/** Store only the timeline. The log owns the original data and deleting it removes its summary. */
+export function storeTimeline(db,run,steps){
+  const summary=JSON.stringify(chatTraces(steps),redactTrace)
+  db.prepare('INSERT OR REPLACE INTO preview_chat(run,summary) SELECT id,? FROM previews WHERE id=?').run(summary,run)
+  return summary
+}
+
+/** Lookup is scoped to one saved run and execution, including repeated iterations of a single node. */
+export function savedStep(db,args){
+  const key=z.uuid().parse(args.run), execution=z.uuid().parse(args.execution)
+  const draft=z.uuid().optional().parse(args.id)??null
+  // Read either the live checkpoint or the one completed iteration in a single snapshot.
+  const row=db.prepare(`SELECT CASE WHEN json_extract(p.body,'$.state')='running'
+      THEN (SELECT snapshot FROM preview_progress WHERE run=p.id AND node=?)
+      ELSE (SELECT value FROM json_each(p.body,'$.steps') WHERE json_extract(value,'$.id')=? LIMIT 1)
+    END AS step FROM previews p WHERE p.id=? AND (? IS NULL OR p.draft=?)`).get(execution,execution,key,draft,draft)
+  if(!row)throw Error('运行日志已过期')
+  const step=JSON.parse(row.step)
+  if(step?.id!==execution)throw Error('找不到该节点的执行记录')
+  if(args.round==null)return step.node_run_result??null
+  const attempt=z.int().positive().parse(args.attempt),number=z.int().positive().parse(args.round)
+  const round=chatRounds(step.attempts)?.find(r=>r.attempt===attempt && r.round===number)
+  if(!round)throw Error('找不到该轮模型执行记录')
+  return {reasoning:round.reasoning,text:round.text}
+}
+
 /** Include interrupted requests, but never present partial output as a completed reply. */
 export function localTurns(db,args,context=false){
   const draft=z.uuid().parse(args.id),conversation=z.uuid().parse(args.conversation)
@@ -148,7 +200,7 @@ export function localTurns(db,args,context=false){
     coalesce(json_extract(body,'$.evidence.body'), json_extract(body,'$.outputs.answer'), '') AS text`
   if(context){
     const turns=db.prepare(`SELECT id,${messages},json_extract(body,'$.state') AS state,json_extract(body,'$.resume') AS resume
-      FROM previews WHERE ${where} ORDER BY started DESC,id DESC LIMIT 100`).all(...params).reverse()
+      FROM previews WHERE ${where} ORDER BY started DESC,id DESC LIMIT ?`).all(...params,Math.min(context,historyLimit)).reverse()
     // Earlier releases only stored the full trace. Read at most one, and only for interrupted work.
     const interrupted=turns.findLast(t=>t.state!=='succeeded')
     if(interrupted && !interrupted.resume){
@@ -158,31 +210,36 @@ export function localTurns(db,args,context=false){
     return conversationHistory(turns)
   }
   const limit=pageLimit.default(20).parse(args.limit)
-  if(args.before){
-    const cursor=db.prepare(`SELECT started,id FROM previews WHERE ${where} AND id=?`).get(...params,z.uuid().parse(args.before))
-    if(!cursor)throw Error('找不到上一页对话，请重新打开')
+  if(args.before!=null){
+    const cursor=z.object({started:z.int().nonnegative(),id:z.uuid()}).parse(args.before)
     params.push(cursor.started,cursor.id)
   }
-  const rows=db.prepare(`SELECT id,${messages},json_extract(body,'$.state') AS state,
+  const rows=db.prepare(`SELECT id,started,${messages},json_extract(body,'$.state') AS state,
     json_extract(body,'$.error') AS error,json_extract(body,'$.warning') AS warning,
     json_extract(body,'$.partial') AS partial,json_extract(body,'$.files') AS files,
     json_extract(body,'$.artifacts') AS artifacts,json_extract(body,'$.evidence') AS evidence,
-    json_extract(body,'$.steps') AS steps
+    (SELECT summary FROM preview_chat WHERE run=previews.id) AS summary
     FROM previews WHERE ${where} ${args.before?'AND (started,id)<(?,?)':''}
     ORDER BY started DESC,id DESC LIMIT ?`).all(...params,limit+1)
-  if(!rows.length) throw Error('对话不存在或已删除')
+  if(!rows.length && !args.before) throw Error('对话不存在或已删除')
   const more=rows.length>limit
   if(more)rows.pop()
-  const next=more?rows.at(-1).id:null
+  const next=more?{started:rows.at(-1).started,id:rows.at(-1).id}:null
+  // No eager rewrite of earlier logs during database migration. Hydrate one missing projection at a time.
+  const missing=db.prepare('SELECT body FROM previews WHERE draft=? AND id=?')
+  function timeline(row){
+    if(row.summary)return JSON.parse(row.summary)
+    const saved=missing.get(draft,row.id)
+    if(!saved)return []
+    const log=JSON.parse(saved.body)
+    if(log.state==='running')return chatTraces(readLive(db,log).steps)
+    return JSON.parse(storeTimeline(db,row.id,log.steps))
+  }
   const items=rows.reverse().map(row=>({
     id:row.id,runId:row.id,workflowId:draft,query:row.query,text:row.text,state:row.state,
     partial:!!row.partial,error:row.error,warning:row.warning,
     files:JSON.parse(row.files??'[]').map(({name})=>({name})),artifacts:JSON.parse(row.artifacts),
-    evidence:JSON.parse(row.evidence),
-    traces:restoreRounds(JSON.parse(row.steps??'[]')).map(({id,title,node_id,state,start,elapsed,error,node_run_result,activity,attempts,iteration,parentExecution,roundLimit,container})=>
-      ({id,node_id,node_title:title,state,start,elapsed,error,node_run_result,activity:activity??[],iteration,parentExecution,roundLimit,container,
-        agentRounds:chatRounds(attempts),
-        toolTimes:attempts?.at(-1)?.rounds?.flatMap(round=>round.calls.map(({started,elapsed})=>({started,elapsed})))})),
+    evidence:JSON.parse(row.evidence),traces:timeline(row),
   }))
   return {id:conversation,items,next}
 }

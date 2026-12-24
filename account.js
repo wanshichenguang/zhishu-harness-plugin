@@ -66,13 +66,13 @@ export function mountAccount(ctx, address) {
     await ctx.credentials.deleteRecord(key)
   }
 
-  async function refresh(token, user, persist) {
+  async function openSession(token, user, persist) {
     const models = await request('/models', token)
     const controller = new AbortController()
     const grant = { token, user, controller, base }
     const adapter = createAdapter(grant, models, () => serialize(async () => {
       if (current === grant) await clear()
-    }))
+    }), () => ctx.get('attachments'))
     if (persist) await ctx.credentials.modifyRecord(key, async () => ({ kind: 'grant', payload: { server, token } }))
     lifetime.signal.throwIfAborted()
     detach()
@@ -96,7 +96,7 @@ export function mountAccount(ctx, address) {
     const { token } = record.payload
     if (typeof token !== 'string' || !token) return
     try {
-      await refresh(token, publicUser(await request('/me', token)), false)
+      await openSession(token, publicUser(await request('/me', token)), false)
     } catch (error) {
       if (error.status === 401) await clear()
       else throw error
@@ -124,9 +124,25 @@ export function mountAccount(ctx, address) {
         || typeof input.password !== 'string' || !input.password || input.password.length > 1024) throw new Error('login')
       const result = await request('/auth/login', null, { email: input.email.trim(), password: input.password })
       if (typeof result.access_token !== 'string' || !result.access_token) throw new Error('grant')
-      await refresh(result.access_token, publicUser(result.user), true)
-    } else if (input.action === 'status') {
+      await openSession(result.access_token, publicUser(result.user), true)
+    } else if (input.action === 'status' || input.action === 'refresh') {
       if (!current) await resume()
+      else if (input.action === 'refresh') {
+        const grant = current
+        try {
+          const catalog = await request('/models', grant.token)
+          grant.controller.signal.throwIfAborted()
+          grant.adapter.replaceCatalog(catalog, () => {
+            if (registration) registration.replace(catalog.length ? ['zhishu'] : [])
+            else if (catalog.length) registration = ctx.llm.registerAdapter(['zhishu'], grant.adapter)
+          })
+          grant.catalog = catalog
+          grant.models = catalog.map(model => model.name)
+        } catch (error) {
+          if (error.status !== 401) throw error
+          await clear()
+        }
+      }
     } else throw new Error('action')
     if (!current) return signedOut
     const facts = { server, user: current.user, models: current.models }

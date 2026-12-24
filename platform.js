@@ -61,7 +61,10 @@ export function platformRoute(capture, expire) {
       const grant = await capture()
       if (!grant) return new Response(null, { status: 401 })
       const location = path.split('?')[0]
-      const signal = AbortSignal.any([grant.controller.signal, request.signal, AbortSignal.timeout(120000)])
+      // A live run can wait on a reviewer for much longer than a JSON request.
+      const signals = [grant.controller.signal, request.signal]
+      if (!location.endsWith('/events')) signals.push(AbortSignal.timeout(120000))
+      const signal = AbortSignal.any(signals)
       try {
         const response = await fetch(grant.base + path, {
           method, signal, redirect: 'error',

@@ -126,6 +126,17 @@ try{
   assert.equal(invalidReport.runnable,false)
   assert(invalidReport.issues.length)
   assert.equal((await call('validate',{source:stringify(invalidInput),inputs:{amount:12}})).runnable,true)
+  const required=await call('create',{source:stringify(invalidInput)})
+  const toPublish={id:required.id,hash:required.hash,access:'local'}
+  assert.equal((await call('publish_plan',toPublish)).runnable,true)
+  const lastGood=await call('publish',toPublish)
+  const bad=await call('update',{id:required.id,hash:required.hash,source:stringify(kb)})
+  const blocked={...toPublish,hash:bad.hash}
+  const report=await call('publish_plan',blocked)
+  assert.equal(report.runnable,false)
+  assert.ok(report.issues.length)
+  await assert.rejects(call('publish',blocked),/本地发布检查未通过/)
+  assert.equal((await call('draft',{id:required.id})).local_version_id,lastGood.local_version_id)
   assert.equal((await call('validate',changes)).valid,true)
   const preview=await call('publish_plan',{id,hash,access:'local'})
   assert.equal(preview.requires_confirmation,false)

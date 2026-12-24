@@ -2,21 +2,19 @@
 import { randomUUID } from 'node:crypto'
 import { join, posix } from 'node:path'
 import { z } from 'zod'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { JsonValue } from '../json.ts'
 import type { commandResultSchema } from './sandbox-transport.ts'
+import { resolveAgentTools } from '../agent-tool-defaults.ts'
 
+const switches = z.strictObject({
+  terminal: z.boolean(), edit: z.boolean(), view_image: z.boolean(), read_file: z.boolean(), team: z.boolean(),
+}).partial()
 /** Defaults apply only in platform sandboxes. They never grant local file or shell access. */
-export const sandboxToolsSchema = z.object({
-  terminal: z.boolean().default(true), edit: z.boolean().default(true), view_image: z.boolean().default(true),
-  read_file: z.boolean().default(false), team: z.boolean().default(false),
-}).strict().prefault({})
+export const sandboxToolsSchema = switches.prefault({}).transform(settings => resolveAgentTools(settings))
 /** Per-node switches parsed at workflow admission. */
 export type SandboxTools = z.output<typeof sandboxToolsSchema>
 /** An absent terminal or text switch follows the selected skills until explicitly configured. */
-export const localToolsSchema = z.strictObject({
-  terminal: z.boolean().optional(), edit: z.boolean().optional(), view_image: z.boolean().optional(),
-  read_file: z.boolean().optional(), team: z.boolean().optional(),
-}).optional()
+export const localToolsSchema = switches.optional()
 
 /**
  * Resolve the five local switches without changing the stored follow-skill settings.
@@ -25,10 +23,7 @@ export const localToolsSchema = z.strictObject({
  * @returns tools available after workspace consent and model capability checks.
  */
 export function resolveLocalTools(settings: z.infer<typeof localToolsSchema>, skillCount: number): SandboxTools {
-  return {
-    terminal: settings?.terminal ?? skillCount > 0, edit: settings?.edit ?? true, view_image: settings?.view_image ?? true,
-    read_file: settings?.read_file ?? skillCount > 0, team: settings?.team ?? false,
-  }
+  return resolveAgentTools(settings, skillCount)
 }
 /** Operations supplied by the selected workspace. Local adapters enforce their own native path policy. */
 export interface SandboxIO<Image> {

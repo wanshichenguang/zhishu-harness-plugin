@@ -4,7 +4,8 @@ import {Modal} from './controls.jsx'
 import {studio} from './requests.js'
 import './browser-setup.css'
 
-export function BrowserSetup({t,className='',label='browserConnect',onOpenChange}) {
+/** @param {{ t:(key: import('./editor/locales.ts').EditorKey)=>string, className?:string, label?:string, onOpenChange?:(open:boolean)=>void }} props */
+export function BrowserSetup({t,className='',label='browserConnect',onOpenChange=undefined}) {
   const [open,setOpen]=useState(false)
   function toggle(value){setOpen(value);onOpenChange?.(value)}
   return <>

@@ -15,6 +15,7 @@ import { RunLogs, RunLogDialog } from './logs.jsx'
 import {HumanReview} from './human-review.jsx'
 import './studio.css'
 import { runTrace } from './run-trace.js'
+import { readEvents, reconnectAfter } from './run-stream.js'
 import { conversationHistory } from './runtime/turn-memory.js'
 import { LocalHistory } from './local-history.jsx'
 import { Trace, Chat, useChat, outputText, PreviewFields } from './chat.jsx'
@@ -115,7 +116,7 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,local,onLaunch,newC
   useEffect(() => {
     if (!run) return
     const ctrl=new AbortController()
-    let pending, timer,reconnect
+    let pending, timer
     let replay=false
     // Coalesce bursts of synchronous nodes before copying the trace or redrawing the canvas.
     function flush(){
@@ -141,18 +142,14 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,local,onLaunch,newC
       })
     }
     async function read() {
-      try {
-        const body=await studio('stream',{run},ctrl.signal)
-        const reader=body.pipeThrough(new TextDecoderStream()).getReader()
-        let buffer=''
-        while(!ctrl.signal.aborted) {
-          const {value,done}=await reader.read()
-          if(done) throw new Error(t('streamLost'))
-          buffer+=value
-          const frames=buffer.split('\n\n')
-          buffer=frames.pop()
-          for(const frame of frames) {
-            const {agentRounds, ...reply}=JSON.parse(frame.slice(6))
+      let delay=500
+      while(!ctrl.signal.aborted) {
+        let done=false,foreign=false
+        try {
+          await readEvents(signal=>studio('stream',{run},signal),ctrl.signal,(_,frame)=>{
+            if(done || ctrl.signal.aborted)return
+            const {agentRounds, ...reply}=frame
+            delay=500
             if(!pending){
               pending={nodes:[],delta:'',rounds:[]}
               timer=setTimeout(flush,40)
@@ -163,31 +160,32 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,local,onLaunch,newC
               if(event.name.startsWith('NodeRun') || event.name==='NodeActivity')pending.nodes.push(event)
               if(event.name==='AnswerChunk')pending.delta+=event.data.text
             }
-            if(reply.state!=='running'||reply.approvals?.length)flush()
-            if(reply.state!=='running') {follow(null);return}
-          }
-        }
-      } catch (e) {
-        if(ctrl.signal.aborted)return
-        flush()
-        if(local && isChat) {
-          // A dropped view is not a failed run. Reattach to the same ID, never resubmit.
-          try {
-            const thread=await studio('localTurns',{id,conversation:chat.session},ctrl.signal)
-            if(ctrl.signal.aborted)return
-            if(activeRun(thread)!==run){restore(thread,true);return}
-            replay=true
-            reconnect=setTimeout(read,2500)
+            done=reply.state!=='running'
+            if(done||reply.approvals?.length)flush()
+          },()=>done)
+          if(ctrl.signal.aborted)return
+          if(done){follow(null);return}
+        } catch (error) {
+          if(ctrl.signal.aborted)return
+          if(done){follow(null);return}
+          if([401,403,404].includes(error.status)){
+            flush()
+            update(old=>({...old,approvals:[],warning:error.message,state:'unknown'}))
+            follow(null)
             return
-          } catch {
-            if(ctrl.signal.aborted)return
           }
+          foreign=error.status===409
         }
-        update(old=>({...old,state:'failed',error:e.message,finishedAt:Date.now()})); follow(null)
+        flush()
+        // Disconnection is not cancellation. The stream endpoint always replays from the beginning.
+        replay=true
+        update(old=>({...old,warning:t(foreign?'otherInstance':'reconnecting'),foreign}))
+        await reconnectAfter(foreign?15000:delay,ctrl.signal)
+        delay=Math.min(delay*2,8000)
       }
     }
     void read()
-    return () => {clearTimeout(timer);clearTimeout(reconnect);ctrl.abort()}
+    return () => {clearTimeout(timer);ctrl.abort()}
   }, [run])
   const {traces:baseTraces,states,values,edges}=useMemo(()=>{
     const result=runTrace(progress.events,progress.state,progress.error,progress.finishedAt,doc.workflow.graph)
@@ -202,7 +200,8 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,local,onLaunch,newC
   const current = progress.runId ? { traces, state:progress.state, text:outputText(progress.outputs) || stream, evidence:progress.evidence,
     workflowId:id, runId:progress.runId, artifacts:progress.artifacts, resume:progress.resume,
     partial:progress.partial===true||progress.outputs?.__zhishu_partial===true,
-    error:progress.error, warning:progress.warning, waiting:progress.approvals?.length } : {}
+    error:progress.error, warning:progress.warning, waiting:progress.approvals?.length }
+    : progress.warning ? {warning:progress.warning,...(progress.state && {state:progress.state})} : {}
   const approvals = run && progress.approvals?.map(item =>
     <HumanReview key={item.id} item={item} busy={busy} submit={({decisions})=>studio('decide',{run,approval:item.id,decisions})}/>)
 
@@ -212,7 +211,7 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,local,onLaunch,newC
   }
   const view=isChat ? <Chat key={chat.session} chat={chat} t={t} et={et} fields={fields} current={current}
       identity={<><AppIcon value={doc.app} size={28} fontSize={19}/>{doc.app.name}</>}
-      policy={policy} active={!!run} busy={busy} send={submit}
+      policy={policy} active={!!run} busy={busy} send={submit} foreign={progress.foreign}
       reset={newChat??restore}
       earlier={()=>action(async()=>chat.prepend(await studio('localTurns',{id,conversation:chat.session,before:chat.before})))}
       stop={()=>action(()=>studio('stop',{run}))}
@@ -249,6 +248,26 @@ function useWorkflowRun({id,doc,t,et,busy,report,action,save,local,onLaunch,newC
 }
 
 function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }) {
+  const sessionId=useContext(CurrentSession)
+  const [installed, setInstalled]=useState(catalog.installed)
+  const skillPicker=useMemo(()=>({
+    async load(signal) {
+      const result=await studio('globalSkills',{sessionId:sessionId()},signal)
+      return result.filter(row=>row.discoveredOnly || row.modelInvocable)
+    },
+    plan:name=>studio('skillImportPlan',{name,sessionId:sessionId()}),
+    async mount({name,digest,local},upload) {
+      const key=local??(await studio('skillImport',{name,sessionId:sessionId(),digest})).local
+      const sync=async()=>{
+        const row=await studio('resourceSummary',{id:key})
+        if(!row||row.issue)throw Error(row?.issue||et('resourceMissing'))
+        setInstalled(current=>[row,...current.filter(r=>r.local!==key)])
+      }
+      await sync()
+      if(upload){await studio('cloudUpload',{id:key});await sync()}
+      return key
+    },
+  }),[sessionId,et])
   const [store] = useState(() => new EditorStore(initial.document))
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const doc = snapshot.document
@@ -306,9 +325,14 @@ function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }
     async function load() {
       let label = 'collectionsFailed'
       try {
-        const page = await get('/knowledge/collections?page_size=100')
-        const datasets = page.items.map(item => ({ ...item, documents: item.document_count ?? 0,
-          economy: item.indexing_technique === 'economy', shared: item.editable === false }))
+        const choices = new Map()
+        for (let page = 1; ; page++) {
+          const {items,total} = await get('/knowledge/collections?page_size=100'+(page===1?'':'&page='+page))
+          for(const item of items)choices.set(item.id,{ id:item.id, name:item.name, documents:item.document_count??0,
+            economy:item.indexing_technique==='economy', shared:item.editable===false })
+          if(!items.length || page*100>=total || (total==null && items.length<100))break
+        }
+        const datasets=[...choices.values()]
         label = 'configFailed'
         const config = await get('/knowledge/config')
         if (!controller.signal.aborted) setKnowledge({ datasets, rerankModels: config.rerank_models ?? [],
@@ -322,11 +346,12 @@ function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }
     return () => controller.abort()
   }, [needsKnowledge, knowledge, attempt, t])
   const models = useMemo(() => ({ groups: [{ id: 'platform', name: t('title'), models: catalog.models }] }), [catalog, t])
-  const agent = useMemo(() => ({ plugins,knowledge, knowledgeStatus: knowledgeIssue ? '' : t('loadingData'), choices: [
+  const agent = useMemo(() => ({ plugins,skillPicker,knowledge, knowledgeStatus: knowledgeIssue ? '' : t('loadingData'), choices: [
     ...catalog.drafts.filter(row => row.id !== id).map(row => ({id:row.id,name:row.name,kind:'workflow',source:'local'})),
-    ...catalog.installed.filter(row=>!row.draftId && !row.issue).map(row => ({
-    id: row.local, name: row.name, kind: row.kind, source: 'platform',
-  }))], readPrompt: key => studio('resource', { id: key }) }), [catalog, id, knowledge, knowledgeIssue, t,plugins])
+    ...installed.filter(row=>!row.draftId && !row.issue).map(row => ({
+    id: row.local, name: row.name, kind: row.kind, source: row.own?'local':'platform',
+    slug:row.slug,description:row.description,version:row.version,uploaded:!!row.id,
+  }))], readPrompt: key => studio('resource', { id: key }) }), [catalog, installed, skillPicker, id, knowledge, knowledgeIssue, t,plugins])
   const action = async fn => {
     report(''); wait(true)
     try { await fn() } catch (e) { report(e.message) } finally { wait(false) }
@@ -489,6 +514,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }
 export const studioZh = {
   runLocal:'本地运行',saveAndRun:'保存并本地运行',firstVersion:'还没有本地版本。保存当前草稿后，即可按节点设置运行，无需托管或上架。',
   stopAndLeave:'离开将停止本次运行，确定离开？',expandPreview:'展开预览',collapsePreview:'收起预览',
+  reconnecting:'连接已断开，正在恢复本次运行…',otherInstance:'任务正在另一个 Harness 实例中运行，请回原窗口审核或停止。',unknown:'运行状态未知',
   localRunHint:'按最新本地发布的节点设置执行。需要人工审核时会在这里显示待办，模型请求发送至平台。',
   avatar:'工作流头像',
   collectionsFailed: '知识库列表加载失败', configFailed: '知识库配置加载失败', saveFailed: '草稿保存失败',
@@ -504,6 +530,7 @@ export const studioZh = {
 export const studioEn = {
   runLocal:'Run locally',saveAndRun:'Save and run locally',firstVersion:'Save the current draft as a local version to run it without hosting or listing it.',
   stopAndLeave:'Stop this run and leave?',expandPreview:'Expand preview',collapsePreview:'Collapse preview',
+  reconnecting:'Reconnecting to this run…',otherInstance:'This run is active in another Harness instance. Return there to review or stop it.',unknown:'Run status unavailable',
   localRunHint:'Runs use the latest local release. Review requests appear here. Model requests go to the platform.',
   avatar:'Workflow icon',
   collectionsFailed: 'Failed to load knowledge bases', configFailed: 'Failed to load retrieval settings', saveFailed: 'Failed to save draft',

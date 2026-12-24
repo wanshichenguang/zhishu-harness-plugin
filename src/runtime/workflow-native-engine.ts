@@ -1,7 +1,7 @@
 /** Executes validated workflow graphs, including nested scopes and conditional joins. */
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { JsonValue } from '../json.ts'
 import type { WorkflowGraph } from './workflow-graph.ts'
 import { WorkflowNodeFailure, WorkflowOutputLimitError, workflowRetrySchema } from './workflow-failure.ts'
 import { executeNativeNode, nativeConditions } from './workflow-native-nodes.ts'

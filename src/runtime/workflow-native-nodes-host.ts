@@ -2,7 +2,7 @@ import { answerMemory, citationRule, answerBody, knowledgeFields } from './workf
 /** Prompt rendering, model and HTTP calls for native workflow nodes. */
 import { createRequire } from 'node:module'
 import { Worker } from 'node:worker_threads'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { JsonValue } from '../json.ts'
 import type { NativeNodeContext, NativeNodeResult } from './workflow-native-engine.ts'
 import { WorkflowNodeFailure, WorkflowOutputLimitError } from './workflow-failure.ts'
 import { display, mapped, nodeRecord, nodeRecords, selection, substitute } from './workflow-native-nodes-values.ts'

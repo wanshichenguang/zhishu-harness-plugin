@@ -1,5 +1,5 @@
 /** Model-facing citations are assigned per answer, independently of retrieval completion order. */
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { JsonValue } from '../json.ts'
 
 type Row = Record<string, JsonValue>
 function record(v: JsonValue | undefined): v is Row {

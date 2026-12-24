@@ -1,7 +1,7 @@
 import {nodeHelp} from './node-help.js'
 /** Account-scoped workflow drafts, immutable versions and resource installations. */
 import {operate as agentOperation,parameters,toolResult} from './operations.js'
-import { catalog, localChats, localTurns, openStudioDatabase, previewPage, putResource, readDraft } from './studio-db.js'
+import { catalog, localChats, localTurns, openStudioDatabase, previewPage, putResource, readDraft, savedStep, storeTimeline } from './studio-db.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -16,11 +16,11 @@ import { blankWorkflowDocument, normalizeWorkflowDocument, workflowDocumentHash,
 import { platformWorkflowSource, publicationNodes, requiresReview } from './workflow-publication.ts'
 import { hostedWorkflows,editorSources } from './hosted.js'
 import { publicationPlan } from './dependencies.js'
-import { installDependencies } from './publication-install.js'
+import { detachUnusedBindings, installBindings, installDependencies, resourceIds } from './publication-install.js'
 import { workflowGraph } from './workflow-graph.ts'
 import { debugGraph } from './debug.js'
-import { recoverLiveLogs } from './live-log.js'
-import { restoreRounds } from './agent-rounds.js'
+import { progressWriter, readLive, recoverLiveLogs } from './live-log.js'
+import { chatRounds } from './agent-rounds.js'
 import { toolDetail } from '../tool-display.js'
 import { mountBrowser } from './browser-plugin.js'
 import { browserHistory } from './browser-history.js'
@@ -28,15 +28,33 @@ import { browserTrials } from './browser-node.js'
 import { previewArtifact } from './preview-files.js'
 import { childSchema, expandCalls } from './children.js'
 import { localResources } from './resources.js'
-import { globalSkills, skillPreview } from './skill-browser.js'
+import { globalSkills, skillPreview, prepareSkillImport } from './skill-browser.js'
 import { modelDefaults } from '../model-defaults.ts'
 import { resolveMcp, discover, headerValues, mcpTimeout } from './mcp.js'
 import { bindHttp } from './http.js'
 import { checkBinding } from './human-review.js'
 import { parseReviewNode, validateAgentReviews } from './workflow-review.ts'
 import { appIcon } from '../app-icon.js'
-import { resolveLocalTools } from './workflow-sandbox-tools.ts'
+import { checkWorkflow } from './workflow-check.js'
 import { searchKnowledge } from './workflow-knowledge.ts'
+
+// Retired runs are not in the in-memory stream cache. Recover from the final log without rerunning.
+function replayRun(log) {
+  const {state,error,warning,finished_at:finishedAt,outputs,evidence,artifacts,partial,resume}=log
+  const events=[],agentRounds=[]
+  for(const step of log.steps){
+    const {attempts,activity,start,elapsed,title,iteration,parentExecution,roundLimit,container,node_run_result,error}=step
+    const identity={id:step.id,node_id:step.node_id,node_title:title,iteration,parentExecution,roundLimit,container}
+    events.push({name:'NodeRunStartedEvent',time:start,data:identity})
+    for(const item of activity??[]) events.push({name:'NodeActivity',time:item.started??start,data:item})
+    for(const round of chatRounds(attempts)??[])agentRounds.push({...round,id:step.id})
+    if(step.state==='cancelled')continue
+    const name=step.state==='succeeded'?'NodeRunSucceededEvent':step.state==='exception'?'NodeRunExceptionEvent':'NodeRunFailedEvent'
+    events.push({name,time:start+elapsed,data:{...identity,node_run_result,error}})
+  }
+  return {state,error,warning,finishedAt,outputs:evidence?.body!=null?{...outputs,answer:evidence.body}:outputs,
+    evidence,artifacts,partial,resume,events,agentRounds,approvals:[]}
+}
 
 function fail(message) { throw new PlatformError(422, message) }
 const id = z.uuid()
@@ -104,6 +122,7 @@ function openStudio(ctx, grant, expire, browser) {
   }
   const runs = new Map(), skills = new Map()
   const interrupted=recoverLiveLogs(db)
+  const progress=progressWriter(db)
   const history = browserHistory(db,runs)
   const trials = browserTrials(browser.bridge,grant.controller.signal)
   const saveRun=db.prepare(`INSERT INTO previews SELECT ?,id,?,? FROM drafts WHERE id=?
@@ -129,12 +148,14 @@ function openStudio(ctx, grant, expire, browser) {
     if (version!==undefined && version!==local.version) fail('本地发布已更新，请使用当前发布版本')
     return local
   }
-  function record(key, run, started, body, captures) {
+  function record(key, run, started, body, captures, completed) {
     if (grant.controller.signal.aborted) return
-    if (!captures.length) return saveRun.run(run,started,body,key)
+    if (!completed) return saveRun.run(run,started,body,key)
     db.exec('BEGIN IMMEDIATE')
     try {
       saveRun.run(run,started,body,key)
+      db.prepare('DELETE FROM preview_progress WHERE run=?').run(run)
+      if(completed.local&&!completed.node)storeTimeline(db,run,completed.steps)
       if (captures.length) {
         const insert=db.prepare('INSERT INTO preview_files(run,id,info,root,data) VALUES(?,?,?,?,?)')
         for (const {file,root,bytes} of captures) insert.run(run,file.id,JSON.stringify(file),root??null,bytes)
@@ -150,13 +171,17 @@ function openStudio(ctx, grant, expire, browser) {
       workflowDocumentHash(document), JSON.stringify(document), Date.now())
     return draft(key)
   }
-  const credentialKey=(key,content,version)=>'zhishu-plugin/mcp/'+createHash('sha256').update(location+key+version+content).digest('hex')
-  async function storeHeaders(key,content,rows,version){
+  const credentialKey=(key,content,info)=>'zhishu-plugin/mcp/'+createHash('sha256').update(location+key+info.version+content+(info.headerRevision??'')).digest('hex')
+  async function forgetHeaders(key,content,info){
+    if(info.headerNames?.length)await ctx.credentials.deleteRecord(credentialKey(key,content,info))
+  }
+  async function storeHeaders(key,content,rows,info){
     const headers=headerValues(rows)
-    const ref=credentialKey(key,content,version)
-    if(!rows.length)await ctx.credentials.deleteRecord(ref)
-    else await ctx.credentials.modifyRecord(ref,async()=>({kind:'grant',payload:{headers}}))
-    return Object.keys(headers)
+    info.headerNames=Object.keys(headers)
+    // Concurrent edits stage separate records. Only the winning version keeps its reference.
+    if(!rows.length){delete info.headerRevision;return}
+    info.headerRevision=randomUUID()
+    await ctx.credentials.modifyRecord(credentialKey(key,content,info),async()=>({kind:'grant',payload:{headers}}))
   }
   function resource(key) {
     const child = db.prepare('SELECT name,doc FROM drafts WHERE id=?').get(id.parse(key))
@@ -166,26 +191,41 @@ function openStudio(ctx, grant, expire, browser) {
     const info = JSON.parse(row.info)
     return { id: row.id, kind: info.kind, name: info.name, resource: info, content: row.content,
       localApproved:info.localApproved,
-      readHeaders:async()=>info.headerNames?.length?(await ctx.credentials.readRecord(credentialKey(key,row.content,info.version)))?.payload?.headers??fail('请重新配置认证请求头'):{} }
+      readHeaders:async()=>info.headerNames?.length?(await ctx.credentials.readRecord(credentialKey(key,row.content,info)))?.payload?.headers??fail('请重新配置认证请求头'):{} }
   }
   function bindSkill(key, info, content) {
     if (info.kind !== 'skill' || info.workflowOnly) return
     const name = 'zs-' + info.slug.replaceAll('_', '-')
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || name.length > 64) fail('技能名称不符合 Harness 规范')
-    const files = unpackSkill(location, info, content)
-    try {
-      skills.get(key)?.dispose()
-      skills.delete(key)
-      const unregister = ctx.skills.register({ name, description: info.description || info.name,
-        path: files.path, resourceBase: { kind: 'directory', path: files.root },
-        content: content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, ''), source: 'runtime' })
-      skills.set(key, { path:files.path, dispose() { unregister(); files.dispose() } })
-    } catch (error) { files.dispose(); throw error }
+    const previous=skills.get(key)
+    const files=unpackSkill(location,info,content)
+    const definition={name,description:info.description||info.name,path:files.path,
+      resourceBase:{kind:'directory',path:files.root},content:content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/,''),source:'runtime'}
+    let unregister
+    const next={path:files.path,
+      register(){unregister=ctx.skills.register(definition)},
+      unregister(){unregister?.();unregister=undefined},
+      dispose(){this.unregister();files.dispose()}}
+    function rollback(){
+      next.dispose()
+      try{previous?.register?.()}
+      catch(error){loadIssues.set(key,error.message);throw error}
+    }
+    // Harness keeps the first registration of a name. Suspend the old one without removing its files.
+    try{
+      previous?.unregister?.()
+      next.register()
+    }catch(error){rollback();throw error}
+    return {rollback,commit(){
+      skills.set(key,next)
+      loadIssues.delete(key)
+      previous?.dispose()
+    }}
   }
   const loadIssues = new Map()
   for (const row of db.prepare(`SELECT id,content,json_patch(info,extra) AS info FROM installed
     WHERE json_extract(info,'$.kind')='skill' AND NOT coalesce(json_extract(info,'$.workflowOnly'),0)`).iterate()) {
-    try { bindSkill(row.id, JSON.parse(row.info), row.content) }
+    try { bindSkill(row.id, JSON.parse(row.info), row.content)?.commit() }
     catch (error) { loadIssues.set(row.id, error.message) }
   }
   async function request(path, method, body, signal = grant.controller.signal, stream=false) {
@@ -210,7 +250,7 @@ function openStudio(ctx, grant, expire, browser) {
     }
     return doc
   }
-  const localStore=localResources({db,grant,request,resource,bindSkill,storeHeaders,workflow(key) {
+  const localStore=localResources({db,grant,request,resource,bindSkill,storeHeaders,forgetHeaders,workflow(key) {
     const doc=draft(key)
     const source=exportWorkflowDsl(executable(doc))
     workflowGraph(platformWorkflowSource(source),{},false,'save')
@@ -255,30 +295,26 @@ function openStudio(ctx, grant, expire, browser) {
     }
     if(localStore.busy.has(local))fail('资源正在更新')
     const doc=dependencies && cleanDocument(readWorkflowDsl(dependencies.source).raw)
-    db.exec('BEGIN IMMEDIATE')
-    try {
+    localStore.write(local,()=>{
       if (dependencies) {
-        for (const row of dependencies.rows)
-          putResource(db,row.id,row.family,row.info,row.content)
+        installBindings(db,dependencies)
         info.draftId = create(doc).id
       }
       localStore.archive(local,info.version)
       putResource(db,local,family,info,dependencies?.source??content)
-      bindSkill(local, info, content)
-      db.exec('COMMIT')
-      loadIssues.delete(local)
-    } catch(error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
+      return {info,content}
+    })
     return local
   }
   function localReferences(key,knowledge=false){
     const names=new Set()
     function scan(doc,name){
+      if(!knowledge){
+        for(const ref of resourceIds(doc))if(ref===key){names.add(name);return}
+        return
+      }
       for(const {data} of publicationNodes(doc.workflow.graph)){
-        const refs=knowledge?[...(data.dataset_ids??[]),...(data.resources?.knowledge??[])]:
-          [data.workflow_id,data.review?.resource_id,...Object.values(data.resources??{}).flat(),...(data.prompt_sources??[])]
+        const refs=[...(data.dataset_ids??[]),...(data.resources?.knowledge??[])]
         if(refs.includes(key))names.add(name)
       }
     }
@@ -298,6 +334,54 @@ function openStudio(ctx, grant, expire, browser) {
   function checkUnused(key){
     const names=localReferences(key)
     if(names.length)fail('请先解除引用：'+names.join('、'))
+  }
+  // Keep resources available to already running graphs; retry when the catalog reopens.
+  let pendingCleanup=true
+  async function pruneBindings(){
+    const linked="SELECT 1 FROM installed WHERE family GLOB 'dependency:*' LIMIT 1"
+    if(!db.prepare(linked).get()){pendingCleanup=false;return}
+    db.exec('BEGIN IMMEDIATE')
+    let removed=[]
+    try{
+      pendingCleanup=!!db.prepare("SELECT 1 FROM previews WHERE json_extract(body,'$.state')='running' LIMIT 1").get()
+      if(!pendingCleanup)removed=detachUnusedBindings(db)
+      db.exec('COMMIT')
+    }catch(error){db.exec('ROLLBACK');throw error}
+    for(const row of removed){
+      skills.get(row.id)?.dispose()
+      skills.delete(row.id)
+      await forgetHeaders(row.id,row.content,JSON.parse(row.info))
+    }
+  }
+  async function removeResource(key,version){
+    if(localStore.busy.has(key))fail('资源正在更新')
+    db.exec('BEGIN IMMEDIATE')
+    let snapshots
+    try{
+      const current=db.prepare('SELECT info,content FROM installed WHERE id=?').get(key)
+      if(!current||JSON.parse(current.info).workflowOnly)fail('请选择独立的本地资源')
+      if(version){
+        const saved=db.prepare('SELECT info,content FROM resource_versions WHERE local=? AND version=?').get(key,version)
+        if(!saved||JSON.parse(current.info).version===version)fail('请选择非当前版本')
+        snapshots=[saved]
+        db.prepare('DELETE FROM resource_versions WHERE local=? AND version=?').run(key,version)
+      }else{
+        checkUnused(key)
+        snapshots=[current,...db.prepare('SELECT info,content FROM resource_versions WHERE local=?').all(key)]
+        db.prepare('DELETE FROM resource_versions WHERE local=?').run(key)
+        db.prepare('DELETE FROM installed WHERE id=?').run(key)
+      }
+      for(const row of snapshots)localStore.keepTemplateNumber(JSON.parse(row.info))
+      db.exec('COMMIT')
+    }catch(error){db.exec('ROLLBACK');throw error}
+    if(!version){
+      skills.get(key)?.dispose()
+      skills.delete(key)
+      loadIssues.delete(key)
+    }
+    for(const row of snapshots)await forgetHeaders(key,row.content,JSON.parse(row.info))
+    if(JSON.parse(snapshots[0].info).kind==='workflow')await pruneBindings()
+    return true
   }
   function assertStopped(key,version=null){
     if([...runs.values()].some(run=>run.draft===key && run.snapshot && (!version||run.hash===version))
@@ -391,6 +475,7 @@ function openStudio(ctx, grant, expire, browser) {
     }
     return false
   }
+  const checker={db,grant,validateReview,loadIssues}
   function preparePublication(args) {
     const local = draft(args.id)
     if (local.hash !== args.hash) fail('草稿已变化，请重新加载')
@@ -400,21 +485,23 @@ function openStudio(ctx, grant, expire, browser) {
     for(const {data} of publicationNodes(compiled.workflow.graph))validateReview(data)
     if (['owner','signed-in'].includes(access) && (nodes.length>100 || edges.length>100))
       fail('平台托管目前最多支持 100 个节点、100 条连线。可选择保存本地版本并在本机运行。')
-    const source = exportWorkflowDsl(compiled)
-    workflowGraph(platformWorkflowSource(workflowEngineSource(compiled)), {}, false, 'save')
+    const execution=platformWorkflowSource(workflowEngineSource(compiled),access!=='local')
+    const validation=access==='local'?checkWorkflow(checker,compiled,execution,{},'publish'):undefined
+    if(!validation)workflowGraph(execution, {}, false, 'save')
     const share = access==='market' || z.boolean().default(false).parse(args.share)
     if (share && ['local','cloud'].includes(access)) fail('仅平台托管的工作流可以同时分享模板')
     if (['owner','signed-in'].includes(access) && local.document.app.mode !== 'advanced-chat') fail('平台托管仅支持对话工作流')
     const plan = access === 'local' ? null : publicationPlan({
-      id:local.id,kind:'workflow',name:local.name,description:local.document.app.description || '',content:source,
+      id:local.id,kind:'workflow',name:local.name,description:local.document.app.description || '',content:exportWorkflowDsl(compiled),
     },access,publicationContext,share)
-    return {local, access, plan, get review(){return plan?!!plan.preview.review:needsLocalReview(compiled.workflow.graph)}}
+    return {local, access, plan, validation, get review(){return plan?!!plan.preview.review:needsLocalReview(compiled.workflow.graph)}}
   }
   async function publish(args) {
-    const {local,access,plan}=preparePublication(args)
+    const {local,access,plan,validation}=preparePublication(args)
+    if(validation&&!validation.runnable)fail('本地发布检查未通过：'+validation.issues.join('；'))
     const hosting=['owner','signed-in'].includes(access)
     let existing, sources
-    const snapshot=await plan?.execute(args.confirmation,hosting?async()=>{
+    const snapshot=plan && await plan.execute(args.confirmation,hosting?async()=>{
       const listing=await request('/workflow-apps','GET')
       existing=listing.items.find(row=>row.workflow_id===local.id)
       const base=hosted.link(local.id)
@@ -506,61 +593,6 @@ function openStudio(ctx, grant, expire, browser) {
     })
     return doc
   }
-  function preflight(compiled,source,inputs){
-    const issues=new Set(), unchecked=new Set()
-    let nodes
-    try{nodes=workflowGraph(source,inputs,true,'preflight').nodes}
-    catch(error){
-      issues.add(error.message)
-      nodes=compiled.workflow.graph.nodes
-    }
-    const installed=db.prepare('SELECT info FROM installed WHERE id=?')
-    const child=db.prepare('SELECT 1 FROM drafts WHERE id=?')
-    for(const {data,id:key} of nodes){
-      const issue=message=>issues.add((data.title||key)+' · '+message)
-      if(data.type==='knowledge-retrieval'||data.resources?.knowledge?.length)unchecked.add('知识库读取权限与召回结果')
-      if(data.type==='code'&&data.dsh?.execution!=='sandbox')unchecked.add('本机代码运行环境与沙箱策略')
-      else if(data.type==='http-request'||data.type==='code')unchecked.add('外部服务与沙箱执行')
-      if(data.type==='dsh-browser')unchecked.add('本机 Chrome 与智枢浏览器助手连接')
-      if(data.type==='dsh-human-review'||data.tool_reviews?.length){
-        try{validateReview(data)}catch(error){issue(error.message)}
-        unchecked.add('运行时的人工审核及工具调用结果')
-      }
-      if(data.type!=='llm'&&data.type!=='dsh-agent')continue
-      const model=grant.catalog.find(row=>row.id===data.model?.name)
-      unchecked.add('模型调用与额度')
-      if(!model)issue('当前账号不可用的模型 '+data.model?.name)
-      else{
-        const params=data.model.completion_params
-        if(model.maxTokens&&params?.max_tokens>model.maxTokens)issue('最大输出 token 超过模型限制 '+model.maxTokens)
-        const level=params?.reasoning_effort
-        if(level&&model.reasoning?.efforts&&!model.reasoning.efforts.includes(model.reasoningAliases?.[level]??level))
-          issue('模型不支持思考强度 '+level)
-      }
-      if(data.type!=='dsh-agent')continue
-      if(data.browser)unchecked.add('本机 Chrome 与智枢浏览器助手连接')
-      if(data.execution?.environment==='local'){
-        const tools=resolveLocalTools(data.local_tools,data.resources?.skill?.length??0)
-        if(tools.terminal)unchecked.add('本机终端环境与工作区沙箱策略')
-        else if(tools.edit||tools.read_file||tools.view_image)unchecked.add('本机工作区访问权限')
-      }
-      for(const [kind,keys] of Object.entries(data.resources??{})){
-        if(kind==='knowledge'||!Array.isArray(keys))continue
-        for(const ref of keys){
-          if(typeof ref!=='string')continue
-          if(kind==='workflow'&&child.get(ref)){unchecked.add('Agent 按需调用的子工作流');continue}
-          const row=installed.get(ref), info=row&&JSON.parse(row.info)
-          if(info?.kind!==kind)issue('未找到 '+kind+' 资源 '+ref)
-          else if(kind==='skill'){
-            if(data.execution?.environment==='local')unchecked.add('本机技能与工作区访问权限')
-            else if(!info.id)issue('技能 '+info.name+' 尚未上传到云端')
-            else unchecked.add('技能上传与沙箱绑定')
-          }else unchecked.add('Agent 工具访问权限与实际调用')
-        }
-      }
-    }
-    return {runnable:!issues.size,issues:[...issues],unchecked:[...unchecked]}
-  }
   function edit(input){
     const row=input.id?draft(input.id):null
     const source=input.action==='restore'?db.prepare('SELECT doc FROM versions WHERE draft=? AND id=?').get(id.parse(input.id),id.parse(input.version_id))?.doc:input.source
@@ -572,7 +604,7 @@ function openStudio(ctx, grant, expire, browser) {
     workflowGraph(execution,{},false,'save')
     const hash=workflowDocumentHash(document)
     if(input.action==='validate')return {valid:true,saveable:true,hash,nodes:compiled.workflow.graph.nodes.length,
-      ...preflight(compiled,execution,z.record(z.string(),z.json()).parse(input.inputs??{}))}
+      ...checkWorkflow(checker,compiled,execution,z.record(z.string(),z.json()).parse(input.inputs??{}))}
     if(!row||!source||row.hash!==input.hash)fail('请提供完整 source 并核对草稿 hash')
     if(hash===row.hash)return {id:row.id,hash,changed:false}
     const backup=randomUUID(),name=title.parse(document.app.name)
@@ -661,12 +693,15 @@ function openStudio(ctx, grant, expire, browser) {
             try{return [{id,name,...childSchema(JSON.parse(doc))}]}
             catch(error){return [{id,name,issue:error.message}]}
           })
-        case 'list': return {
-          drafts: hosted.list().map(({app,...row})=>({ ...row, icon:appIcon(app) })),
-          models: grant.catalog.map(({ id, name, input, maxTokens, reasoning, reasoningAliases }) =>
-            ({ id, name, input, maxTokens, reasoning, reasoningAliases })),
-          installed: db.prepare('SELECT id,info FROM installed').all().map(row =>
-            ({...JSON.parse(row.info), local:row.id, issue:loadIssues.get(row.id)})),
+        case 'list': {
+          if(pendingCleanup)await pruneBindings()
+          return {
+            drafts: hosted.list().map(({app,...row})=>({ ...row, icon:appIcon(app) })),
+            models: grant.catalog.map(({ id, name, input, maxTokens, reasoning, reasoningAliases }) =>
+              ({ id, name, input, maxTokens, reasoning, reasoningAliases })),
+            installed: db.prepare('SELECT id,info FROM installed').all().map(row =>
+              ({...JSON.parse(row.info), local:row.id, issue:loadIssues.get(row.id)})),
+          }
         }
         case 'resourceSummary': {
           const row=db.prepare('SELECT id,info FROM installed WHERE id=?').get(id.parse(args.id))
@@ -686,9 +721,12 @@ function openStudio(ctx, grant, expire, browser) {
         case 'save': {
           const doc = cleanDocument(args.document)
           const hash = workflowDocumentHash(doc)
+          const key = id.parse(args.id)
+          const content=JSON.stringify(doc)
           const result = db.prepare('UPDATE drafts SET doc=?,name=?,updated=?,hash=? WHERE id=? AND hash=?')
-            .run(JSON.stringify(doc), title.parse(doc.app.name), Date.now(), hash, id.parse(args.id), z.string().parse(args.hash))
+            .run(content, title.parse(doc.app.name), Date.now(), hash, key, z.string().parse(args.hash))
           if (!result.changes) throw new PlatformError(409, '草稿已被其他窗口修改，请重新加载')
+          pendingCleanup=true
           return { hash }
         }
         case 'remove': {
@@ -705,11 +743,12 @@ function openStudio(ctx, grant, expire, browser) {
             db.prepare('DELETE FROM previews WHERE draft=?').run(local.id)
             db.prepare('DELETE FROM drafts WHERE id=?').run(local.id)
             db.exec('COMMIT')
-            return true
           } catch (error) {
             db.exec('ROLLBACK')
             throw error
           }
+          await pruneBindings()
+          return true
         }
         case 'versions': return db.prepare(`SELECT v.id,v.hash,v.created,v.url,p.version IS v.id AS current
           FROM versions v LEFT JOIN local_publications p ON p.draft=v.draft
@@ -724,8 +763,9 @@ function openStudio(ctx, grant, expire, browser) {
             const removed=db.prepare('DELETE FROM versions WHERE draft=? AND id=?').run(key,version)
             if(!removed.changes)fail('版本不存在')
             db.exec('COMMIT')
-            return true
           }catch(error){db.exec('ROLLBACK');throw error}
+          await pruneBindings()
+          return true
         }
         case 'version': {
           const row=db.prepare('SELECT doc FROM versions WHERE draft=? AND id=?').get(id.parse(args.id),id.parse(args.version))
@@ -763,6 +803,7 @@ function openStudio(ctx, grant, expire, browser) {
         case 'mcpTest': {
           const item=args.id?resource(id.parse(args.id)):{kind:'mcp',content:z.string().max(10000).parse(args.content)}
           if(item.kind!=='mcp')fail('请选择 MCP')
+          if(args.id&&args.version!==undefined&&args.version!==item.resource.version)fail('资源已更改')
           if(args.headers){
             const values=headerValues(args.headers)
             item.readHeaders=async()=>values
@@ -771,12 +812,33 @@ function openStudio(ctx, grant, expire, browser) {
           if(args.id){
             const key=item.id
             const current=db.prepare('SELECT content,info FROM installed WHERE id=?').get(key)
-            if(current?.content!==item.content||JSON.parse(current.info).version!==item.resource.version)fail('资源已更改')
-            const names=args.headers?await storeHeaders(key,item.content,args.headers,item.resource.version):item.resource.headerNames??[]
-            db.prepare("UPDATE installed SET info=json_set(info,'$.headerNames',json(?),'$.localApproved',json('true'),'$.toolCount',?),extra=json_set(extra,'$.tools',json(?)) WHERE id=? AND content=?")
-              .run(JSON.stringify(names),tools.length,JSON.stringify(tools),key,item.content)
+            const info=current&&JSON.parse(current.info)
+            if(current?.content!==item.content||info.version!==item.resource.version||info.headerRevision!==item.resource.headerRevision||localStore.busy.has(key))fail('资源已更改')
+            info.localApproved=true
+            info.toolCount=tools.length
+            if(args.headers)await storeHeaders(key,item.content,args.headers,info)
+            try{
+              check()
+              const saved=db.prepare("UPDATE installed SET info=?,extra=json_set(extra,'$.tools',json(?)) WHERE id=? AND content=? AND info=?")
+                .run(JSON.stringify(info),JSON.stringify(tools),key,item.content,current.info)
+              if(!saved.changes)fail('资源已更改，请重新测试')
+            }catch(error){
+              if(args.headers)await forgetHeaders(key,item.content,info)
+              throw error
+            }
+            if(args.headers)await forgetHeaders(key,item.content,item.resource)
           }
           return tools
+        }
+        case 'skillImportPlan':
+        case 'skillImport': {
+          const {zip, ...plan}=await prepareSkillImport(ctx,args,signal ?? grant.controller.signal)
+          check()
+          if(args.action==='skillImportPlan')return plan
+          if(plan.digest!==args.digest)fail('技能文件已变化，请重新核对文件清单')
+          const local=await localStore.create({kind:'skill',slug:plan.slug,name:plan.name,
+            description:plan.description,version:'1.0.0',zip})
+          return {local}
         }
         case 'globalSkills': return globalSkills(ctx, args, signal ?? grant.controller.signal)
         case 'skillPreview': return skillPreview(ctx, skills, args, signal ?? grant.controller.signal)
@@ -791,25 +853,7 @@ function openStudio(ctx, grant, expire, browser) {
         }
         case 'resourceHistory': return localStore.history(id.parse(args.id))
         case 'resourceRestore': return localStore.restore(id.parse(args.id),args.version)
-        case 'deleteResourceVersion': {
-          const key=id.parse(args.id),version=z.string().min(1).parse(args.version)
-          if(localStore.busy.has(key))fail('资源正在更新')
-          const saved=db.prepare(`SELECT v.content,v.info FROM resource_versions v JOIN installed i ON i.id=v.local
-            WHERE v.local=? AND v.version=? AND v.version<>json_extract(i.info,'$.version')`).get(key,version)
-          if(!saved)fail('请选择非当前版本')
-          const info=JSON.parse(saved.info)
-          localStore.busy.add(key)
-          try{
-            if(info.headerNames?.length)await ctx.credentials.deleteRecord(credentialKey(key,saved.content,version))
-            check()
-            if(info.kind==='workflow'&&info.own&&info.draftId&&/^1\.0\.\d+$/.test(version)){
-              const floor=Number(version.split('.')[2])+1
-              db.prepare(`INSERT INTO template_numbers VALUES(?,?)
-                ON CONFLICT(draft) DO UPDATE SET next_patch=max(next_patch,excluded.next_patch)`).run(info.draftId,floor)
-            }
-            return !!db.prepare('DELETE FROM resource_versions WHERE local=? AND version=?').run(key,version).changes
-          }finally{localStore.busy.delete(key)}
-        }
+        case 'deleteResourceVersion': return removeResource(id.parse(args.id),z.string().min(1).parse(args.version))
         case 'withdrawResource': return localStore.withdraw(id.parse(args.id))
         case 'localCreate': return localStore.create(args)
         case 'skillInfo': return localStore.inspect(args.zip)
@@ -871,19 +915,7 @@ function openStudio(ctx, grant, expire, browser) {
         }
         case 'install': return install(args.id)
         case 'resource': return db.prepare('SELECT content FROM installed WHERE id=?').get(id.parse(args.id))?.content??resource(args.id).content
-        case 'uninstall': {
-          const key = id.parse(args.id)
-          checkUnused(key)
-          if(localStore.busy.has(key)) fail('资源正在提交')
-          const snapshots=db.prepare("SELECT info,content FROM installed WHERE id=? UNION ALL SELECT info,content FROM resource_versions WHERE local=?").all(key,key)
-          for(const snap of snapshots)if(JSON.parse(snap.info).headerNames?.length)await ctx.credentials.deleteRecord(credentialKey(key,snap.content,JSON.parse(snap.info).version))
-          db.prepare('DELETE FROM resource_versions WHERE local=?').run(key)
-          skills.get(key)?.dispose()
-          skills.delete(key)
-          loadIssues.delete(key)
-          db.prepare('DELETE FROM installed WHERE id=?').run(key)
-          return true
-        }
+        case 'uninstall': return removeResource(id.parse(args.id))
         case 'localChats': return localChats(db,args)
         case 'localTurns': return localTurns(db,args)
         case 'liveLogs': {
@@ -921,17 +953,13 @@ function openStudio(ctx, grant, expire, browser) {
           if(active?.draft===args.id && active?.fallback)return active.fallback
           const row=db.prepare('SELECT body FROM previews WHERE draft=? AND id=?').get(id.parse(args.id),id.parse(args.run))
           if(!row)fail('运行日志已过期')
-          const stored=JSON.parse(row.body)
-          restoreRounds(stored.steps)
-          return stored
+          return readLive(db,JSON.parse(row.body))
         }
         case 'runVersion':
         case 'debug': {
           const local = args.action==='runVersion' ? publishedLocal(args) : draft(args.id)
           if (!local.version && local.hash !== args.hash) fail('草稿已变化，请重新加载')
           if (local.version && (args.node || args.pool)) fail('本地版本仅支持完整运行')
-          if (local.version && args.conversation && args.history===undefined)
-            args={...args,history:localTurns(db,args,true)}
           local.document=executable(local)
           // Only published chats can reattach to this run in the desktop conversation list.
           const headless=options?.headless&&!(local.version&&local.document.app.mode==='advanced-chat')
@@ -943,17 +971,30 @@ function openStudio(ctx, grant, expire, browser) {
           return debugGraph(local, args, grant, request, runs, resource,
             (key,source,node)=>attachSkills(key,source,resource,{node}), record, {
               ...options, headless, browser:{...browser,record:history.record}, workspace:signal=>workspace(local.id,args.sessionId,options?.session,signal),
-              registerRun(conversation,save){
+              progress, registerRun(conversation,save,{chat,variables,turns}){
                 db.exec('BEGIN IMMEDIATE')
                 try{
                   check()
-                  if(local.version){
-                    if(openLocal(local.id,local.version)?.version!==local.version)fail('本地发布已更新，请使用当前发布版本')
-                    if(db.prepare("SELECT 1 FROM previews WHERE json_extract(body,'$.state')='running' AND draft=? AND json_extract(body,'$.conversation_id')=? LIMIT 1")
-                      .get(local.id,conversation))fail('本对话正在运行，请从对话历史打开当前进度')
+                  if(local.version && openLocal(local.id,local.version)?.version!==local.version)fail('本地发布已更新，请使用当前发布版本')
+                  const prior={history:[],variables:[]}
+                  if(chat && args.conversation){
+                    // Serialize continuation with registration so an overlapping run cannot commit stale state.
+                    const scope=`draft=? AND json_extract(body,'$.conversation_id')=? AND json_extract(body,'$.local')=?
+                      AND json_extract(body,'$.node') IS NULL`
+                    const keys=[local.id,conversation,Number(!!local.version)]
+                    if(db.prepare(`SELECT 1 FROM previews WHERE ${scope} AND json_extract(body,'$.state')='running' LIMIT 1`)
+                      .get(...keys))fail('本对话正在运行，请从对话历史打开当前进度')
+                    if(variables){
+                      const row=db.prepare(`SELECT json_extract(body,'$.conversationValues') AS saved FROM previews
+                        WHERE ${scope} AND json_extract(body,'$.state')='succeeded'
+                        AND json_type(body,'$.conversationValues')='array' ORDER BY started DESC,rowid DESC LIMIT 1`).get(...keys)
+                      if(row)prior.variables=JSON.parse(row.saved)
+                    }
+                    if(local.version && turns)prior.history=localTurns(db,args,turns)
                   }
                   if(!save().changes)fail('工作流已删除，请刷新')
                   db.exec('COMMIT')
+                  return prior
                 }catch(error){db.exec('ROLLBACK');throw error}
               },
               localSkill(key) {
@@ -967,21 +1008,32 @@ function openStudio(ctx, grant, expire, browser) {
         }
         case 'toolCall': {
           const run=id.parse(args.run), index=z.int().nonnegative().parse(args.index)
-          const live=runs.get(run)?.toolCalls[index]
+          const draft=id.optional().parse(args.id)??null, active=runs.get(run)
+          const live=(!draft||active?.draft===draft) && active?.toolCalls[index]
           if(live) return toolDetail(live)
-          // A cancelled or failed node may have a trace but no outputs.steps.
-          const row=db.prepare('SELECT body FROM previews WHERE id=?').get(run)
-          if(row) for(const step of JSON.parse(row.body).steps) {
-            for(const attempt of step.attempts??[]) for(const round of [attempt,...attempt.rounds??[]]) {
-              const call=round.calls?.find(item=>item.callIndex===index)
-              if(call?.arguments!=null) return toolDetail(call)
-            }
-          }
+          // Fixed nodes store calls on the attempt; Agents store them on individual rounds.
+          const row=db.prepare(`SELECT c.value AS item FROM previews p
+            CROSS JOIN json_each(p.body,'$.steps') s
+            CROSS JOIN json_each(s.value,'$.attempts') a
+            LEFT JOIN json_each(a.value,'$.rounds') r ON true
+            CROSS JOIN json_each(coalesce(r.value,a.value),'$.calls') c
+            WHERE p.id=? AND (? IS NULL OR p.draft=?) AND json_extract(c.value,'$.callIndex')=?
+              AND json_extract(c.value,'$.arguments') IS NOT NULL LIMIT 1`).get(run,draft,draft,index)
+          if(row)return toolDetail(JSON.parse(row.item))
           return fail('找不到工具调用记录')
         }
+        case 'savedStep': return savedStep(db,args)
         case 'stream': {
-          const run = runs.get(id.parse(args.run))
-          if (!run) fail('运行记录已过期')
+          const key=id.parse(args.run)
+          const run = runs.get(key)
+          if (!run) {
+            const saved=db.prepare("SELECT body FROM previews WHERE id=?").get(key)
+            if(!saved)throw new PlatformError(404,'运行记录已过期')
+            const log=JSON.parse(saved.body)
+            if(log.state==='running')throw new PlatformError(409,'任务正在另一个 Harness 实例中运行，请在原窗口审核或停止')
+            return new Response('data: '+JSON.stringify(replayRun(log))+'\n\n',
+              {headers:{'Content-Type':'text/event-stream','Cache-Control':'no-store'}})
+          }
           let offset = 0, unsubscribe, reviewRevision
           const encoder = new TextEncoder()
           return new Response(new ReadableStream({

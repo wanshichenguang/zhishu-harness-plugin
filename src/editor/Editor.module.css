@@ -175,6 +175,11 @@
 .dialog { box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; width: min(480px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 64px)); padding: 16px; border: 0.5px solid var(--dsw-alias-border-l2, #e0e3e8); border-radius: 14px; background: var(--dsw-alias-bg-base, #fff); box-shadow: 0 20px 48px #1018282e; }
 .dialog header { display: flex; align-items: center; justify-content: space-between; }
 .dialog h3 { margin: 0; font-size: 15px; }
+.skillOption { display: flex; gap: 10px; align-items: center; padding: 10px; border-radius: 8px; font-size: 13px; }
+.skillOption:hover { background: var(--dsw-alias-bg-subtle, #8881); }
+.skillOption > .grow { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+.skillOption small { display: block; margin-top: 4px; color: var(--dsw-alias-label-secondary, #667085); font-weight: normal; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.skillOption button { display: inline-flex; align-items: center; gap: 3px; }
 .dialogList { display: flex; flex-direction: column; gap: 4px; min-height: 80px; overflow: auto; }
 .dialogActions { display: flex; justify-content: flex-end; gap: 8px; }
 .option[aria-pressed=true] { background: var(--dsw-alias-bg-module-platform, #f2f4f7); color: var(--accent); }

@@ -156,14 +156,14 @@ export async function operate(input,context,exec){
         return {id,access:'local',local_version_id:result.version,
           published_hash:result.published_hash,verified:true,hasUnpublishedChanges:false}
       }
-      const {local,plan:publication,review}=plan(args)
+      const {local,plan:publication,review,validation}=plan(args)
       const {confirmation,...preview}=publication?.preview??{}
       const remote=['owner','signed-in'].includes(args.access)
       const existing=remote&&(await request('/workflow-apps','GET',null,signal)).items.find(row=>row.workflow_id===id)
       if(existing)args.current=existing.current_version_id
       const access=existing?.access??args.access
       if(input.action==='publish'&&existing&&args.access!==access)throw Error('原应用访问范围为 '+access+'，请沿用原范围。单独调整权限请使用 host_change')
-      if(input.action==='publish_plan')return {...preview,id,hash:args.hash,access,current:args.current,app:existing?.id,
+      if(input.action==='publish_plan')return {...preview,...validation,id,hash:args.hash,access,current:args.current,app:existing?.id,
         requires_confirmation:args.access!=='local',review,local_version_id:local.local_version_id,
         published_hash:local.published_hash,hasUnpublishedChanges:local.hasUnpublishedChanges}
       if(args.access!=='local'){

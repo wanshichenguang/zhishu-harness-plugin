@@ -14,24 +14,6 @@ export function reasoningBudget() {
   }
 }
 
-// Before alpha.43 a tool-producing reply was only retained in the next request.
-// Match that exact assistant message, never an unrelated earlier conversation turn.
-export function restoreRounds(steps) {
-  const append=reasoningBudget()
-  for(const step of steps??[])for(const attempt of step.attempts??[]) {
-    if(attempt.service!=='agent' || !attempt.messages)continue
-    for(const round of attempt.rounds??[]) {
-      if(round.reasoning!==undefined || !round.calls?.length || !Number.isInteger(round.messageCount))continue
-      const message=attempt.messages[round.messageCount]
-      if(message?.role!=='assistant' || !Array.isArray(message.content))continue
-      const call=message.content.find(block=>block.type==='tool-call')
-      if(!call?.id || call.id!==round.calls[0].id)continue
-      for(const part of message.content)if(part.type==='reasoning' && typeof part.text==='string')append(round,part.text)
-    }
-  }
-  return steps
-}
-
 export function chatRound(item,attempt,round) {
   const {started,elapsed,reasoning,reasoningTruncated,error,calls}=item
   const callIndices=calls.map(call=>call.callIndex).filter(Number.isInteger)

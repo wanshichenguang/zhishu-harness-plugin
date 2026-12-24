@@ -1,6 +1,7 @@
 /** Agent node toolbox fields: the capabilities it may use and saved prompts inserted into its instructions. */
 import { useEffect, useState, type ReactNode } from 'react'
 import css from './Editor.module.css'
+import { AgentSkills } from './AgentSkills.tsx'
 import { Section, usePanel, type AgentChoice } from './fields.tsx'
 import type { Json, NodeData } from './types.ts'
 
@@ -72,7 +73,7 @@ export function AgentResourcesField() {
     item: choices.find(value => value.kind === category && value.id === id) })))
   const hint = chosen.some(({ category }) => supportsDeferred(category)) ? t('agentCallHint') : t('agentResourcesHint')
   return <Section title={t('agentResources')} hint={hint} actions={!readonly && <button type="button" className={css.link}
-    onClick={() => { setOpen(true); setQuery('') }}>+ {t('addCapability')}</button>}>
+    onClick={() => { setKind('skill'); setOpen(true); setQuery('') }}>+ {t('addCapability')}</button>}>
     {chosen.map(({ category, id, item }) => <div key={`${category}:${id}`} className={css.row}>
       <span className={`${css.chip} ${css.capabilityName}`} title={item?.name ?? id} data-broken={agent !== null && !item}>{t(`resource.${category}`)} · {item?.name ?? id}</span>
       {agent !== null && !item && <span className={css.hint}>{t('resourceMissing')}</span>}
@@ -90,17 +91,18 @@ export function AgentResourcesField() {
     </div>)}
     {open && <Dialog title={t('addCapability')} close={() => { setOpen(false) }}>
       <div className={css.segment}>{KINDS.map(category => <button key={category} type="button" aria-pressed={kind === category}
-        onClick={() => { setKind(category) }}>{t(`resource.${category}`)}</button>)}</div>
+        onClick={() => { setKind(category); setQuery('') }}>{t(`resource.${category}`)}</button>)}</div>
       {kind === 'knowledge' && <p className={css.hint}>{agent?.knowledge ? t('resourceKnowledgeHint') : agent?.knowledgeStatus ?? t('knowledgeSignIn')}</p>}
       <input type="search" className={css.input} aria-label={t('searchResource')} placeholder={t('searchResource')} value={query}
         onChange={(event) => { setQuery(event.target.value) }} />
+      {kind==='skill'?<AgentSkills query={query} selected={selected(kind)} toggle={(id,on)=>toggle(kind,id,on)}/>:
       <div className={css.dialogList}>
         {agent === null ? <p className={css.hint}>{t('resourcesLoading')}</p> : matches.length ? matches.map(item =>
           <label key={item.id} className={css.check}><input type="checkbox" checked={selected(kind).includes(item.id)}
             onChange={(event) => { toggle(kind, item.id, event.target.checked) }} />
           <span className={css.grow}>{item.name}</span><span className={css.hint}>{sourceLabel(item, t)}</span></label>)
           : <p className={css.hint}>{t('noResources')}</p>}
-      </div>
+      </div>}
     </Dialog>}
   </Section>
 }

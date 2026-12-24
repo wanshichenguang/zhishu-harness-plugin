@@ -61,12 +61,14 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
   const others=kind==='skill'&&['all','harness','directory'].includes(mode)?native.filter(r=>!managed.has(r.name)&&
     (mode==='all'||(mode==='directory')===!!r.discoveredOnly)&&
     [r.name,r.description,r.source].join(' ').toLowerCase().includes(query.toLowerCase())):[]
-  const rows=data?.installed.filter(r=>r.kind===kind && !r.workflowOnly && (mode==='all'||mode===(r.own?'own':'downloaded')||mode==='harness'&&available.has('zs-'+r.slug.replaceAll('_','-'))) && [r.slug,r.name,r.description].join(' ').toLowerCase().includes(query.toLowerCase()))
+  const rows=data?.installed.filter(r=>r.kind===kind && (!r.workflowOnly||kind==='mcp') &&
+    (mode==='all'||mode===(r.workflowOnly?'linked':r.own?'own':'downloaded')||mode==='harness'&&available.has('zs-'+r.slug.replaceAll('_','-'))) &&
+    [r.slug,r.name,r.description].join(' ').toLowerCase().includes(query.toLowerCase()))
   const {visible,pager}=useResourcePage([...(rows??[]),...others],query,mode)
   if(kind==='workflow'&&!rows?.length&&!error)return null
   return <div className={kind==='workflow'?'zs-page zs-versions':'zs-resource-list'}>
     <div className="zs-row"><h2>{title} · {pager.total}</h2>
-      {kind!=='workflow'&&<><div className="zs-filters">{['all','own','downloaded',...(kind==='skill'?['harness','directory']:[])].map(k=><button key={k} aria-pressed={mode===k} onClick={()=>setMode(k)}>{t('filter_'+k)}</button>)}</div>
+      {kind!=='workflow'&&<><div className="zs-filters">{['all','own','downloaded',...(kind==='mcp'?['linked']:[]),...(kind==='skill'?['harness','directory']:[])].map(k=><button key={k} aria-pressed={mode===k} onClick={()=>setMode(k)}>{t('filter_'+k)}</button>)}</div>
       {kind==='skill'&&<BrowserSetup t={t}/>}
       <button className="zs-primary" disabled={!data||busy} onClick={()=>create({})}><Plus size={15}/>{t('newResource')+title}</button></>}</div>
     {error&&<p role="alert">{error}</p>}
@@ -83,11 +85,11 @@ export function LocalResources({harnessSkills,kind,query,revision,t,Glyph}) {
         {kind==='mcp'&&<small>{row.transport==='sse'?'SSE':'Streamable HTTP'} · {row.toolCount==null?t('testConnection'):t('operations')+' '+row.toolCount}</small>}
       </button>
       {row.issue && <span role="alert">{row.issue}</span>}
-      <footer><small>{t(!row.own?'fromMarket':({ready:'cloudSaved',pending:'pendingReview',published:'sharedResource',rejected:'rejectedResource',withdrawn:'withdrawnResource'})[row.state]??'localOnly')}</small>
-        {row.own&&!row.id&&kind!=='workflow'&&<button disabled={busy} onClick={()=>{if(window.confirm(t('publishPrivate')+' · '+row.name+'\n'+t('cloudNote')))void refresh('cloudUpload',row)}}><CloudUpload size={14}/>{t('cloudSave')}</button>}
-        {row.own&&row.state!=='published'&&<button className="zs-share-resource" disabled={busy} onClick={()=>submit(row)}><CloudUpload size={14}/>{t('shareMarket')}</button>}
+      <footer><small>{t(row.workflowOnly?'filter_linked':!row.own?'fromMarket':({ready:'cloudSaved',pending:'pendingReview',published:'sharedResource',rejected:'rejectedResource',withdrawn:'withdrawnResource'})[row.state]??'localOnly')}</small>
+        {!row.workflowOnly&&row.own&&!row.id&&kind!=='workflow'&&<button disabled={busy} onClick={()=>{if(window.confirm(t('publishPrivate')+' · '+row.name+'\n'+t('cloudNote')))void refresh('cloudUpload',row)}}><CloudUpload size={14}/>{t('cloudSave')}</button>}
+        {!row.workflowOnly&&row.own&&row.state!=='published'&&<button className="zs-share-resource" disabled={busy} onClick={()=>submit(row)}><CloudUpload size={14}/>{t('shareMarket')}</button>}
         <button disabled={busy} onClick={()=>show(row)}>{t('manageResource')}</button>
-        <button title={t('uninstall')} aria-label={t('uninstall')} disabled={busy} onClick={()=>{if(window.confirm(t('localGone')+'\n'+resourceTitle(row)))void refresh('uninstall',row)}}><Trash2 size={15}/></button>
+        {!row.workflowOnly&&<button title={t('uninstall')} aria-label={t('uninstall')} disabled={busy} onClick={()=>{if(window.confirm(t('localGone')+'\n'+resourceTitle(row)))void refresh('uninstall',row)}}><Trash2 size={15}/></button>}
       </footer>
     </article>)}
     {visible.filter(skill=>!skill.local).map(skill=><article className="zs-resource zs-native" key={skill.name}>
@@ -278,7 +280,7 @@ function Connection({row,t,config,setConfig,headers,setHeaders,content,tools,set
   }
   async function test(){
     wait(true);report('');setTools(null)
-    try{setTools(await studio('mcpTest',{id:row?.local,content,headers:replace&&!platform?headers:undefined}))}
+    try{setTools(await studio('mcpTest',{id:row?.local,version:row?.version,content,headers:replace&&!platform?headers:undefined}))}
     catch(e){report(e.message)}finally{wait(false)}
   }
   return <section className="zs-connection">
@@ -319,6 +321,9 @@ function Connection({row,t,config,setConfig,headers,setHeaders,content,tools,set
 Object.assign(resourceZh,{clearLocalVersion:'删除本地版本',clearVersionConfirm:'永久删除这个本地历史版本？当前版本和云端资源会保留。'})
 Object.assign(resourceEn,{clearLocalVersion:'Delete local version',clearVersionConfirm:'Delete this local version permanently? The current version and cloud copies will be kept.'})
 
+Object.assign(resourceZh,{filter_linked:'工作流依赖',pinnedMcp:'工作流绑定了这个版本。测试并保存后，引用它的工作流可在本机使用此连接。删除所有引用后自动清理。'})
+Object.assign(resourceEn,{filter_linked:'Workflow dependencies',pinnedMcp:'This version is pinned. Test and save the connection for local runs. It is removed when no workflow references it.'})
+
 function ResourceDetail({row,t,close,next,share}){
   const [data,set]=useState(null),[error,report]=useState(''),[busy,wait]=useState(false)
   const [headers,setHeaders]=useState([]),[tools,setTools]=useState(null)
@@ -344,8 +349,9 @@ function ResourceDetail({row,t,close,next,share}){
     <div className="zs-fields">
       <div className="zs-row"><strong>{row.kind==='skill'?row.name:row.slug} · v{row.version}</strong><small>{t('activeVersion')}</small>
         {row.kind==='skill'&&!row.issue&&<small>{t('skillCommand')} <code>/zs-{row.slug.replaceAll('_','-')}</code></small>}
-        {row.own&&row.state!=='published'&&<button className="zs-share-resource" disabled={busy} onClick={share}><CloudUpload size={14}/>{t('shareMarket')}</button>}
-        {row.own&&row.kind!=='workflow'&&data&&<button className="zs-primary" onClick={()=>next(data.source)}>{t('newVersion')}</button>}</div>
+        {!row.workflowOnly&&row.own&&row.state!=='published'&&<button className="zs-share-resource" disabled={busy} onClick={share}><CloudUpload size={14}/>{t('shareMarket')}</button>}
+        {!row.workflowOnly&&row.own&&row.kind!=='workflow'&&data&&<button className="zs-primary" onClick={()=>next(data.source)}>{t('newVersion')}</button>}</div>
+      {row.workflowOnly&&<p className="zs-life-info">{t('pinnedMcp')}</p>}
       {row.description&&<p>{row.description}</p>}
       {error&&<p role="alert">{error}</p>}
       {data&&<>
@@ -353,13 +359,13 @@ function ResourceDetail({row,t,close,next,share}){
         {data.config?<Connection {...{row,t,headers,setHeaders,tools,setTools}} content={data.content} config={data.config} setConfig={config=>set(old=>({...old,config}))}/>:
           <ResourcePreview data={data} kind={row.kind} local={row.local} t={t}/>}
         {!tools&&data.cached&&<ToolList tools={data.cached} t={t} cached/>}
-        <div className="zs-row"><strong>{t('releaseHistory')}</strong>
+        {!row.workflowOnly&&<><div className="zs-row"><strong>{t('releaseHistory')}</strong>
           {row.own&&row.id&&<button disabled={busy} onClick={()=>act('reviewStatus')}>{t('reviewCheck')}</button>}
           {row.own&&['pending','published'].includes(row.state)&&<button disabled={busy} onClick={()=>act('withdrawResource')}>{t('withdrawResource')}</button>}</div>
         {!data.history.length&&<small>{t('noVersion')}</small>}
         {data.history.map(v=><div className="zs-row" key={v.version}><strong>v{v.version}</strong><small>{new Date(v.created).toLocaleString()}</small>
           <button disabled={busy} onClick={()=>act('resourceRestore',v.version)}>{t('restoreResource')}</button>
-          <button disabled={busy} onClick={()=>act('deleteResourceVersion',v.version)}>{t('clearLocalVersion')}</button></div>)}
+          <button disabled={busy} onClick={()=>act('deleteResourceVersion',v.version)}>{t('clearLocalVersion')}</button></div>)}</>}
       </>}
     </div>
   </Modal>

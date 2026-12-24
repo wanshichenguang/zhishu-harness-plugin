@@ -1,6 +1,6 @@
 /** JSON variables, selectors, and text references used by native workflow nodes. */
 import { z } from 'zod'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { JsonValue } from '../json.ts'
 import type { NativeNodeContext } from './workflow-native-engine.ts'
 
 type Read = NativeNodeContext['read']

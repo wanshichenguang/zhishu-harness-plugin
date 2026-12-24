@@ -31,34 +31,8 @@ export const CHAT_MODE = 'advanced-chat'
 export function documentScope(document: EditorDocument): VariableScope {
   const environment = document.workflow.environment_variables
   return document.app.mode === CHAT_MODE
-    ? { environment, conversation: document.workflow.conversation_variables ?? [], managed: contextSettings(document).enabled }
+    ? { environment, conversation: document.workflow.conversation_variables ?? [] }
     : environment
-}
-
-/** App-level context management of a chatflow (`dsh.context`): how much of the conversation its models see. */
-export interface ContextSettings {
-  enabled: boolean
-  /** Most recent turns the models see. */
-  turns: number
-  /** Older turns are dropped, or folded into a summary by a model. */
-  compression: 'drop' | 'summary'
-  /** Model that writes the summary; the first model node's when `null`. */
-  model: { provider: string; name: string } | null
-}
-
-/**
- * Read a document's context management settings.
- * @param document - workflow document.
- * @returns the settings, off when the document has none, as one imported from Dify.
- */
-export function contextSettings(document: EditorDocument): ContextSettings {
-  const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown> : {}
-  const context = record(record(document.dsh).context), model = record(context.model)
-  return { enabled: context.enabled === true, turns: typeof context.turns === 'number' ? context.turns : 10,
-    compression: context.compression === 'summary' ? 'summary' : 'drop',
-    model: typeof model.provider === 'string' && typeof model.name === 'string' && model.provider && model.name
-      ? { provider: model.provider, name: model.name } : null }
 }
 
 /** A node field the checklist pointed at, marked in its panel until another node is selected. */
@@ -89,6 +63,7 @@ export class EditorStore {
   private future: EditorDocument[] = []
   private listeners = new Set<() => void>()
   private snapshot: EditorSnapshot
+  private validationDocument: EditorDocument
   private merging: { node: string; at: number } | undefined
 
   /**
@@ -96,6 +71,7 @@ export class EditorStore {
    * @param now - clock for merging field edits.
    */
   constructor(document: EditorDocument, private readonly now: () => number = Date.now) {
+    this.validationDocument = document
     this.snapshot = { document, selected: null, canUndo: false, canRedo: false, attention: null, revision: 0 }
   }
 
@@ -104,6 +80,9 @@ export class EditorStore {
    * @returns the latest snapshot.
    */
   readonly getSnapshot = (): EditorSnapshot => this.snapshot
+
+  /** The last graph and variable definitions, ignoring position and viewport changes. */
+  readonly getValidationDocument = (): EditorDocument => this.validationDocument
 
   /**
    * Listen for changes.
@@ -115,7 +94,8 @@ export class EditorStore {
     return () => { this.listeners.delete(listener) }
   }
 
-  private publish(next: Partial<EditorSnapshot>): void {
+  private publish(next: Partial<EditorSnapshot>, layoutOnly = false): void {
+    if (next.document && !layoutOnly) this.validationDocument = next.document
     const revision = next.document && next.document !== this.snapshot.document ? this.snapshot.revision + 1 : this.snapshot.revision
     this.snapshot = { ...this.snapshot, ...next, revision, canUndo: this.past.length > 0, canRedo: this.future.length > 0 }
     for (const listener of this.listeners) listener()
@@ -164,7 +144,7 @@ export class EditorStore {
     const document = this.snapshot.document
     const nodes = document.workflow.graph.nodes.map(node => positions.has(node.id) ? { ...node, position: positions.get(node.id) as EditorNode['position'] } : node)
     const graph = fitContainers({ ...document.workflow.graph, nodes })
-    this.publish({ document: { ...document, workflow: { ...document.workflow, graph: { ...document.workflow.graph, ...graph } } } })
+    this.publish({ document: { ...document, workflow: { ...document.workflow, graph: { ...document.workflow.graph, ...graph } } } }, true)
   }
 
   /**
@@ -191,7 +171,7 @@ export class EditorStore {
    */
   setViewport(viewport: { x: number; y: number; zoom: number }): void {
     const document = this.snapshot.document
-    this.publish({ document: { ...document, workflow: { ...document.workflow, graph: { ...document.workflow.graph, viewport } } } })
+    this.publish({ document: { ...document, workflow: { ...document.workflow, graph: { ...document.workflow.graph, viewport } } } }, true)
   }
 
   /**

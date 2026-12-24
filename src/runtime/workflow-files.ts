@@ -1,7 +1,7 @@
 /** Workflow file inputs as Dify describes them: kinds by extension, Start input settings, and text formats read without a parser. */
 import { extname } from 'node:path'
 import { z } from 'zod'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { JsonValue } from '../json.ts'
 
 /**
  * Supply the isolated code service with the bytes of selected files, without changing logged inputs.

@@ -4,18 +4,20 @@ import { z } from 'zod'
 import { PlatformError } from './errors.ts'
 import { parseReviewNode, validateAgentReviews } from './workflow-review.ts'
 const toolboxId = z.uuid()
-import type { ToolboxId, ToolboxResource, ToolboxMcpSettings, PlatformWorkflowApp, PlatformWorkflowAppId, PlatformWorkflowVersionId } from './types.ts'
+type ToolboxId = string
+interface PublicationResource {
+  kind: 'skill' | 'tool' | 'mcp' | 'workflow' | 'prompt'
+  name: string
+  content: string
+  settings?: { credentialRef?: string; [key:string]: unknown } | null
+  resource?: { id?: string | number; sha256?: string; state: string } | null
+  studio?: boolean
+  modified?: boolean
+}
 
 const graphSchema = z.object({ app: z.object({ name: z.string().min(1) }), workflow: z.object({ graph: z.object({
   nodes: z.array(z.object({ data: z.object({ type: z.string() }).loose() })),
 }) }) })
-/** Wire parser discards server-only execution and resource details from the publication panel. */
-export const workflowAppSchema = z.object({
-  id: z.uuid().transform(value => value as PlatformWorkflowAppId), name: z.string(), description: z.string(),
-  workflow_id: toolboxId, current_version_id: z.uuid().transform(value => value as PlatformWorkflowVersionId),
-  version: z.object({ id: z.uuid().transform(value => value as PlatformWorkflowVersionId), number: z.number().int().positive() }),
-  web_url: z.url().nullable(),
-}) satisfies z.ZodType<PlatformWorkflowApp>
 
 /** Captured resource bytes sent to the publishing platform. */
 export interface WorkflowPublicationSnapshot {
@@ -94,7 +96,7 @@ export function platformWorkflowSource(source: string, hosted = true): string {
  * @returns source and definitions pinned to immutable versions.
  */
 export async function collectWorkflowPublication(id: ToolboxId, source: string,
-  load: (id: ToolboxId) => Promise<{ kind: ToolboxResource['kind']; name: string; content: string; settings?: ToolboxMcpSettings | null | undefined; resource?: ToolboxResource['resource']; studio?: boolean; modified?: boolean }>,
+  load: (id: ToolboxId) => Promise<PublicationResource>,
   prepare: (id: ToolboxId, source: string) => Promise<string>, platform = true, privateCopy = platform): Promise<WorkflowPublicationSnapshot> {
   const resources = new Map<ToolboxId, WorkflowPublicationSnapshot['resources'][number]>()
   const skills = new Map<string, WorkflowPublicationSnapshot['skills'][number]>()
@@ -170,9 +172,8 @@ export async function collectWorkflowPublication(id: ToolboxId, source: string,
     } finally { active.delete(workflowId) }
   }
   const prepared = await visit(id, source)
-  // Older hosted validators must refuse reviewed workflows instead of executing them without review.
   return { workflow_id: id, source: prepared, resources: [...resources.values()], skills: [...skills.values()],
-    ...(review && {review_required:true as const}) }
+    ...(review ? {review_required:true as const} : {}) }
 }
 
 /**

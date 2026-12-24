@@ -1,15 +1,26 @@
 import { browserActionsZh } from '../browser-actions.js'
 import { toolFailed } from '../tool-display.js'
+import { historyLimit } from '../chat-defaults.ts'
 
 // Both editor previews and published chats supply the same bounded history to memory-enabled nodes.
 export function conversationHistory(turns){
-  const recent=turns.filter(t=>['succeeded','cancelled','failed'].includes(t.state)).slice(-100)
+  const recent=turns.filter(t=>['succeeded','cancelled','failed'].includes(t.state)).slice(-historyLimit)
   const interrupted=recent.findLast(t=>t.state!=='succeeded')
   return recent.map(turn=>({
     query:turn.query,
     answer:turn.state==='succeeded'?turn.text:
       turn===interrupted && turn.resume?turn.resume:interruptedStatus(turn.state),
   }))
+}
+
+/** Restore declared values only. A deleted variable recreated with a new ID starts from its default. */
+export function conversationVariables(declarations, previous) {
+  const identity = item => item.id ? 'id:'+item.id : 'name:'+item.name
+  const saved = new Map(previous.map(item=>[identity(item),item]))
+  return declarations.map(({id,name,value_type,value})=>{
+    const prior=saved.get(identity({id,name}))
+    return {id,name,value_type,value:prior && prior.value_type===value_type ? prior.value : value}
+  })
 }
 
 const interruptedStatus=state=>state==='cancelled'?'[用户已停止本轮，任务未完成]':'[本轮执行失败，任务未完成]'

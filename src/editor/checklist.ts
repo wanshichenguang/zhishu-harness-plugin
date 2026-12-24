@@ -1,7 +1,7 @@
 /** Dify's checklist: per-node problems and graph-level gaps; a non-empty list blocks running and publishing. */
 import { ownerOf, sourceHandles } from './graph.ts'
 import { agentTools, nodeSpec, type NodeIssue } from './specs.ts'
-import { brokenReferences, isChat } from './variables.ts'
+import { referenceChecker, isChat } from './variables.ts'
 import type { EditorGraph, EditorNode, Selector, VariableScope } from './types.ts'
 
 /** Problems found through the graph rather than in one node's own fields. */
@@ -89,10 +89,12 @@ export function checklist(graph: EditorGraph, scope: VariableScope, platform = f
   const top = graph.nodes.filter(node => !ownerOf(node))
   if (!top.some(node => node.data.type === 'start')) global.push('start-required')
   const reachable = new Set(top.filter(node => node.data.type === 'start').map(node => node.id))
+  const outgoing = Map.groupBy(graph.edges, edge => edge.source)
+  const entries = Map.groupBy(graph.nodes.filter(node =>
+    node.data.type === 'iteration-start' || node.data.type === 'loop-start'), ownerOf)
   for (const id of reachable) {
-    for (const edge of graph.edges) if (edge.source === id) reachable.add(edge.target)
-    for (const child of graph.nodes) if (ownerOf(child) === id
-      && (child.data.type === 'iteration-start' || child.data.type === 'loop-start')) reachable.add(child.id)
+    for (const edge of outgoing.get(id) ?? []) reachable.add(edge.target)
+    for (const child of entries.get(id) ?? []) reachable.add(child.id)
   }
   const active = { nodes: graph.nodes.filter(node => reachable.has(node.id)),
     edges: graph.edges.filter(edge => reachable.has(edge.source) && reachable.has(edge.target)) }
@@ -101,16 +103,18 @@ export function checklist(graph: EditorGraph, scope: VariableScope, platform = f
     global.push(chat ? 'answer-node-required' : 'end-required')
   }
   if (global.length) items.push({ nodeId: null, issues: global, references: [] })
+  const brokenReferences = referenceChecker(active, scope)
   for (const node of active.nodes) {
     if (node.type === 'custom-note' || node.data.type === 'iteration-start' || node.data.type === 'loop-start') continue
     const spec = nodeSpec(node.data.type)
     const issues: ChecklistItem['issues'] = spec ? [...spec.validate(node.data)] : ['unsupported']
     if (spec?.mode && spec.mode !== (chat ? 'chat' : 'workflow')) issues.push('wrong-mode')
-    const connected = new Set(graph.edges.filter(item => item.source === node.id).map(item => item.sourceHandle))
     // Every condition branch and failure route needs a next node; an ordinary node may end its branch.
-    if ((node.data.type === 'if-else' || node.data.error_strategy === 'fail-branch')
-      && sourceHandles(node.data).some(handle => !connected.has(handle))) issues.push('branch-unconnected')
-    const references = spec ? brokenReferences(active, node, scope) : []
+    if (node.data.type === 'if-else' || node.data.error_strategy === 'fail-branch') {
+      const connected = new Set(outgoing.get(node.id)?.map(edge => edge.sourceHandle))
+      if (sourceHandles(node.data).some(handle => !connected.has(handle))) issues.push('branch-unconnected')
+    }
+    const references = spec ? brokenReferences(node) : []
     if (references.length) issues.push('reference-broken')
     if (platform && runsLocally(node.data)) issues.push('local-only')
     if (issues.length) items.push({ nodeId: node.id, issues, references })

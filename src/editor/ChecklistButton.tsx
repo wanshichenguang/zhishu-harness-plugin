@@ -22,11 +22,11 @@ export interface ChecklistButtonProps {
  * @returns the button and, while open, the list.
  */
 export function ChecklistButton({ store, platform = false, t }: ChecklistButtonProps) {
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
-  const graph = snapshot.document.workflow.graph
-  const items = useMemo(() => checklist(snapshot.document.workflow.graph, documentScope(snapshot.document), platform),
-    [snapshot.document, platform])
+  const validation = useSyncExternalStore(store.subscribe, store.getValidationDocument)
+  const graph = validation.workflow.graph
+  const items = useMemo(() => checklist(graph, documentScope(validation), platform), [validation, platform])
   const [open, setOpen] = useState(false)
+  const byId = useMemo(() => open ? new Map(graph.nodes.map(node => [node.id, node])) : null, [open, graph])
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
@@ -49,7 +49,7 @@ export function ChecklistButton({ store, platform = false, t }: ChecklistButtonP
     {open && <div className={css.headerPopover} role="dialog" aria-label={t('checklist')}>
       <h4>{t('checklist')}</h4>
       {!items.length && <p className={css.hint}>{t('checklistEmpty')}</p>}
-      {items.map(item => <CheckRow key={item.nodeId ?? ''} item={item} node={graph.nodes.find(candidate => candidate.id === item.nodeId)}
+      {items.map(item => <CheckRow key={item.nodeId ?? ''} item={item} node={item.nodeId ? byId?.get(item.nodeId) : undefined}
         choose={choose} t={t} />)}
     </div>}
   </div>

@@ -1,11 +1,10 @@
 /** Recover the author's graph while keeping deployed versions immutable. */
 import {randomUUID} from 'node:crypto'
 import {z} from 'zod'
-import {putResource} from './studio-db.js'
 import {PlatformError} from './errors.ts'
 import {exportWorkflowDsl,readWorkflowDsl,workflowDocumentHash} from './workflow-dsl.ts'
 import {publicationNodes,remapSharedWorkflow,sharedWorkflowSource} from './workflow-publication.ts'
-import {installDependencies} from './publication-install.js'
+import {installBindings,installDependencies} from './publication-install.js'
 
 const id=z.uuid()
 const conflict=message=>{throw new PlatformError(409,message)}
@@ -122,8 +121,7 @@ export function hostedWorkflows({db,request,pull,cleanDocument,create,draft}){
     db.exec('BEGIN IMMEDIATE')
     try{
       if(mode!=='copy'&&prior!==current(key))conflict('本地草稿已变化，请重新拉取')
-      for(const row of dependencies.rows)
-        putResource(db,row.id,row.family,row.info,row.content)
+      installBindings(db,dependencies)
       for(const [child,body] of childDocs)create(body,child)
       for(const link of links)db.prepare('INSERT OR REPLACE INTO restored_children VALUES(?,?,?)').run(...link)
       if(mode==='copy'||!prior)create(doc,root)

@@ -3,6 +3,8 @@ import type { Json, NodeData, Selector, VarType, VariableDescriptor } from './ty
 import {browserIssues, browserOutputs, browserTexts, newAction, type BrowserIssue} from './browserNode.ts'
 import {textReference} from './values.ts'
 import {reviewItems} from './reviewItems.ts'
+import { resolveAgentTools, sandboxTools } from '../agent-tool-defaults.ts'
+export { agentToolKeys } from '../agent-tool-defaults.ts'
 
 /** Problems a node definition finds in its own configuration; the checklist adds graph-level ones. */
 export type NodeIssue = 'model-required' | 'prompt-required' | 'code-required' | 'outputs-required' | 'name-invalid' | 'name-duplicate'
@@ -88,11 +90,6 @@ const varType = (value: unknown, fallback: VarType = 'any'): VarType => typeof v
   || value === 'array[any]' || value === 'array[file]' || value === 'file' || value === 'secret') ? value as VarType : fallback
 const named = (names: [string, VarType][]) => (): VariableDescriptor[] => names.map(([name, type]) => ({ name, type }))
 const fileOutputs = named([['files', 'array[file]'], ['images', 'array[file]']])
-/** Sandbox tool selection for a fresh node and for drafts saved before the controls existed. */
-const sandboxTools = { terminal:true, edit:true, view_image:true, read_file:false, team:false } as const
-type AgentTool = keyof typeof sandboxTools
-/** Shared order for the local and sandbox controls. */
-export const agentToolKeys = Object.keys(sandboxTools) as AgentTool[]
 /**
  * Resolve active tools without writing skill-dependent defaults back into the draft.
  * @param data - current Agent settings.
@@ -102,13 +99,7 @@ export function agentTools(data: Record<string, unknown>) {
   const local = record(data.execution).environment === 'local'
   const field = local ? 'local_tools' : 'sandbox_tools'
   const configured = record(data[field])
-  const skills = list(record(data.resources).skill).length > 0
-  const enabled: Record<AgentTool, boolean> = local
-    ? { ...sandboxTools, terminal:skills, read_file:skills } : { ...sandboxTools }
-  for (const key of agentToolKeys) {
-    const value = configured[key]
-    if (typeof value === 'boolean') enabled[key] = value
-  }
+  const enabled = resolveAgentTools(configured, local ? list(record(data.resources).skill).length : undefined)
   return { local, field, configured, enabled }
 }
 /**

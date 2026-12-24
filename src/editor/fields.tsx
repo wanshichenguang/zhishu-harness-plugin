@@ -22,12 +22,16 @@ export interface ModelChoices {
   readonly groups: readonly { readonly id: string; readonly name: string; readonly models: readonly ModelChoice[] }[]
 }
 
-/** A toolbox entry an Agent node may use; skills are referenced by name. */
+/** A toolbox entry an Agent node may use; skills are pinned to account-local resource IDs. */
 export interface AgentChoice {
   readonly id: string
   readonly name: string
   readonly kind: 'mcp' | 'prompt' | 'tool' | 'skill' | 'workflow'
   readonly source?: 'platform' | 'local' | undefined
+  readonly slug?: string
+  readonly description?: string
+  readonly version?: string
+  readonly uploaded?: boolean
 }
 /** A platform knowledge base the signed-in account may retrieve from. */
 export interface KnowledgeChoice {
@@ -53,7 +57,21 @@ export function pluginDefaults(plugin:StudioPlugin) {
   return {workflow_id:plugin.id,title:plugin.name,outputs:plugin.outputs,inputs:plugin.inputs.map(field=>({...field,
     value_selector:field.name.startsWith('sys.')?field.name.split('.'):[] as string[]}))}
 }
+export interface SkillPlan {
+  slug: string
+  name: string
+  description: string
+  files: string[]
+  bytes: number
+  skipped: number
+  digest: string
+}
 export interface AgentResources {
+  readonly skillPicker: {
+    load(signal: AbortSignal): Promise<{name:string;description:string;discoveredOnly?:boolean;source:string}[]>
+    plan(name: string): Promise<SkillPlan>
+    mount(source: {name: string; digest?:string; local?:string}, upload: boolean): Promise<string>
+  }
   readonly plugins: readonly StudioPlugin[]
   readonly choices: readonly AgentChoice[]
   readonly readPrompt: (id: string) => Promise<string>

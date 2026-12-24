@@ -12,7 +12,7 @@ export const businessZh = { ...chatZh,...logZh,...pagerZh,
   docChat:'文档总结',webChat:'网页抓取整理',infoDescription:'描述',imageUrl:'图片地址',pickTemplate:'创建工作流',
   basicChatHint:'由模型直接回答用户的问题。',blankChatHint:'空白画布，只有开始节点。',agentChatHint:'由 Agent 回复消息，可挂载工具和技能。',
   knowledgeChatHint:'先检索知识库，再依据检索到的内容回答。',docChatHint:'上传文档，提取正文并整理成要点摘要。',webChatHint:'抓取一个网址的内容，整理成简短摘要。',
-  streamLost:'预览连接已断开，请查看运行日志。', template:'选择模板', basicChat:'基础问答', agentChat:'智能助手', knowledgeChat:'知识库问答', blankChat:'空白对话',
+  template:'选择模板', basicChat:'基础问答', agentChat:'智能助手', knowledgeChat:'知识库问答', blankChat:'空白对话',
   logs:'运行日志', logIn:'输入', logOut:'输出', manage:'管理已安装',
   usage: '使用记录', tokens: '输入 / 输出', cost: '实际费用', time: '时间', modelName: '模型', state: '状态',
   leaveRun: '任务仍在平台运行，离开会关闭当前进度页。确定离开？',
@@ -28,7 +28,7 @@ export const businessEn = { ...chatEn,...logEn,...pagerEn,
   docChat:'Document summary',webChat:'Web digest',infoDescription:'Description',imageUrl:'Image URL',pickTemplate:'Create workflow',
   basicChatHint:'Answer with a language model.',blankChatHint:'Start with a single Start node.',agentChatHint:'An Agent with tools and skills.',
   knowledgeChatHint:'Answer using retrieved passages.',docChatHint:'Extract and summarize an uploaded file.',webChatHint:'Fetch and summarize a web page.',
-  streamLost:'Preview disconnected. Check run logs.', template:'Template', basicChat:'Basic chat', agentChat:'Agent', knowledgeChat:'Knowledge Q&A', blankChat:'Blank chat',
+  template:'Template', basicChat:'Basic chat', agentChat:'Agent', knowledgeChat:'Knowledge Q&A', blankChat:'Blank chat',
   logs:'Run logs', logIn:'Input', logOut:'Output', manage:'Manage installed',
   usage: 'Usage', tokens: 'Input / output', cost: 'Cost', time: 'Time', modelName: 'Model', state: 'Status',
   leaveRun: 'The run will continue on the platform. Leave this progress view?',
@@ -44,16 +44,6 @@ export const businessEn = { ...chatEn,...logEn,...pagerEn,
 export const knowledgeProps = {
   call,
   image: id => call('GET', '/knowledge/assets/' + id),
-  account: async () => {
-    const result = await fetch('/api/zhishu/account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'status' }) })
-    if (!result.ok) throw new Error('HTTP ' + result.status)
-    return result.json()
-  },
-  subscribeAccount: listener => {
-    window.addEventListener('zhishu:account', listener)
-    return () => window.removeEventListener('zhishu:account', listener)
-  },
 }
 
 function useData(path, refresh) {

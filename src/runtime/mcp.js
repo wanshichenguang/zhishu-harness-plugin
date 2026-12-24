@@ -68,7 +68,7 @@ export async function withMcp(keys, load, grant, request, signal, invoke, deferr
     signal.throwIfAborted()
     const config = await resolveMcp(record, grant, request, signal)
     if (!config.platformIdentity && !record.resource?.own && !record.tested && !record.localApproved)
-      throw Error('请先在本地资源详情中测试并确认此 MCP 服务')
+      throw Error(record.resource?.workflowOnly?'请在「资源管理 → 本地 → MCP → 工作流依赖」中测试并保存 '+record.name+' v'+record.resource.version:'请先在本地资源详情中测试并确认此 MCP 服务')
     const privateHeaders = record.readHeaders ? await record.readHeaders() : {}
     const Transport = config.transport==='sse' ? SSEClientTransport : StreamableHTTPClientTransport
     const client = new Client({name:'zhishu',version:'1.0.0'})

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { JsonValue } from '../json.ts'
 
 /** Each invocation starts at most three independent tasks with a shared sandbox. */
 export const sandboxTeamTool = {

@@ -1,5 +1,6 @@
 import Ajv from 'ajv'
 import { z } from 'zod'
+import { WorkflowNodeFailure } from './workflow-failure.ts'
 
 const strings = z.record(z.string(), z.string()).default({})
 const definition = z.strictObject({
@@ -98,7 +99,7 @@ export async function httpNode(payload, signal, review, limit, trace) {
   const {apply,...card} = requestCard(url,payload,headers,original)
   const [decision] = await review({...card,tool:'HTTP 请求',execute:true,signal,trace})
   signal.throwIfAborted()
-  if (decision?.action !== 'approve') throw Error('已退回 HTTP 请求')
+  if (decision.action !== 'approve') throw new WorkflowNodeFailure('用户已退回 HTTP 请求：'+decision.reason,false)
   const timeout = payload.timeout?.length ? Math.min(90000, Math.max(1,...payload.timeout)*1000) : 30000
   const body = apply(decision.data)
   const result = await request(url,payload.method,headers,body,signal,timeout,limit)

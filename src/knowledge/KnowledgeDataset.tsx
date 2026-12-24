@@ -46,7 +46,7 @@ export function KnowledgeDataset(props: Props) {
     { key: 'metadata', label: 'tabMetadata' }, ...props.editable ? [{ key: 'settings' as const, label: 'tabSettings' as const }] : [],
   ]
   const description = dataset.description || (props.editable ? '' : t('readonly'))
-  return <PageShell width="wide" title={dataset.icon ? `${dataset.icon} ${dataset.name}` : dataset.name}
+  return <PageShell title={dataset.icon ? `${dataset.icon} ${dataset.name}` : dataset.name}
     {...description ? { description } : {}}
     back={{ label: t('back'), onClick: props.back }}
     toolbar={<div className={css.chrome}>
@@ -285,7 +285,7 @@ function Documents({ api, dataset, editable, t, open, addFiles, config }: Props)
         {editable && <td className={css.actions}>
           {['available', 'disabled'].includes(doc.display_status) && <label className={css.switch}><input type="checkbox" role="switch" aria-label={`${t('enabled')} ${doc.name}`}
             checked={doc.enabled} disabled={busy} onChange={(event) => { batch(event.target.checked ? 'enable' : 'disable', [doc.id]) }} /></label>}
-          <Menu portal autoFocus align="end" open={menuDocument === doc.id} onClose={() => { setMenuDocument(null) }}
+          <Menu open={menuDocument === doc.id} onClose={() => { setMenuDocument(null) }}
             anchor={<button type="button" className={css.menuTrigger} aria-label={`${t('actions')} ${doc.name}`}
               aria-haspopup="menu" aria-expanded={menuDocument === doc.id}
               onClick={() => { setMenuDocument(current => current === doc.id ? null : doc.id) }}>⋯</button>}>

@@ -105,11 +105,6 @@ try {
     assert.deepEqual(await call('openLocal',{id,known:newer.version}),{version:newer.version})
     assert.deepEqual((await call('versions',{id})).filter(v=>v.current).map(v=>v.id),[newer.version])
     await assert.rejects(call('runVersion',{...chat,inputs:{}}),/本地发布已更新/)
-    // Mix a pre-marker transcript with a current one, then remove only the obsolete publication.
-    const storage=new DatabaseSync(join(folder,'zhishu',createHash('sha256').update('http://example.test:test').digest('hex'),'studio.sqlite'))
-    try {
-      storage.prepare("UPDATE previews SET body=json_remove(body,'$.local') WHERE draft=? AND id=?").run(id,first.run)
-    } finally { storage.close() }
     await call('deleteVersion',{id,version:saved.version})
     assert.deepEqual((await call('localTurns',{id,conversation})).items.map(t=>t.query),['第一轮','第二轮'])
     const continued=await readRun({action:'runVersion',id,conversation},{'sys.query':'更新后继续'})
@@ -129,6 +124,8 @@ try {
     assert.equal((await call('localChats',{id,offset:1})).items[0].id,conversation)
     await call('deletePreview',{id,run:separate.run})
     assert.deepEqual((await call('localChats',{id})).items.map(row=>row.title),['第一轮','wait'])
+    await call('deletePreview',{id,run:resumed.run})
+    assert.deepEqual((await call('localTurns',{id,conversation,before:recent.next})).items.map(row=>row.query),['第一轮'])
     await call('deleteVersion',{id,version:newer.version})
     assert.equal(await call('openLocal',{id}),null)
     await assert.rejects(call('runVersion',{id,inputs:{}}),/版本不存在/)
@@ -253,7 +250,10 @@ try {
     assert.equal(stopped.result.state,'cancelled')
     const turn=(await call('localTurns',{id:target.id,conversation:target.conversation})).items[0]
     assert.equal(turn.state,'cancelled')
-    assert.deepEqual(turn.traces.find(s=>s.node_id==='agent').agentRounds.map(r=>r.reasoning),['准备搜索','核对候选条目'])
+    const stoppedStep=turn.traces.find(s=>s.node_id==='agent')
+    assert.doesNotMatch(JSON.stringify(turn),/准备搜索|核对候选条目/)
+    assert.deepEqual(await Promise.all(stoppedStep.agentRounds.map(async({attempt,round})=>
+      (await call('savedStep',{run:turn.runId,execution:stoppedStep.id,attempt,round})).reasoning)),['准备搜索','核对候选条目'])
     assert.doesNotMatch(JSON.stringify([turn.text,stopped.result.resume]),/准备搜索|核对候选条目/)
     assert.match(stopped.result.resume,/用户已停止.*\n工具调用 1 次/)
     const preview=conversationHistory([{query,text:'unverified answer',state:'cancelled',resume:stopped.result.resume}])
@@ -293,16 +293,13 @@ try {
     assert.deepEqual(trace.steps.find(s=>s.node_id==='agent').attempts[0].rounds.map(r=>r.reasoning),['查询产品目录','整理结果'])
     const restored=(await call('localTurns',{id:complete.id,conversation:complete.conversation})).items[0]
     assert.equal(restored.text,'查询完成')
-    const rounds=restored.traces.find(s=>s.node_id==='agent').agentRounds
-    assert.deepEqual(rounds.map(r=>[r.attempt,r.round,r.reasoning,r.callIndices]),[
-      [1,1,'查询产品目录',[0]],[1,2,'整理结果',[]],
+    const step=restored.traces.find(s=>s.node_id==='agent')
+    assert.equal(step.hasResult,true)
+    assert.equal(step.node_run_result,undefined)
+    assert.equal((await call('savedStep',{run:done.run,execution:step.id})).outputs.text,'查询完成')
+    assert.deepEqual(step.agentRounds.map(r=>[r.attempt,r.round,r.hasContent,r.callIndices]),[
+      [1,1,true,[0]],[1,2,true,[]],
     ])
-    // Pre-.43 traces only contained the assistant block within the next request.
-    const old=trace.steps.find(s=>s.node_id==='agent').attempts[0]
-    for(const r of old.rounds)delete r.reasoning
-    const {restoreRounds}=await import('../src/runtime/agent-rounds.js')
-    restoreRounds(trace.steps)
-    assert.deepEqual(old.rounds.map(r=>r.reasoning),['查询产品目录',undefined])
     adapter.prepareCall=memoryReply
     const next=await readRun(complete,{'sys.query':'继续'})
     assert.equal(next.result.state,'succeeded',next.result.error)

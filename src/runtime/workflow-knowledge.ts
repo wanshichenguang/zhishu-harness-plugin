@@ -1,8 +1,17 @@
 /** Dify's knowledge retrieval over the run account's platform knowledge bases, shared by the node and the Agent tool. */
 import { z } from 'zod'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { JsonValue } from '../json.ts'
 import { WorkflowNodeFailure } from './workflow-failure.ts'
-import type { WorkflowCitation } from './types.ts'
+interface WorkflowCitation {
+  datasetId: string
+  datasetName: string
+  documentId: string
+  documentName: string
+  segmentId: string
+  segmentPosition: number | null
+  score: number | null
+  content: string
+}
 
 /** Platform call made as the run's captured account. */
 export type KnowledgeRequest = (path: string, method: string, body: JsonValue | undefined, signal: AbortSignal) => Promise<JsonValue>

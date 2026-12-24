@@ -222,7 +222,7 @@ function BrowserSettings() {
     </Section>
     {!readonly && <TrialPage trial={trial}/>}
     <Section field="actions" title={t('browserSteps')} actions={<span>{actions.length} / {maxActions}</span>}>
-      <div className={css.browserFields} inert={trial.busy}>
+      <div className={css.browserFields} ref={el=>{ if(el) el.inert=trial.busy }}>
         {actions.map((item,index)=>{
           const action=text(item.action)
           const open=index===expanded

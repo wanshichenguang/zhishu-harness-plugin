@@ -29,8 +29,7 @@ export function KnowledgeMarkdown({ content, image, previews, t }: {
   }, [ids, image, previews])
   const urls = previews ?? (loaded.source === image ? loaded.urls : {})
   return <>
-    <MarkdownText text={content} labels={{ code: { copyLabel: t('copyCode'), copiedLabel: t('copiedCode') }, footnotes: t('footnotes') }}
-      pathImages={{ allowRemote: false, resolve: value => value.startsWith('asset://') ? urls[value.slice(8)] : undefined }} />
+    <MarkdownText text={content} pathImages={{ resolve: (value: string) => value.startsWith('asset://') ? urls[value.slice(8)] : undefined }} />
     {loaded.failed && <small role="status">{t('imageUnavailable')}</small>}
   </>
 }

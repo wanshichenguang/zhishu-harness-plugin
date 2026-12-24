@@ -109,7 +109,7 @@ export function apply(ctx) {
     const display = account?.user?.name || account?.user?.email
     const alert = error && <div role="alert">{t(error)}</div>
     const refresh = <button type="button" disabled={busy} title={t('retry')} aria-label={t('retry')}
-      onClick={() => send('status')}><RefreshCw size={16}/></button>
+      onClick={() => send('refresh')}><RefreshCw size={16}/></button>
     const server = account && <span className="zs-server" title={t('serverLabel')}><Server size={14}/>{account.server}</span>
     return <section className="zs-main">
       <nav className="zs-nav" aria-label={t('title')}>
@@ -178,7 +178,7 @@ export function apply(ctx) {
             </section>
           </div>
           <Usage key={account.user.email} t={t}/>
-        </section> : tab === 'knowledge' ? <div className="zs-content"><KnowledgePage {...knowledgeProps} t={kt}/></div> :
+        </section> : tab === 'knowledge' ? <div className="zs-content"><KnowledgePage {...knowledgeProps} key={account.user.id} account={account} t={kt}/></div> :
         tab === 'browserHistory' ? <BrowserHistory t={t}/> :
         <CurrentSession.Provider value={currentSession}>
           <Business harnessSkills={harnessSkills} key={tab} tab={tab} t={t} editorT={editorT} running={running} setRunning={setRunning}/>

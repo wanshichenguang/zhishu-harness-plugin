@@ -133,7 +133,7 @@ const server = createServer(async (req, res) => {
   if(path===runPath+'/'+app.id+'/costs?page=1')return reply({summary:{requests:1},items:[{id:'test',model:'qa-log-model',workflow_execution_id:'inv-1',input_tokens:12,output_tokens:16}]})
   if(path===runPath+'/'+app.id+'/events'){
     res.writeHead(200,{'Content-Type':'text/event-stream'})
-    return res.end('event: workflow\ndata: '+JSON.stringify({kind:'node',seq:1,data:{index:0,node:{title:'Hosted trace',executionId:'inv-1',state:'succeeded',outputs:{value:123}}}})+'\n\n')
+    return res.end('event: workflow\ndata: '+JSON.stringify({kind:'node',seq:1,data:{index:0,node:{title:'Hosted trace',executionId:'inv-1',state:'succeeded',outputs:{value:123}}}})+'\n\nevent: status\ndata: {"state":"succeeded"}\n\n')
   }
   const run={id:app.id,conversation_id:app.id,inputs:{'sys.query':'QA request'},state:'running',outputs:{}}
   if(path===runPath) {
@@ -1000,7 +1000,7 @@ try {
   const { createAdapter } = await import(pathToFileURL(resolve(process.env.DSH_HOME,
     'profiles', desktop ? 'desktop' : 'web', 'node_modules/@zhishu/dsh-plugin/model.js')))
   const adapter = createAdapter({ controller: new AbortController(), token: 'dummy-grant',
-    base: 'http://127.0.0.1:' + server.address().port + '/api/v1/client' }, [], () => {})
+    base: 'http://127.0.0.1:' + server.address().port + '/api/v1/client' }, [{id:'qa',name:'Sample',contextWindow:128000}], () => {})
   await assert.rejects(Array.fromAsync(adapter.stream({ model: 'qa', messages: [], stop: ['interrupt'] })),
     /Incomplete Zhishu stream/)
   console.log('truncated stream rejected')

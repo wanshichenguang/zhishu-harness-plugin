@@ -1,5 +1,5 @@
 import {useEffect,useState,useMemo,useRef} from 'react'
-import {createParser} from 'eventsource-parser'
+import {readEvents,reconnectAfter} from './run-stream.js'
 import {History,Trash2,ChevronRight,ArrowLeft,MessageSquare,RefreshCw,Clock3,Search} from 'lucide-react'
 import {Modal,MarkdownText} from './controls.jsx'
 import {studio,call} from './requests.js'
@@ -101,6 +101,15 @@ function Viewer({app,t,onDeleted}){
   const visible=useMemo(()=>groups?.filter(g=>g.turns.some(row=>[row.id,g.id,row.question,row.answer].join(' ').toLowerCase().includes(query.trim().toLowerCase())))??[],[groups,query])
   const current=visible.find(g=>g.turns.some(r=>r.id===selected))??visible.find(g=>g.id===app.conversation)??visible.find(g=>g.live)??visible[0]
   const turn=current?.turns.find(r=>r.id===selected)??current?.live??current?.latest
+  function terminal(next){
+    load(old=>{
+      const prior=old?.rows.get(next.id)
+      if(!prior||prior.state===next.state)return old
+      const rows=new Map(old.rows)
+      rows.set(next.id,{...prior,...next})
+      return {...old,rows,groups:group(rows.values())}
+    })
+  }
   const activeTurn=useRef(null)
   useEffect(()=>{activeTurn.current?.scrollIntoView({block:'nearest'})},[turn?.id,stage])
   return <div className="zl-layout" data-stage={stage}>
@@ -131,7 +140,7 @@ function Viewer({app,t,onDeleted}){
             <small>{t('traceTab')} <ChevronRight size={13}/></small></footer>
         </button>)}</div>
     </section>}
-    {turn&&<Details app={app} turn={turn} t={t} key={turn.id} back={()=>go(1)} reset={reset} onDeleted={onDeleted}/>}
+    {turn&&<Details app={app} turn={turn} t={t} key={turn.id} back={()=>go(1)} reset={reset} onDeleted={onDeleted} terminal={terminal}/>}
   </div>
 }
 
@@ -192,31 +201,62 @@ function group(rows){
   return [...groups].map(([id,turns])=>({id,live:turns.find(r=>r.state==='running'),latest:turns[0],turns:turns.reverse()}))
 }
 
-async function hostedTrace(app,run,signal,show){
-  const body=await call('GET','/workflow-apps/'+app+'/runs/'+run.id+'/events',null,signal)
-  const steps=new Map(), events=[]
-  let status=run
-  const parser=createParser({onEvent:({event,data})=>{
-    const item=JSON.parse(data)
-    if(event==='status'){status={...status,...item};return}
-    if(event!=='workflow')return
+const finished=state=>['succeeded','failed','cancelled'].includes(state)
+
+async function hostedTrace(app,run,signal,show,terminal,reconnecting){
+  const path='/workflow-apps/'+app+'/runs/'+run.id
+  const steps=new Map(),events=[]
+  let status=run,after=0,done=false,delay=500
+  function receive(event,item) {
+    if(event==='status'){
+      status={...status,...item}
+      done=finished(item.state)
+      return
+    }
+    if(event!=='workflow'||item.seq<=after)return
+    after=item.seq
+    delay=500
     events.push(item)
     const payload=item.data?.event??item.data
     if(!payload)return
     const key=[item.data.run_id??run.id,payload.index??payload.node?.id??item.seq].join('/')
     const prior=steps.get(key)
-    if(payload.messages&&Array.isArray(payload.messages)){
+    if(Array.isArray(payload.messages)){
       steps.set(key,{...prior,messages:[...(payload.replace?[]:prior?.messages??[]),...payload.messages]})
-      return
+    }else if(payload.node){
+      const step={...prior,...payload.node}
+      steps.set(key,{...step,elapsed:duration(step.startedAt,step.finishedAt)})
     }
-    if(!payload.node)return
-    const step={...prior,...payload.node}
-    steps.set(key,{...step,elapsed:duration(step.startedAt,step.finishedAt)})
-  }})
-  for await(const chunk of body.pipeThrough(new TextDecoderStream())){
-    parser.feed(chunk)
+  }
+  function publish(){
+    if(!signal.aborted)show({...status,steps:steps.size?[...steps.values()]:run.steps,events})
+    return done
+  }
+  while(!signal.aborted){
+    try{
+      await readEvents(s=>call('GET',path+'/events'+(after?'?after='+after:''),null,s),signal,receive,publish)
+    }catch(error){
+      if(signal.aborted)return
+      if(error.status>=400 && error.status<500 && ![408,429].includes(error.status))throw error
+    }
     if(signal.aborted)return
-    show({...status,steps:steps.size?[...steps.values()]:run.steps,events})
+    if(done){terminal(status);return}
+    // A terminal detail response restores the answer; the resumed stream still has to drain unread steps.
+    reconnecting()
+    try{
+      const detail=await call('GET',path,null,signal)
+      if(signal.aborted)return
+      status={...status,...detail}
+      publish()
+      if(finished(detail.state)){
+        terminal(status)
+        if(detail.payload_deleted_at)return
+      }
+    }catch(error){
+      if(error.status>=400 && error.status<500 && ![408,429].includes(error.status))throw error
+    }
+    await reconnectAfter(delay,signal)
+    delay=Math.min(8000,delay*2)
   }
 }
 
@@ -261,7 +301,9 @@ function Attempts({step,t,run}){
         title={<>{t('logModelRound').replace('{n}',i+1)} · {round.elapsed==null?t(step.state):elapsed(round.elapsed)} · {t('callCount').replace('{n}',round.calls?.length??0)}</>}>{()=><>
         {round.started!=null&&<small>{date(round.started)}</small>}
         {round.error&&<p role="alert">{round.error}</p>}
-        {trace.messages&&<Disclosure title={t('logMessages')}>{()=><pre>{pretty(trace.messages.slice(0,round.messageCount))}</pre>}</Disclosure>}
+        {(trace.compactions?.[round.messageEpoch]?.messages ?? trace.messages) && <Disclosure title={t('logMessages')}>
+          {()=><pre>{pretty((trace.compactions?.[round.messageEpoch]?.messages ?? trace.messages).slice(0,round.messageCount))}</pre>}
+        </Disclosure>}
         {(round.reasoning||round.reasoningTruncated)&&<Disclosure className="zl-reasoning" initial
           title={<>{t('logReasoning')}{round.reasoningTruncated&&<small> · {t('logReasoningTruncated')}</small>}</>}>
           {()=><ReasoningText text={round.reasoning} live={round.elapsed==null&&run.state==='running'}/>}
@@ -290,25 +332,34 @@ async function loadCosts(app,id,signal){
     if(result.items.length<20||rows.length>=result.summary.requests)return rows
   }
 }
-function Details({app,turn,t,back,reset,onDeleted}){
+function Details({app,turn,t,back,reset,onDeleted,terminal}){
   const [costs,bill]=useState([])
-  const [files,setFiles]=useState([])
+  const [reconnecting,retry]=useState(false)
+  const [files,setFiles]=useState(null)
   const [detail,set]=useState(null),[issue,report]=useState(''),[tab,select]=useState('traceTab')
+  const run=detail??turn
+  const final=finished(run.state)
   useEffect(()=>{
     const controller=new AbortController(),signal=controller.signal
     const show=data=>{if(!signal.aborted){set(data);if(!app.hosted)report('')}}
     if(!turn.payload_deleted_at){
-      const request=app.hosted?hostedTrace(app.id,turn,signal,show):studio('trace',{id:app.id,run:turn.id},signal).then(show)
-      request.catch(e=>{if(!signal.aborted)report(e.message)})
-      if(app.hosted && !turn.artifacts)call('GET','/workflow-apps/'+app.id+'/runs/'+turn.id+'/artifacts',null,signal)
-        .then(result=>{if(!signal.aborted)setFiles(result.items)},e=>{if(!signal.aborted)report(t('generatedFiles')+' · '+e.message)})
-      if(app.hosted)loadCosts(app.id,turn.id,signal).then(rows=>{if(!signal.aborted)bill(rows)},e=>{
-        if(!signal.aborted)report(t('cost')+' · '+e.message)
-      })
+      const request=app.hosted?hostedTrace(app.id,turn,signal,data=>{show(data);retry(false)},terminal,
+        ()=>retry(true)):studio('trace',{id:app.id,run:turn.id},signal).then(show)
+      request.catch(e=>{if(!signal.aborted){retry(false);report(e.message)}})
     }
     return ()=>controller.abort()
-  },[app.id,app.hosted,turn.id,turn.state,turn.revision])
-  const run=detail??turn
+  },[app.id,app.hosted,turn.id,app.hosted?null:turn.state,turn.revision])
+  useEffect(()=>{
+    if(!app.hosted || run.payload_deleted_at)return
+    const controller=new AbortController(),signal=controller.signal
+    if(!turn.artifacts || !finished(turn.state) || !turn.artifacts.length && final)
+      call('GET','/workflow-apps/'+app.id+'/runs/'+turn.id+'/artifacts',null,signal)
+        .then(result=>{if(!signal.aborted)setFiles(result.items)},e=>{if(!signal.aborted)report(t('generatedFiles')+' · '+e.message)})
+    loadCosts(app.id,turn.id,signal).then(rows=>{if(!signal.aborted)bill(rows)},e=>{
+      if(!signal.aborted)report(t('cost')+' · '+e.message)
+    })
+    return ()=>controller.abort()
+  },[app.id,app.hosted,turn.id,final,run.payload_deleted_at])
   const steps=run.steps??[]
   const counts=useMemo(()=>totals(steps),[steps])
   const live=run.state==='running'
@@ -328,10 +379,11 @@ function Details({app,turn,t,back,reset,onDeleted}){
       {t(key)} {key==='traceTab'&&steps.length>0&&steps.length}</button>)}</div>
     <div className="zl-content">
       {issue&&<p role="alert">{issue}</p>}
+      {reconnecting&&<p role="status">{t('reconnecting')}</p>}
       {run.payload_deleted_at?<p>{t('logExpired')}</p>:!detail&&!issue&&<p>{t('loadingData')}</p>}
       {run.error&&<p role="alert">{pretty(run.error)}</p>}
       {run.warning&&<p role="status">{pretty(run.warning)}</p>}
-      {tab!=='rawLog' && <Artifacts t={t} id={app.id} run={turn.id} hosted={app.hosted} files={app.hosted?turn.artifacts??files:run.artifacts}/>}
+      {tab!=='rawLog' && <Artifacts t={t} id={app.id} run={turn.id} hosted={app.hosted} files={app.hosted?files??turn.artifacts:run.artifacts}/>}
       {tab==='rawLog'?<pre>{pretty(run)}</pre>:tab==='runInfo'?<>
         <Data title={t('sessionId')} value={run.conversation_id}/><Data title={t('runId')} value={run.id}/>
         <Data title={t('logVersion')} value={run.version_id}/><Data title={t('logIn')} value={run.inputs}/>
@@ -344,7 +396,7 @@ function Details({app,turn,t,back,reset,onDeleted}){
           const result=step.node_run_result??step
           const ms=step.elapsed===0 && step.attempts?.length && ['failed','cancelled'].includes(step.state)
             ? step.attempts.reduce((sum,item)=>sum+(item.elapsed??0),0) : step.elapsed
-          return <Disclosure className="zl-step" key={step.id??index} initial={step.state==='failed'||(!app.hosted&&step.state==='running'&&!!step.attempts?.length)}
+          return <Disclosure className="zl-step" key={step.executionId??(app.hosted?index:step.id)} initial={step.state==='failed'||(!app.hosted&&step.state==='running'&&!!step.attempts?.length)}
             title={<><ChevronRight size={14}/><small>{index+1}</small><strong>{step.title??step.node_title}</strong>
               <small>{elapsed(ms??duration(step.startedAt,step.finishedAt))}</small><State state={step.state} t={t}/></>}>{()=>
             <div><small>{step.node_id||step.id}</small>

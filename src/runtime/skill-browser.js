@@ -1,10 +1,13 @@
 /** Read only skill entries selected by the Host registry, user roots or account-owned installations. */
 import { constants } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { parse } from 'yaml'
+import { zipSync } from 'fflate'
+import { parse, stringify } from 'yaml'
 import { z } from 'zod'
+import { skillEntryLimit, skillExpandedLimit, skillManifestLimit, skillZipLimit } from '../skill-limits.js'
 import { PlatformError } from './errors.ts'
 
 const main = 'SKILL.md'
@@ -62,32 +65,43 @@ export async function selectedSkillText(entry, requested, signal) {
 }
 
 // Flat .md skills share a parent with other skills and do not own their siblings.
-async function preview(path, requested, signal, inline, registered = false) {
+async function inventory(path, signal, inline) {
   if (!isAbsolute(path) || !visible(basename(path))) throw unavailable()
   if (inline === undefined && !(await lstat(path)).isFile()) throw unavailable()
   if (!(await lstat(dirname(path))).isDirectory()) throw unavailable()
   const root = await realpath(dirname(path))
   const files = new Map([[main, basename(path)]])
-  let remaining = 1000
+  let remaining = 1000, skipped = 0
   async function walk(prefix, depth) {
-    for (const item of await readdir(join(root, prefix), { withFileTypes: true })) {
+    const directory = join(root, prefix)
+    if (!(await lstat(directory)).isDirectory() || relative(directory, await realpath(directory))) throw unavailable()
+    for (const item of await readdir(directory, { withFileTypes: true })) {
       signal.throwIfAborted()
       if (--remaining < 0 || depth > 16) throw new PlatformError(422, '技能目录过大，无法预览')
-      if (!visible(item.name)) continue
+      if (!visible(item.name)) { skipped++; continue }
       const file = prefix + item.name
       if (item.isDirectory()) await walk(file + '/', depth + 1)
       else if (item.isFile() && file !== basename(path)) files.set(file, file)
+      else if (!item.isFile()) skipped++
     }
   }
   if (basename(path).toLowerCase() === 'skill.md') await walk('', 0)
-  const file = requested || main
+  return { files, root, skipped }
+}
+
+async function readEntry({files, root}, file, signal, inline, registered = false) {
   const child = files.get(file)
   if (!child) throw unavailable()
-  const inventory = [main, ...[...files.keys()].slice(1).sort()]
-  if (file === main && inline !== undefined) return { files:inventory, file, content:plain(inline) }
+  if (file === main && inline !== undefined) return plain(inline)
   const selected = join(root, child)
   if (relative(selected, await realpath(selected)) !== '') throw unavailable()
-  return { files:inventory, file, content:await readText(selected, signal, registered && file===main) }
+  return readText(selected, signal, registered && file===main)
+}
+
+async function preview(path, requested, signal, inline, registered = false) {
+  const entry = await inventory(path, signal, inline)
+  const file = requested || main
+  return { files:[main, ...[...entry.files.keys()].slice(1).sort()], file, content:await readEntry(entry, file, signal, inline, registered) }
 }
 
 async function supplement(rows, root, source, signal) {
@@ -157,6 +171,79 @@ async function catalog(ctx, sessionId, signal, selected) {
 export async function globalSkills(ctx, args, signal) {
   const { rows } = await catalog(ctx, session.parse(args.sessionId), signal)
   return [...rows.values()].filter(Boolean)
+}
+
+const supportText = /\.(?:mdx?|txt|rst|json[cl]?|ya?ml|toml|xml|csv|tsv|html?|css|less|scss|[cm]?[jt]sx?|pyi?|sh|bash|zsh|ps1|psm1|bat|cmd|rb|rs|go|java|lua|sql|jinja2?|j2|ini|cfg|conf|properties|graphql)$/i
+const unsafePart = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)|^(?:__proto__|constructor|prototype)$/i
+const privateValue = /(?:^|[\s"'])(?:authorization|api[_-]?key|password|client[_-]?secret|(?:access|refresh)[_-]?token)["']?\s*[:=]\s*["']?(?:Bearer\s+)?[a-z\d+/-][\w.+/=-]{11,}/im
+const manualOnly = () => new PlatformError(422, '此技能不允许模型调用，不能导入到工作流')
+
+/** Re-resolve a Host skill for each preview or confirmation; never accept a root path from the UI. */
+export async function prepareSkillImport(ctx, args, signal) {
+  try {
+    const key=name.parse(args.name)
+    if (key.length > 61) throw new PlatformError(422, '技能名称过长，加入 zs- 前缀后不能超过 64 个字符')
+    const {rows,lookup,registry}=await catalog(ctx,session.parse(args.sessionId),signal,key)
+    const row=rows.get(key)
+    if (!row) throw unavailable()
+    if (!row.discoveredOnly && !row.modelInvocable) throw manualOnly()
+    const skill=row.discoveredOnly ? row : await registry.get(key,lookup)
+    if (!skill || skill.name !== key || skill.invocation?.userInvocable === false) throw unavailable()
+    if (skill.invocation?.modelInvocable === false) throw manualOnly()
+    const inline=skill.path ? undefined : skill.content
+    const path=skill.path ?? (skill.resourceBase?.kind === 'directory' ? join(skill.resourceBase.path,main) : undefined)
+    if (!skill.path && typeof inline !== 'string') throw unavailable()
+    const source=path && await inventory(path,signal,inline)
+    let content=source ? await readEntry(source,main,signal,inline,!row.discoveredOnly) : plain(inline)
+    content=content.replace(/^\uFEFF/,'').replaceAll('\r\n','\n')
+    const header=/^---\n([\s\S]*?)\n---(?:\n|$)/.exec(content)
+    const metadata=header ? parse(header[1],{maxAliasCount:0,logLevel:'error'}) : null
+    if (header && metadata?.name !== key) throw new PlatformError(422, '技能名称与 SKILL.md 不一致，请刷新技能列表')
+    if (metadata && (['user-invocable','model-invocable','modelInvocable','userInvocable'].some(field =>
+        Object.hasOwn(metadata,field) && !/^(true|yes|on|1)$/i.test(String(metadata[field]))) ||
+        ['disable-model-invocation','disableModelInvocation'].some(field =>
+          Object.hasOwn(metadata,field) && !/^(false|no|off|0)$/i.test(String(metadata[field]))))) throw manualOnly()
+    const description=z.string().trim().min(1).max(2000).parse(header ? metadata.description : skill.description)
+    if (!header) {
+      if (row.discoveredOnly || content.startsWith('---\n')) throw unavailable()
+      content='---\n'+stringify({name:key,description})+'---\n'+content
+    }
+    if (privateValue.test(content)) throw unavailable()
+    const archive=Object.create(null)
+    archive[main]=Buffer.from(content)
+    const files=[main], seen=new Set(['skill.md'])
+    let bytes=archive[main].length, skipped=source?.skipped ?? 0
+    if (bytes > skillManifestLimit) throw new PlatformError(422, 'SKILL.md 不能超过 500 KB')
+    for (const file of source ? [...source.files.keys()].slice(1).sort() : []) {
+      signal.throwIfAborted()
+      if (!supportText.test(file) || file.length > 240 || file.split('/').some(part=>unsafePart.test(part)) ||
+          /(?:^|\/)skill\.md$/i.test(file) || seen.has(file.toLowerCase())) { skipped++; continue }
+      let text
+      try { text=await readEntry(source,file,signal) }
+      catch {
+        // A broken link, a concurrent removal or non-text data excludes this attachment only.
+        signal.throwIfAborted()
+        skipped++
+        continue
+      }
+      if (privateValue.test(text)) { skipped++; continue }
+      bytes+=Buffer.byteLength(text)
+      if (files.length >= skillEntryLimit || bytes > skillExpandedLimit)
+        throw new PlatformError(422, '可导入的技能文件超过 100 项或 10 MiB，请精简后重试')
+      archive[file]=Buffer.from(text)
+      files.push(file)
+      seen.add(file.toLowerCase())
+    }
+    signal.throwIfAborted()
+    const hash=createHash('sha256')
+    for (const file of files) hash.update(JSON.stringify([file,archive[file].length])).update(archive[file])
+    const packed=zipSync(archive,{level:3})
+    if (packed.length > skillZipLimit) throw new PlatformError(422, '技能 ZIP 不能超过 5 MiB')
+    return {slug:key,name:key,description,files,bytes,skipped,digest:hash.digest('hex'),zip:Buffer.from(packed).toString('base64')}
+  } catch (error) {
+    signal.throwIfAborted()
+    throw error instanceof PlatformError ? error : unavailable()
+  }
 }
 
 /** Resolve a skill by name or account-local installation ID before serving its inert source. */

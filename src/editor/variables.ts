@@ -37,30 +37,101 @@ const elementType = (type: VarType | undefined): VarType => {
   return match ? match[1] as VarType : 'any'
 }
 
-/**
- * Nodes that run before a node on some route of its own level, nearest first; container contents look outside through their containers.
- * @param graph - current graph.
- * @param id - node.
- * @returns upstream nodes, each once.
- */
-export function upstreamNodes(graph: EditorGraph, id: string): EditorNode[] {
+/** Index one immutable graph. The picker wants all variables; validation only needs referenced sources. */
+function variableReader(graph: EditorGraph) {
   const byId = new Map(graph.nodes.map(node => [node.id, node]))
   const incoming = Map.groupBy(graph.edges, edge => edge.target)
-  const found: EditorNode[] = []
-  const seen = new Set<string>([id])
-  let frontier = [id]
-  while (frontier.length) {
-    const next: string[] = []
-    for (const current of frontier) for (const item of incoming.get(current) ?? []) {
-      if (seen.has(item.source)) continue
-      seen.add(item.source); next.push(item.source)
-      const node = byId.get(item.source)
-      if (node) found.push(node)
+  const outputs = new Map<string, VariableGroup>()
+  const containers = new Map<string, VariableGroup>()
+  // Repeated long-distance references (for example every node reading Start) share one walk.
+  const distant = new Map<string, Set<string> | null>()
+  let outgoing: Map<string, EditorGraph['edges']> | undefined
+  function upstream(levels: Set<string>, needed?: Set<string>): Set<string> {
+    const found = new Set<string>()
+    if (needed?.size === 0) return found
+    if (needed) for (const level of levels) for (const {source} of incoming.get(level) ?? []) {
+      if (needed.delete(source)) found.add(source)
     }
-    frontier = next
+    if (needed) for (const source of needed) {
+      let targets = distant.get(source)
+      if (targets === undefined) {
+        distant.set(source, null)
+        continue
+      }
+      if (!targets) {
+        outgoing ??= Map.groupBy(graph.edges, edge => edge.source)
+        targets = new Set([source])
+        for (const id of targets) for (const edge of outgoing.get(id) ?? []) targets.add(edge.target)
+        distant.set(source, targets)
+      }
+      for (const level of levels) if (targets.has(level)) { found.add(source); break }
+      needed.delete(source)
+    }
+    if (needed?.size === 0) return found
+    const seen = new Set(levels)
+    // The picker needs nearest nodes first, including the predecessors of enclosing containers.
+    for (const level of levels) {
+      const queue = [level]
+      for (const current of queue) for (const { source } of incoming.get(current) ?? []) {
+        if (seen.has(source)) continue
+        seen.add(source)
+        queue.push(source)
+        if (!needed || needed.delete(source)) found.add(source)
+        if (needed?.size === 0) return found
+      }
+    }
+    return found
   }
-  const owner = byId.get(ownerOf(byId.get(id)) ?? '')
-  return owner ? [...found, ...upstreamNodes(graph, owner.id)] : found
+  function container(owner: EditorNode): VariableGroup {
+    const known = containers.get(owner.id)
+    if (known) return known
+    const group: VariableGroup = { source: owner.id, title: owner.data.title, kind: 'container', variables: [] }
+    containers.set(owner.id, group)
+    if (owner.data.type === 'iteration') {
+      const selector = Array.isArray(owner.data.iterator_selector) ? owner.data.iterator_selector as string[] : []
+      const source = selector[1] === 'rows' ? byId.get(selector[0]) : undefined
+      const fields = source?.data.type === 'dsh-browser' ? browserRowFields(source.data) : undefined
+      const type = selector.length >= 2 ? selectorType(read(owner.id, [], [selector]), selector) : undefined
+      group.variables = [{ name: 'item', type: elementType(type), children: fields }, { name: 'index', type: 'number' }]
+    } else group.variables = (nodeSpecs.loop as NodeSpec).outputs(owner.data)
+    return group
+  }
+  function read(id: string, scope: VariableScope, references?: Selector[]): VariableGroup[] {
+    const groups: VariableGroup[] = []
+    const levels = new Set([id])
+    for (const level of levels) {
+      const owner = byId.get(ownerOf(byId.get(level)) ?? '')
+      if (!owner || levels.has(owner.id)) break
+      levels.add(owner.id)
+      groups.push(container(owner))
+    }
+    const needed = references && new Set(references.map(ref => ref[0]).filter(key => byId.has(key) && !levels.has(key)))
+    for (const source of upstream(levels, needed)) {
+      const node = byId.get(source)
+      if (!node) continue
+      let group = outputs.get(source)
+      if (!group) {
+        const variables = [...nodeSpec(node.data.type)?.outputs(node.data) ?? []]
+        if (node.data.error_strategy === 'fail-branch') variables.push(
+          { name: 'error_message', type: 'string' }, { name: 'error_type', type: 'string' })
+        group = { source, title: node.data.title, kind: 'node', variables }
+        outputs.set(source, group)
+      }
+      if (group.variables.length) groups.push(group)
+    }
+    const environment = isChat(scope) ? scope.environment : scope
+    if (isChat(scope) && scope.conversation.length) {
+      groups.push({ source: 'conversation', title: 'CONVERSATION', kind: 'conversation',
+        variables: scope.conversation.map(variable => ({ name: variable.name, type: variable.value_type })) })
+    }
+    if (environment.length) {
+      groups.push({ source: 'env', title: 'ENVIRONMENT', kind: 'environment',
+        variables: environment.map(variable => ({ name: variable.name, type: variable.value_type })) })
+    }
+    groups.push({ source: 'sys', title: 'SYSTEM', kind: 'system', variables: isChat(scope) ? CHAT_SYSTEM_VARIABLES : SYSTEM_VARIABLES })
+    return groups
+  }
+  return read
 }
 
 /**
@@ -71,34 +142,7 @@ export function upstreamNodes(graph: EditorGraph, id: string): EditorNode[] {
  * @returns containers first (their item, index and loop variables), then upstream nodes, conversation, environment and system.
  */
 export function availableVariables(graph: EditorGraph, id: string, scope: VariableScope): VariableGroup[] {
-  const environment = isChat(scope) ? scope.environment : scope
-  const byId = new Map(graph.nodes.map(node => [node.id, node]))
-  const groups: VariableGroup[] = []
-  for (let owner = byId.get(ownerOf(byId.get(id)) ?? ''); owner; owner = byId.get(ownerOf(owner) ?? '')) {
-    const selector = owner.data.iterator_selector
-    const source = Array.isArray(selector) && selector[1]==='rows' ? byId.get(String(selector[0])) : undefined
-    const fields = source?.data.type==='dsh-browser' ? browserRowFields(source.data) : undefined
-    const variables = owner.data.type === 'iteration'
-      ? [{ name: 'item', type: elementType(iteratorType(graph, owner)), children:fields }, { name: 'index', type: 'number' as const }]
-      : (nodeSpecs.loop as NodeSpec).outputs(owner.data)
-    groups.push({ source: owner.id, title: owner.data.title, kind: 'container', variables })
-  }
-  for (const node of upstreamNodes(graph, id)) {
-    const variables = nodeSpec(node.data.type)?.outputs(node.data) ?? []
-    const failure = node.data.error_strategy === 'fail-branch'
-      ? [{ name: 'error_message', type: 'string' as const }, { name: 'error_type', type: 'string' as const }] : []
-    if (variables.length || failure.length) groups.push({ source: node.id, title: node.data.title, kind: 'node', variables: [...variables, ...failure] })
-  }
-  if (isChat(scope) && scope.conversation.length) {
-    groups.push({ source: 'conversation', title: 'CONVERSATION', kind: 'conversation',
-      variables: scope.conversation.map(variable => ({ name: variable.name, type: variable.value_type })) })
-  }
-  if (environment.length) {
-    groups.push({ source: 'env', title: 'ENVIRONMENT', kind: 'environment',
-      variables: environment.map(variable => ({ name: variable.name, type: variable.value_type })) })
-  }
-  groups.push({ source: 'sys', title: 'SYSTEM', kind: 'system', variables: isChat(scope) ? CHAT_SYSTEM_VARIABLES : SYSTEM_VARIABLES })
-  return groups
+  return variableReader(graph)(id, scope)
 }
 
 /**
@@ -113,17 +157,6 @@ export function firstVariable(groups: readonly VariableGroup[], accept: (type: V
     if (found) return [group.source, found.name]
   }
   return []
-}
-
-/**
- * Type of the array an iteration walks over.
- * @param graph - current graph.
- * @param iteration - iteration node.
- * @returns the iterator's type, `array[any]` when unknown.
- */
-export function iteratorType(graph: EditorGraph, iteration: EditorNode): VarType {
-  const selector = Array.isArray(iteration.data.iterator_selector) ? iteration.data.iterator_selector as string[] : []
-  return selector.length >= 2 ? selectorType(availableVariables(graph, iteration.id, []), selector) ?? 'array[any]' : 'array[any]'
 }
 
 /**
@@ -146,22 +179,25 @@ export function selectorType(groups: readonly VariableGroup[], selector: Selecto
 /**
  * Variables a node reads that it cannot reach: deleted nodes, renamed outputs, or nodes that are not upstream.
  * @param graph - current graph.
- * @param node - node to check.
  * @param scope - the document's environment variables, with its conversation variables for a chatflow.
- * @returns the unresolved selectors.
+ * @returns a checker that reuses this graph's indexes across all active nodes.
  */
-export function brokenReferences(graph: EditorGraph, node: EditorNode, scope: VariableScope): Selector[] {
-  const references = nodeSpec(node.data.type)?.references(node.data) ?? []
-  if (!references.length) return []
-  const groups = availableVariables(graph, node.id, scope)
-  // A loop's break conditions read its own variables and its children's outputs from the round that just finished.
-  if (node.data.type === 'loop') {
-    groups.push({ source: node.id, title: node.data.title, kind: 'container', variables: (nodeSpecs.loop as NodeSpec).outputs(node.data) })
-    for (const child of graph.nodes.filter(item => ownerOf(item) === node.id)) {
-      groups.push({ source: child.id, title: child.data.title, kind: 'node', variables: nodeSpec(child.data.type)?.outputs(child.data) ?? [] })
+export function referenceChecker(graph: EditorGraph, scope: VariableScope): (node: EditorNode) => Selector[] {
+  const read = variableReader(graph)
+  const children = Map.groupBy(graph.nodes, ownerOf)
+  return node => {
+    const references = nodeSpec(node.data.type)?.references(node.data) ?? []
+    if (!references.length) return []
+    const groups = read(node.id, scope, references)
+    // Loop break conditions can read the round that just finished.
+    if (node.data.type === 'loop') {
+      groups.push({ source: node.id, title: node.data.title, kind: 'container', variables: (nodeSpecs.loop as NodeSpec).outputs(node.data) })
+      for (const child of children.get(node.id) ?? []) {
+        groups.push({ source: child.id, title: child.data.title, kind: 'node', variables: nodeSpec(child.data.type)?.outputs(child.data) ?? [] })
+      }
     }
+    return references.filter(selector => selectorType(groups, selector) === undefined)
   }
-  return references.filter(selector => selectorType(groups, selector) === undefined)
 }
 
 /**

@@ -1,6 +1,6 @@
 {
   "name": "@zhishu/dsh-plugin",
-  "version": "0.1.0-alpha.51",
+  "version": "0.1.0-alpha.52",
   "description": "智枢 · 平台账号、模型、知识库、托管工作流和资源管理",
   "type": "module",
   "repository": {
@@ -9,8 +9,10 @@
   },
   "homepage": "https://github.com/wanshichenguang/zhishu-harness-plugin#readme",
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "test:core": "node --experimental-transform-types --test --test-concurrency=1 tests/agent-actions.mjs tests/operation-review.mjs tests/browser-bridge.mjs tests/browser-graph.mjs tests/browser-tools.mjs tests/browser-studio.mjs tests/context.mjs tests/large-workflow.mjs tests/local-code.mjs tests/local-workspace.mjs tests/mcp.mjs tests/review-graph.mjs tests/review-http.mjs tests/review-run.mjs tests/preview-evidence.mjs tests/runtime-preview.mjs tests/sandbox-output.mjs tests/skill-browser.mjs tests/studio.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "pnpm run typecheck && node scripts/build.mjs",
+    "test:core": "node --experimental-transform-types --test --test-concurrency=1 tests/agent-actions.mjs tests/account-models.mjs tests/editor-checklist.mjs tests/local-memory.mjs tests/resource-lifecycle.mjs tests/run-stream.mjs tests/skill-import.mjs tests/operation-review.mjs tests/browser-bridge.mjs tests/browser-graph.mjs tests/browser-tools.mjs tests/browser-studio.mjs tests/context.mjs tests/large-workflow.mjs tests/local-code.mjs tests/local-workspace.mjs tests/mcp.mjs tests/review-graph.mjs tests/review-http.mjs tests/review-run.mjs tests/preview-evidence.mjs tests/runtime-preview.mjs tests/sandbox-output.mjs tests/skill-browser.mjs tests/studio.mjs",
+    "test:ui": "node tests/knowledge-upload.mjs && node tests/ui-files.mjs",
     "test:browser": "node --experimental-transform-types --test tests/browser-chrome.mjs tests/browser-workflow-chrome.mjs tests/browser-node-studio.mjs",
     "test:sites": "node tests/browser-sites.mjs",
     "check:platform": "node --experimental-transform-types scripts/check-platform.mjs",
@@ -22,13 +24,19 @@
     "@lexical/plain-text": "0.49.0",
     "@tanstack/react-virtual": "3.14.9",
     "@types/d3-force": "^3.0.10",
+    "@types/node": "22.20.0",
+    "@types/react": "18.3.31",
+    "@types/react-dom": "18.3.7",
     "d3-force": "^3.0.1",
     "esbuild": "^0.28.2",
     "lexical": "0.49.0",
     "lucide-react": "^1.90.0",
     "markdown-it": "^15.0.3",
     "playwright": "1.61.1",
-    "reactflow": "11.11.4"
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "reactflow": "11.11.4",
+    "typescript": "6.0.3"
   },
   "engines": {
     "dsh": ">=0.2.2-rc.5"

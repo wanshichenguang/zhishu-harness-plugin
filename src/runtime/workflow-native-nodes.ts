@@ -2,7 +2,7 @@ import { knowledgeFields } from './workflow-citation-text.ts'
 /** Dify node execution over an isolated workflow variable pool. */
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { JsonValue } from '../json.ts'
 import type { WorkflowGraph } from './workflow-graph.ts'
 import type { NativeNodeContext, NativeNodeResult } from './workflow-native-engine.ts'
 import { modelNode, httpNode, renderTemplate } from './workflow-native-nodes-host.ts'

@@ -15,6 +15,7 @@ import type { EditorKey } from './locales.ts'
 import type { Json, VarType } from './types.ts'
 import { availableVariables, firstVariable, isChat, selectorType } from './variables.ts'
 import { text } from './values.ts'
+import { historyLimit } from '../chat-defaults.ts'
 import { agentToolKeys, agentTools, skillNeedsReader } from './specs.ts'
 
 const record = (value: unknown): Record<string, Json> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, Json> : {}
@@ -171,7 +172,7 @@ function MemoryField() {
     </select>}>
     {memory && <>
       <label className={css.field}>{t('memoryWindowSize')}
-        <input className={css.input} type="number" min={1} max={500} readOnly={readonly} value={Number(window.size ?? 10)}
+        <input className={css.input} type="number" min={1} max={historyLimit} readOnly={readonly} value={Number(window.size ?? 10)}
           onChange={({ currentTarget }) => { if (currentTarget.validity.valid && currentTarget.value)
             set({ window: { enabled: true, size: currentTarget.valueAsNumber } }) }} /></label>
       <div className={css.field}><span>{t('memoryQuery')}</span>
@@ -200,7 +201,7 @@ function VisionField() {
     const first = firstVariable(availableVariables(graph, node.id, environment), isFile)
     update(data => ({ ...data, vision: on
       ? { enabled: true, configs: { variable_selector: selector.length ? selector : [...first], detail: text(configs.detail, 'high') } }
-      : { enabled: false } }))
+      : { enabled: false } as Json }))
   }
   const setConfig = (key: string, value: Json) => {
     update(data => ({ ...data, vision: { enabled: true, configs: { ...record(record(data.vision).configs), [key]: value } } }))
@@ -874,7 +875,7 @@ function AgentPanel() {
         <option value="compact">{t('agentCompact')}</option>
       </select>
       {(record(node.data.context).enabled === true || !!record(node.data.context).turns) && <label className={css.field}>{t('memoryWindowSize')}
-        <input className={css.input} type="number" min={1} max={500} readOnly={readonly} value={Number(record(node.data.context).turns ?? 10)}
+        <input className={css.input} type="number" min={1} max={historyLimit} readOnly={readonly} value={Number(record(node.data.context).turns ?? 10)}
           onChange={({ currentTarget }) => { if (currentTarget.validity.valid && currentTarget.value)
             set('context')({ ...record(node.data.context), turns: currentTarget.valueAsNumber }) }} /></label>}
       {record(node.data.context).enabled === true && <details><summary>{t('agentBudget')}</summary>

@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto'
 import { chatModelDefaults } from '../chat-defaults.ts'
 import { parseDocument, stringify } from 'yaml'
 import { z } from 'zod'
-import type { WorkflowAppMode, WorkflowDocument } from './types.ts'
+type WorkflowAppMode = 'workflow' | 'advanced-chat'
+type WorkflowDocument = z.infer<typeof documentSchema>
 
 /** Current Dify app DSL format (`constants/dsl_version.py` in Dify 1.17). */
 export const WORKFLOW_DSL_VERSION = '0.7.0'
@@ -54,7 +55,7 @@ export function normalizeWorkflowDocument(input: unknown): WorkflowDocument {
       throw new WorkflowDslError('WORKFLOW_DSL_INVALID', 'Use variable.dsh.document_parser for file inputs')
     }
   }
-  return document as WorkflowDocument
+  return document
 }
 
 /**
@@ -159,12 +160,14 @@ export function workflowEngineSource(document: WorkflowDocument): string {
     if (data.type === 'llm' && memory.success
       && typeof memory.data.query_prompt_template === 'string' && memory.data.query_prompt_template.trim() === '{{#sys.query#}}') {
       if (Array.isArray(data.prompt_template)) {
+        const context = record.safeParse(data.context)
+        const usesQuery = context.success && context.data.enabled === true &&
+          Array.isArray(context.data.variable_selector) && context.data.variable_selector.join('.') === 'sys.query'
         const remaining = data.prompt_template.filter((value) => {
           const prompt = record.safeParse(value)
           return !prompt.success || prompt.data.role !== 'user' || prompt.data.edition_type === 'jinja2'
             || typeof prompt.data.text !== 'string' || (prompt.data.text.trim() !== '{{#sys.query#}}'
-              && !(prompt.data.text.trim() === '{{#context#}}' && data.context?.enabled
-                && data.context.variable_selector?.join('.') === 'sys.query'))
+              && !(prompt.data.text.trim() === '{{#context#}}' && usesQuery))
         })
         if (remaining.length) data.prompt_template = remaining
       }

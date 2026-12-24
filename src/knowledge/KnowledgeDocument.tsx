@@ -89,11 +89,11 @@ export function KnowledgeDocument({ api, dataset, documentId, fields, editable, 
       : api.addSegment(documentId, { content: draft.content, keywords }))
   }
 
-  if (!doc) return <PageShell width="wide" title={dataset.name} back={{ label: dataset.name, onClick: back }}>
+  if (!doc) return <PageShell title={dataset.name} back={{ label: dataset.name, onClick: back }}>
     <div className={css.empty} role="status">{error || t('loading')}</div>
   </PageShell>
   const processing = ['queuing', 'indexing', 'paused'].includes(doc.display_status) || doc.display_status === 'error' && !doc.splitting_completed_at
-  return <PageShell width="wide" title={doc.name}
+  return <PageShell title={doc.name}
     back={{ label: dataset.name, onClick: back }}
     actions={<div className={`${css.chrome} ${css.actions}`}>
       <StatusTag status={doc.display_status} t={t} />
@@ -115,7 +115,7 @@ export function KnowledgeDocument({ api, dataset, documentId, fields, editable, 
       </div>,
     }}>
     <div className={css.root}>
-      {error !== '' && <InlineNotice tone="error">{error}</InlineNotice>}
+      {error !== '' && <InlineNotice>{error}</InlineNotice>}
       {processing ? <section className={css.progress} aria-label={t('progress')}>
         <ol>{STAGES.map(stage => <li key={stage.key} data-done={Boolean(doc[stage.key])}>{t(stage.label)}</li>)}</ol>
         {doc.total_units

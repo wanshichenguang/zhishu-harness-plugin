@@ -126,7 +126,7 @@ const ContainerNode = memo(function ContainerNode({ id, data, selected, isConnec
     <div className={css.nodeHeader}>
       <span className={css.glyph}><NodeGlyph type={node.data.type} /></span>
       <span className={css.nodeTitle}>{node.data.title}</span>
-      {summaries(node.data, graph).map((item, index) => <span key={index} className={css.summary}>
+      {summaries(node.data, graph, t).map((item, index) => <span key={index} className={css.summary}>
         {item.label && <span className={css.summaryLabel}>{item.label}</span>}<span>{item.text}</span></span>)}
     </div>
     <div className={css.containerArea} />

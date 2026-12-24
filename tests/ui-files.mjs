@@ -75,10 +75,10 @@ const running={state:'running',events:[
   {name:'NodeActivity',data:{id:'second',phase:'callingTool',round:2,limit:20,tool:'read_file'}},
 ]}
 const record = {id:'r1',conversation_id:'test',created_at:123,question:'生成月报',state:'succeeded',answer:result.outputs.answer}
-const greeting={id:'greeting',query:'你好',text:'你好！有什么可以帮你的吗？',state:'succeeded',traces:[
+const greeting={id:'greeting',runId:'greeting',query:'你好',text:'你好！有什么可以帮你的吗？',state:'succeeded',traces:[
   {id:'start',node_title:'开始',state:'succeeded',activity:[],start:1000,elapsed:1},
   {id:'agent',node_title:'Agent',state:'succeeded',activity:[],start:1001,elapsed:1298,
-    agentRounds:[{attempt:1,round:1,started:1001,elapsed:1298,callIndices:[]}]},
+    hasResult:true,agentRounds:[{attempt:1,round:1,started:1001,elapsed:1298,callIndices:[],hasContent:true}]},
   {id:'answer',node_title:'回复',state:'succeeded',activity:[],start:2299,elapsed:1},
 ]}
 const browserStep={id:'scan',node_id:'scan',node_title:'固定读取报表'}
@@ -118,6 +118,8 @@ await page.route('https://test.local/**', async route=>{
     }]}})
     if(body.action==='toolCall'&&body.run===liveLog.row.id)return route.fulfill({json:{...liveCall,result:{text:'匹配到三条报价'}}})
   }
+  if(body.action==='savedStep'&&body.run==='greeting')return route.fulfill({json:body.round?
+    {reasoning:'本轮思考详情'}:{outputs:{text:'该节点完整输出'}}})
   if(body.action==='toolCall'&&body.run==='old-run')return route.fulfill({json:{...liveCall,result:{page:'main',field:'report',value:'本月报表 6 份'}}})
   if(body.action==='toolCall')return route.fulfill({json:liveCall})
   if(body.action==='browserSetup'&&connection.state==='unconfigured')connection.state='waiting'
@@ -127,13 +129,29 @@ await page.route('https://test.local/**', async route=>{
     const path = new URLSearchParams(body.path.split('?')[1]).get('path')
     return route.fulfill({json:{path,data:path===reportPath?xlsx.toString('base64'):''}})
   }
-  if (body.path?.endsWith('/events')) return route.fulfill({contentType:'text/event-stream',body:'event: status\ndata: '+JSON.stringify(record)+'\n\n'})
+  if(body.path==='/knowledge/collections?page_size=100')return route.fulfill({json:{total:101,items:Array.from({length:100},(_,i)=>({name:'知识库'+i,id:String(i+1)}))}})
+  if(body.path==='/knowledge/collections?page_size=100&page=2')return route.fulfill({json:{total:101,items:[{id:'101',name:'跨页知识库'}]}})
+  if(body.path?.endsWith('/events'))return route.fulfill({contentType:'text/event-stream',
+    body:'event: workflow\ndata: '+JSON.stringify({seq:1,data:{index:0,node:{id:'start',title:'断流前步骤',state:'succeeded'}}})+'\n\n'})
+  if(body.path?.endsWith('/events?after=1'))return route.fulfill({contentType:'text/event-stream',
+    body:'event: workflow\ndata: '+JSON.stringify({seq:2,data:{index:1,node:{id:'end',title:'续接后步骤',state:'succeeded'}}})+
+      '\n\nevent: status\ndata: '+JSON.stringify(record)+'\n\n'})
+  if(body.path?.endsWith('/runs/r1'))return route.fulfill({json:record})
   if (body.path?.includes('/costs?')) return route.fulfill({json:{items:[]}})
   if (body.path?.includes('/runs?')) return route.fulfill({json:{items:[{...record,artifacts:[{path:reportPath,size:xlsx.length},{path:'error.docx',size:0}]}]}})
+  if(body.action==='cloudUpload'&&body.id==='native-local'&&requests.filter(row=>row.action==='cloudUpload'&&row.id===body.id).length===1)
+    return route.fulfill({status:503,json:{message:'测试 · 上传中断'}})
   if (body.action==='stream') return route.fulfill({contentType:'text/event-stream',body:'data: '+JSON.stringify(result)+'\n\n'})
   const text = body.file==='txt'?'原文':'内容2'
   const data = (body.file==='png'?image:Buffer.from(text)).toString('base64')
   await route.fulfill({json:{
+    globalSkills:[{name:'native-example',description:'当前用户已安装的技能',discoveredOnly:true},
+      {name:'zs-reports',modelInvocable:true},{name:'manual-only',modelInvocable:false}],
+    skillImportPlan:{name:'native-example',files:['SKILL.md','references/test.md'],bytes:123,digest:'original'},
+    skillImport:{local:'native-local'},
+    resourceSummary:{kind:'skill',local:'native-local',slug:'native-example',name:'native-example',own:true,version:'1.0.0',
+      ...(requests.filter(row=>row.action==='cloudUpload'&&row.id===body.id).length>=2?{id:'817'}:{})},
+    cloudUpload:'ready',
     list:{models:[{id:'model',name:'测试模型',input:['image']}],installed:[
       {local:'demo',name:'报表技能',slug:'reports',kind:'skill'}, {local:'stats',name:'统计服务',kind:'mcp'},
       {local:'docs',name:'文档服务',kind:'mcp'}, {local:'http',name:'月度数据',kind:'tool'},
@@ -346,11 +364,23 @@ try {
   await local.getByRole('switch',{name:'Agent 团队'}).check()
   await page.getByRole('button',{name:/添加能力/}).click()
   const skills = page.getByRole('dialog',{name:'添加能力'})
+  await skills.getByRole('button',{name:'查看并导入'}).click()
+  await skills.getByText('references/test.md').waitFor()
+  await skills.getByRole('button',{name:'本地导入并挂载'}).click()
+  const imported=skills.getByRole('checkbox',{name:/native-example/})
+  await skills.locator('input[type=checkbox]:checked').waitFor()
+  assert(await imported.isChecked())
+  await imported.uncheck()
+  assert.equal(requests.find(req=>req.action==='skillImport').digest,'original')
+  assert(!requests.some(req=>req.action==='cloudUpload'))
+  assert.equal(await skills.getByText('manual-only').count(),0)
   await skills.getByRole('checkbox',{name:/报表技能/}).check()
   for (const [category,names] of [['MCP',['统计服务','文档服务']],['工具',['月度数据']],['工作流',['生成图表']]]) {
     await skills.getByRole('button',{name:category,exact:true}).click()
     for (const name of names) await skills.getByRole('checkbox',{name:new RegExp(name)}).check()
   }
+  await skills.getByRole('button',{name:'知识库',exact:true}).click()
+  await skills.getByRole('checkbox',{name:/跨页知识库/}).waitFor()
   await skills.getByRole('button',{name:'关闭'}).click()
   const capabilities = page.getByRole('region',{name:'能力',exact:true})
   const mode = name => capabilities.getByRole('combobox',{name:'调用方式 · '+name})
@@ -384,6 +414,18 @@ try {
   await page.getByRole('button',{name:'平台沙盒'}).click()
   await sandbox.locator('summary').click()
   assert.deepEqual(await switches.evaluateAll(list=>list.map(input=>input.checked)),[false,true,true,true,true])
+  await page.getByRole('button',{name:/添加能力/}).click()
+  await imported.click()
+  await skills.getByRole('button',{name:'私有上传并挂载'}).click()
+  await skills.getByText('测试 · 上传中断').waitFor()
+  assert(!await imported.isChecked())
+  await imported.click()
+  await skills.getByRole('button',{name:'私有上传并挂载'}).click()
+  await skills.locator('input[type=checkbox]:checked').waitFor()
+  assert(await imported.isChecked())
+  await imported.uncheck()
+  assert.equal(requests.filter(req=>req.action==='skillImport').length,1)
+  await skills.getByRole('button',{name:'关闭'}).click()
   await page.getByText('+ 插入文件变量').click()
   await page.locator('[role=dialog]').getByText('doc',{exact:true}).click()
   await page.getByRole('button',{name:'运行此步骤'}).click()
@@ -425,8 +467,12 @@ try {
   await page.getByRole('button',{name:'展开预览'}).click()
   assert((await page.locator('.zs-debug').boundingBox()).width>1100)
   await page.getByRole('button',{name:'收起预览'}).click()
+  const previewCount=requests.filter(r=>r.action==='debug').length
   await page.evaluate(()=>window.endRun())
-  await page.locator('[data-run-edge="failed"]').waitFor({state:'attached'})
+  await page.locator('.zs-debug article').last().getByText('报告生成完毕。',{exact:true}).waitFor()
+  assert.equal(requests.filter(r=>r.action==='debug').length,previewCount)
+  assert.equal(requests.findLast(r=>r.action==='stream').run,'r'+previewCount)
+  assert.equal(requests.filter(r=>r.path==='/knowledge/collections?page_size=100&page=2').length>0,true)
   await page.locator('.zs-bar').getByRole('button',{name:'返回'}).click()
   const submitted=requests.filter(r=>r.action==='runVersion'||r.action==='stop').length
   async function openLocalFromCard(){
@@ -495,6 +541,17 @@ try {
     await turn.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'local-turn.png')})
     await page.setViewportSize({width:1280,height:875})
   }
+  assert(!requests.some(item=>item.action==='savedStep'))
+  await turn.locator('.zs-process>summary').click()
+  await turn.locator('.zs-agent-round>summary').click()
+  await turn.getByText('本轮思考详情',{exact:true}).waitFor()
+  await turn.locator('.zs-timeline>summary').click()
+  await turn.locator('.zs-trace>summary').getByText('Agent',{exact:true}).click()
+  await turn.locator('pre').filter({hasText:'该节点完整输出'}).waitFor()
+  assert.deepEqual(requests.filter(item=>item.action==='savedStep'),[
+    {action:'savedStep',run:'greeting',execution:'agent',attempt:1,round:1},
+    {action:'savedStep',run:'greeting',execution:'agent'},
+  ])
   await history.getByRole('button',{name:/汇总本月报表/}).click()
   await page.getByText('上次共处理 6 份报表。',{exact:true}).waitFor()
   assert.equal(requests.findLast(item=>item.action==='localTurns').version,undefined)
@@ -682,6 +739,9 @@ try {
   console.log('Verified live scrolling, pause, jump, grouped searches, deferred tools and errors.')
   await checkLargeWorkflow(page)
   await page.evaluate(()=>window.hosted())
+  await page.locator('.zs-logs').getByText('续接后步骤',{exact:true}).waitFor()
+  await page.locator('.zs-logs').getByText('断流前步骤',{exact:true}).waitFor()
+  assert.equal(requests.filter(r=>r.path?.endsWith('/runs/r1')).length,1)
   const hostedZip = page.waitForEvent('download')
   await logs.getByRole('button',{name:'全部下载'}).click()
   assert.equal(unzipSync(await readFile(await (await hostedZip).path()))['汇总 #1.xlsx'].length,xlsx.length)
@@ -742,6 +802,8 @@ try {
   await page.keyboard.press('Escape')
   await page.setViewportSize({width:1280,height:875})
   const installed={local:'images',name:'图像工具',slug:'image-tools',version:'1.0.0',kind:'mcp'}
+  const dependency={...installed,local:'bound',workflowOnly:true,own:true}
+  let testedDependency
   const source=JSON.stringify({mcpServers:{images:{url:'platform://image-tools',authentication:'platform'}}})
   await page.route('**/api/zhishu/studio',async route=>{
     const body=route.request().postDataJSON()
@@ -750,14 +812,19 @@ try {
       installed.mcpTimeoutMs=body.timeoutMs
       return route.fulfill({json:body.timeoutMs})
     }
-    return route.fulfill({json:{list:{installed:[installed]},resource:source,resourceSource:source,resourceTools:[],
+    if(body.action==='mcpTest'){
+      testedDependency=[body.id,body.version]
+      return route.fulfill({json:[{name:'list_images',parameters:{}}]})
+    }
+    const endpoint=body.id===dependency.local?JSON.stringify({mcpServers:{images:{url:'https://example.invalid/mcp'}}}):source
+    return route.fulfill({json:{list:{installed:[installed,dependency]},resource:endpoint,resourceSource:endpoint,resourceTools:[],
       localReferences:[],resourceHistory:[]}[body.action]})
   })
   await page.evaluate(()=>window.mcp())
   const dialog=page.locator('dialog.zs-resource-modal[open]')
   const seconds=dialog.getByRole('spinbutton',{name:'单次调用超时（秒）'})
   const saveTimeout=dialog.getByRole('button',{name:'保存超时设置'})
-  await page.getByText('图像工具',{exact:true}).click()
+  await page.getByText('图像工具',{exact:true}).first().click()
   assert.equal(await seconds.inputValue(),'180')
   await seconds.fill('3601')
   assert(await saveTimeout.isDisabled())
@@ -768,10 +835,18 @@ try {
   assert.equal(installed.mcpTimeoutMs,300000)
   await page.keyboard.press('Escape')
   await page.evaluate(()=>window.mcp())
-  await page.getByText('图像工具',{exact:true}).click()
+  await page.getByText('图像工具',{exact:true}).first().click()
   assert.equal(await seconds.inputValue(),'300')
   await dialog.getByRole('button',{name:'恢复默认'}).click()
   assert.equal(await seconds.inputValue(),'180')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button',{name:'工作流依赖',exact:true}).click()
+  await page.getByText('图像工具',{exact:true}).click()
+  await dialog.getByText(/工作流绑定了这个版本/).waitFor()
+  assert.equal(await dialog.getByRole('button',{name:/分享到市场|新版本|撤回/}).count(),0)
+  await dialog.getByRole('button',{name:'测试并保存连接'}).click()
+  await dialog.getByText('list_images',{exact:true}).waitFor()
+  assert.deepEqual(testedDependency,['bound','1.0.0'])
   assert.deepEqual(errors,[])
   console.log('Verified sandbox tool defaults and persistence, 100/20 MiB upload boundaries, previews, ZIP, per-turn files, single-step input and hosted Office fallback.')
 } catch (error) {

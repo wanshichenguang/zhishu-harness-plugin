@@ -68,9 +68,7 @@ export interface ConversationVariable {
  */
 export type VariableScope = readonly EnvironmentVariable[]
   | { environment: readonly EnvironmentVariable[]
-    conversation: readonly ConversationVariable[]
-    /** The app manages context for all its LLM nodes, which then remember the conversation unless they opt out. */
-    managed: boolean }
+    conversation: readonly ConversationVariable[] }
 
 /** An environment variable of the document. */
 export interface EnvironmentVariable {

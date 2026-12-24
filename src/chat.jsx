@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ImagePlus, Paperclip, RotateCcw, Square, X, Settings2, CheckCircle2, LoaderCircle, CircleAlert, CircleStop, ChevronRight } from 'lucide-react'
 import { followLiveContent } from './workflow-chat-shared.ts'
-import { ToolActivity, StepCalls, duration, hasAgentActivity, toolTitle } from './tool-activity.jsx'
+import { ToolActivity, StepCalls, duration, hasAgentActivity, toolTitle, useSavedStep } from './tool-activity.jsx'
 import { toolSummary } from './tool-display.js'
 import { browserActionsZh, browserActionsEn } from './browser-actions.js'
 import { Elapsed, StepTimeline, timelineZh, timelineEn } from './step-timeline.jsx'
@@ -13,6 +13,7 @@ import visitorAvatar from './visitor-avatar.png'
 import './chat.css'
 
 export const chatZh = {
+  reviewedRows:'审核进度',
   ...timelineZh, ...browserActionsZh,
   findWeb:'网页搜索',fetchWeb:'读取网页',makeImage:'生成图片',showImage:'查看图片',commandTool:'执行命令',fileTool:'读取文件',
   editTool:'编辑文件',knowledgeTool:'知识库检索',teamTool:'Agent 团队',directoryTool:'查找工具',
@@ -35,6 +36,7 @@ export const chatZh = {
   chatToday:'今天', earlierTurns:'查看更早的消息', hideHistory:'收起对话历史', showMoreChats:'展开更多', showLessChats:'收起',
 }
 export const chatEn = {
+  reviewedRows:'Rows reviewed',
   ...timelineEn, ...browserActionsEn,
   findWeb:'Web search',fetchWeb:'Read page',makeImage:'Generate image',showImage:'View image',commandTool:'Run command',fileTool:'Read file',
   editTool:'Edit file',knowledgeTool:'Knowledge search',teamTool:'Agent team',directoryTool:'Find tools',
@@ -109,6 +111,8 @@ export function Trace({row,t,run}) {
   const Icon=active?LoaderCircle:row.state==='succeeded'?CheckCircle2:row.state==='cancelled'?CircleStop:CircleAlert
   const latest=row.activity.at(-1)
   const [open,setOpen]=useState(false)
+  const saved=useSavedStep(open&&row.hasResult,run,row.id)
+  const result=row.node_run_result??saved
   const fixed=open && !hasAgentActivity(row) && row.activity.some(item=>item.phase==='callingTool')
   return <details className="zs-trace" data-state={row.state} onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>
@@ -122,7 +126,9 @@ export function Trace({row,t,run}) {
       {row.error && <span className="zs-trace-error">{row.error}</span>}
       {fixed ? <StepCalls row={row} run={run} t={t}/> : row.activity.map((item,i)=><Activity item={item} key={i} t={t}/>)}
       {active && !latest && <span>{t('running')}</span>}
-      {row.node_run_result && <><strong>{t('nodeResult')}</strong><pre>{JSON.stringify(row.node_run_result,null,2)}</pre></>}
+      {row.reviews?.map((review,i)=><span key={i}>{t('reviewedRows')} · {review.decided}/{review.total}</span>)}
+      {row.hasResult&&!result&&<small>{t(result===null?'traceUnavailable':'loadingData')}</small>}
+      {result && <><strong>{t('nodeResult')}</strong><pre>{JSON.stringify(result,null,2)}</pre></>}
     </div>}
   </details>
 }
@@ -164,7 +170,7 @@ function Reply({ turn, t, identity }) {
   </div>
 }
 
-export function Chat({ t, et, chat, current, fields, policy, active, busy, send, stop, reset, children, intro, identity, error, maxLength, earlier }) {
+export function Chat({ t, et, chat, current, fields, policy, active, busy, send, stop, reset, children, intro, identity, error, maxLength, earlier, foreign }) {
   const transcript = useRef(null), picker = useRef(null), box = useRef(null)
   const [issue, report] = useState('')
   const [reading, load] = useState(false)
@@ -272,7 +278,7 @@ export function Chat({ t, et, chat, current, fields, policy, active, busy, send,
           </>}
           <button type="button" disabled={disabled || !chat.turns.length} title={t('resetChat')} aria-label={t('resetChat')}
             onClick={()=>reset()}><RotateCcw size={16}/></button>
-          {active?<button type="button" className="zs-stop" title={t('cancel')} aria-label={t('cancel')} disabled={busy} onClick={stop}><Square size={14} fill="currentColor"/></button>
+          {active?<button type="button" className="zs-stop" title={t(foreign?'otherInstance':'cancel')} aria-label={t('cancel')} disabled={busy||foreign} onClick={stop}><Square size={14} fill="currentColor"/></button>
             :<button type="submit" className="zs-primary" disabled={!canSend} title={t('send')} aria-label={t('send')}><ArrowUp size={18}/></button>}
         </div>
       </div>

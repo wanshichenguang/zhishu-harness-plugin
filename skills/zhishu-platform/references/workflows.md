@@ -48,7 +48,7 @@ actions:
 
 本机和托管版 `dsh-human-review` 节点接收 `items`（整段上游引用如 `{{#fetch.rows#}}`，或包含一个对象、对象数组的 JSON 字符串）。`review` 可填 title、unit、fields 数组（key、label、editable、widget: text 或 textarea）。`execute:false` 仅返回数据；设为 true 时必须指定 `review.resource_id`，MCP 还要指定 `review.tool_name` 原名。输出 approved 为通过后的参数，rejected 为退回记录及原因，count 是通过数，results 按输入次序列出逐条执行结果。不能将通过数当作成功数。unknown 需要先核对外部回执，不能直接重发。
 
-Agent 在 `tool_reviews` 数组内按已挂载的普通工具或 MCP 子工具指定同样的规则。直接和按需调用共用，复核项不启用自动重试。大批量可使用 `zhishu_review_batch`，每批最多 100 条。一张清单全部处理完后仅执行通过项。桌面端批量回执逐项查看 results[].status 和 approvedChanges；changesOmitted 表示修改内容超过回执预算，需核对审核记录。HTTP 节点在发送前等待确认，不自动重试。
+Agent 在 `tool_reviews` 数组内按已挂载的普通工具或 MCP 子工具指定同样的规则。直接和按需调用共用，复核项不启用自动重试。大批量可使用 `zhishu_review_batch`，每批最多 100 条。一张清单全部处理完后仅执行通过项。桌面端批量回执逐项查看 results[].status 和 approvedChanges；changesOmitted 表示修改内容超过回执预算，需核对审核记录。HTTP 节点在发送前等待确认，不自动重试。退回会将原因交给失败分支或默认值处理，未设置失败处理时该次运行失败。
 
 主聊天可用当前本地对话版的 version_id 启动，待审时保留 run_id，用户从「智枢 → 工作流 → … → 本地运行 → 对话历史」处理；托管在 Chatbot 或「我的待办」处理。主聊天只查询结果。未发布草稿或单节点需交互时使用画布预览。
 
@@ -83,6 +83,8 @@ Agent 在 `tool_reviews` 数组内按已挂载的普通工具或 MCP 子工具�
 | end | 普通非对话图的 outputs 映射 | 智枢对话应用用 answer |
 
 ## 按需调用
+
+技能引用使用已安装资源的本地 UUID。仅在 Harness 可见的技能可通过画布「添加能力 → 技能 → 查看并导入」保存副本。本机挂载默认启用终端和读取文件，显式配置优先。平台沙盒需要云端版本；私有上传不等于公开分享。本地对话的变量只继承上次成功轮次中同一变量、同一类型的值，单节点调试不修改它。模型记忆最多 500 轮，开启自动压缩后达到预算才调用摘要模型。
 
 先用 `resources` 或 `workflows` 找到可用资源的本地 ID。保留 `data.resources` 中的选择，再把按需使用的 MCP、HTTP 工具、子工作流 ID 放入 `data.deferred_resources`。技能和知识库不使用该字段。省略或传空数组时全部直接调用。
 

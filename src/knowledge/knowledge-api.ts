@@ -1,6 +1,6 @@
 /** Typed knowledge operations over the Host's platform knowledge call (V36 P3). */
 type KnowledgeMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE'
-type JsonValue = string | boolean | number | null | JsonValue[] | { [key: string]: JsonValue }
+import type { JsonValue } from '../json.ts'
 
 /** Raw call to the platform's client knowledge API. */
 export type KnowledgeCall = (method: KnowledgeMethod, path: string, body: JsonValue) => Promise<unknown>

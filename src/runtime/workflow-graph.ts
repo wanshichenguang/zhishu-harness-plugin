@@ -2,6 +2,7 @@
 import { parseDocument } from 'yaml'
 import { Script } from 'node:vm'
 import { z } from 'zod'
+import { historyLimit } from '../chat-defaults.ts'
 import { workflowRetrySchema } from './workflow-failure.ts'
 import { agentNodeSchema } from './workflow-agent.ts'
 import { browserNodeReferences } from './workflow-browser.ts'
@@ -134,11 +135,11 @@ export function workflowFileInputs(content: string): Map<string, 'file' | 'file-
  * @param content - captured YAML source.
  * @param inputs - user-supplied start values.
  * @param allowLocal - whether this runtime supports local code and Agent workspace access.
- * @param purpose - save validates configuration. Preflight checks support, consent and inputs before skill upload. Run also requires uploaded skill bindings.
+ * @param purpose - Save accepts drafts. Publish checks static configuration without runtime input. Preflight checks support, consent and inputs before skill upload. Run also requires uploaded skill bindings.
  * @param limits - admission limits for iteration items and loop rounds, container nesting, and parallel branches.
  * @returns the executable graph reachable from Start; disconnected canvas nodes remain only in the source.
  */
-export function workflowGraph(content: string, inputs: Record<string, unknown>, allowLocal: boolean, purpose: 'save' | 'preflight' | 'run' = 'run',
+export function workflowGraph(content: string, inputs: Record<string, unknown>, allowLocal: boolean, purpose: 'save' | 'publish' | 'preflight' | 'run' = 'run',
   limits: { iterationItems: number; iterationDepth: number; parallelism: number } =
     { iterationItems: 1000, iterationDepth: 3, parallelism: 4 },
 ): WorkflowGraph {
@@ -348,7 +349,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
             if (uploaded && field.default != null) throw new Error(`File inputs cannot have a default: ${field.variable}`)
             const supplied = data.type === 'start' && purpose !== 'save' && Object.hasOwn(inputs, field.variable)
             const value = (supplied ? inputs[field.variable] : undefined) ?? field.default
-            if (value == null && (!field.required || purpose === 'save')) continue
+            if (value == null && (!field.required || purpose === 'save' || purpose === 'publish')) continue
             if (field.type === 'file-list' || field.type === 'file') {
               const file = z.object({ name: z.string(), size: z.number().int().min(0), path: z.string().regex(/^(attachments|inputs)\//) }).loose()
               const files = field.type === 'file' ? value === undefined || value === null ? [] : [file.parse(value)] : z.array(file).parse(value ?? [])
@@ -454,7 +455,7 @@ export function workflowGraph(content: string, inputs: Record<string, unknown>, 
           z.union([z.array(z.object({ role: z.enum(['system', 'user', 'assistant']), text: z.string(),
             edition_type: z.enum(['basic', 'jinja2']).optional() }).loose()).min(1), z.object({ text: z.string() }).loose()]).parse(data.prompt_template)
           if (data.memory && !chat) throw new Error('Conversation memory is available in chatflows')
-          z.object({ window: z.object({ enabled: z.boolean(), size: z.number().int().min(1).max(500).nullish() }).loose(),
+          z.object({ window: z.object({ enabled: z.boolean(), size: z.number().int().min(1).max(historyLimit).nullish() }).loose(),
             query_prompt_template: z.string().nullish() }).loose().nullish().parse(data.memory)
           {
             const vision = workflowVision(data)

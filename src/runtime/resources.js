@@ -20,8 +20,31 @@ function manifest(zip) {
   return {content,slug:z.string().min(1).parse(parsed?.name),description:z.string().trim().min(1).max(2000).parse(parsed?.description)}
 }
 
-export function localResources({db,grant,request,resource,bindSkill,storeHeaders,workflow}) {
+export function localResources({db,grant,request,resource,bindSkill,storeHeaders,forgetHeaders,workflow}) {
   const busy=new Set()
+  const byFamily=db.prepare('SELECT id,info FROM installed WHERE family=?')
+  const archived=db.prepare('SELECT 1 FROM resource_versions WHERE local=? AND version=?')
+  // A skill swaps registrations only after its writes succeed. Keep the old files until COMMIT.
+  function write(key,change){
+    db.exec('BEGIN IMMEDIATE')
+    let swap
+    try{
+      const {info,content}=change()
+      swap=bindSkill(key,info,content)
+      db.exec('COMMIT')
+    }catch(error){
+      if(db.isTransaction)db.exec('ROLLBACK')
+      swap?.rollback()
+      throw error
+    }
+    swap?.commit()
+  }
+  function keepTemplateNumber(info){
+    if(info.kind!=='workflow'||!info.own||!info.draftId||info.slug!=='studio-'+info.draftId||!/^1\.0\.\d+$/.test(info.version))return
+    db.prepare(`INSERT INTO template_numbers VALUES(?,?)
+      ON CONFLICT(draft) DO UPDATE SET next_patch=max(next_patch,excluded.next_patch)`)
+      .run(info.draftId,Number(info.version.split('.')[2])+1)
+  }
   // A version belongs either to the active installation or to history. Call inside the swap transaction.
   function archive(key,nextVersion){
     db.prepare(`INSERT OR REPLACE INTO resource_versions(local,version,info,content,extra,created)
@@ -35,25 +58,23 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
       WHERE v.local=? AND v.version<>json_extract(i.info,'$.version') ORDER BY v.created DESC`).all(key)
   }
   return {
-    busy,archive,history,
+    busy,archive,history,write,keepTemplateNumber,
     restore(key,version){
       if(busy.has(key))fail('资源正在更新')
-      db.exec('BEGIN IMMEDIATE')
-      try{
+      write(key,()=>{
         const row=db.prepare(`SELECT v.info,v.extra,v.content FROM resource_versions v JOIN installed i ON i.id=v.local
           WHERE v.local=? AND v.version=? AND v.version<>json_extract(i.info,'$.version')`).get(key,z.string().parse(version))
         if(!row)fail('找不到此历史版本')
         const info={...JSON.parse(row.info),...JSON.parse(row.extra)}
         archive(key,version)
         db.prepare('UPDATE installed SET info=?,content=?,extra=? WHERE id=?').run(row.info,row.content,row.extra,key)
-        bindSkill(key,info,row.content)
-        db.exec('COMMIT')
-        return true
-      }catch(error){db.exec('ROLLBACK');throw error}
+        return {info,content:row.content}
+      })
+      return true
     },
     async withdraw(key){
       const info=resource(key).resource
-      if(!info.own||!info.id||busy.has(key))fail('资源不可撤回')
+      if(!info.own||info.workflowOnly||!info.id||busy.has(key))fail('资源不可撤回')
       busy.add(key)
       try{
         const {revision}=await request('/resources/'+info.id,'GET')
@@ -87,12 +108,12 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
     async create(args,capturedWorkflow,templateFingerprint){
       const info=meta.parse(args)
       const family='local:'+info.slug
-      const prior=db.prepare('SELECT id,info FROM installed WHERE family=?').get(family)
+      const prior=byFamily.get(family)
       if(prior?.id!==args.local)fail('请输入原资源标识，或从已有资源创建新版本')
       const key=prior?.id??randomUUID()
       if(prior){
         const previous=JSON.parse(prior.info)
-        if(busy.has(key)||previous.kind!==info.kind||previous.version===info.version||history(key).some(r=>r.version===info.version))fail('版本号已存在或类型不匹配')
+        if(busy.has(key)||previous.kind!==info.kind||previous.version===info.version||archived.get(key,info.version))fail('版本号已存在或类型不匹配')
       }
       info.own=true
       info.state='local'
@@ -103,7 +124,6 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
         if(skill.slug!==info.slug)fail('技能标识需与 SKILL.md 中的 name 一致')
         content=skill.content
         info.zip=args.zip
-        bindSkill(key,info,content)
       }else if(info.kind==='workflow'){
         info.draftId=args.draftId
         if(templateFingerprint)info.templateFingerprint=templateFingerprint
@@ -118,22 +138,31 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
           info.transport=config.transport
           info.tools=args.tools??undefined
           info.toolCount=info.tools?.length
-          if(args.headers?.length)info.headerNames=await storeHeaders(key,content,args.headers,info.version)
+          if(args.headers?.length)await storeHeaders(key,content,args.headers,info)
         }
         if(info.kind==='tool'&&args.schema)info.schema=z.string().max(2000000).parse(args.schema)
       }
-      grant.controller.signal.throwIfAborted()
-      db.exec('BEGIN IMMEDIATE')
       try{
-        if(prior)archive(key,info.version)
-        putResource(db,key,family,info,content)
-        db.exec('COMMIT')
+        grant.controller.signal.throwIfAborted()
+        write(key,()=>{
+          // Network and credential writes may have yielded to another window.
+          const current=byFamily.get(family)
+          if(current?.id!==prior?.id || current?.info!==prior?.info || busy.has(key) || archived.get(key,info.version))
+            fail('资源已变化或版本号已存在，请刷新后重试')
+          if(prior)archive(key,info.version)
+          if(info.kind==='workflow'&&info.templateFingerprint)keepTemplateNumber(info)
+          putResource(db,key,family,info,content)
+          return {info,content}
+        })
         return key
-      }catch(error){db.exec('ROLLBACK');throw error}
+      }catch(error){
+        if(info.headerNames?.length)await forgetHeaders(key,content,info)
+        throw error
+      }
     },
     async submit(key,inspectOnly=false,publication,privateOnly=false){
       const row=resource(key), info=row.resource
-      if(!info?.own || busy.has(key))fail('资源不可重复提交')
+      if(!info?.own || info.workflowOnly || busy.has(key))fail('资源不可重复提交')
       if(publication && (publication.version!==info.version || publication.source!==row.content ||
           publication.zip!==info.zip || info.headerNames?.length))fail('依赖已变化，请重新确认')
       if(!inspectOnly && info.kind==='workflow' && !publication)fail('请先确认工作流依赖')
@@ -154,9 +183,9 @@ export function localResources({db,grant,request,resource,bindSkill,storeHeaders
         save()
         if(!privateOnly && !inspectOnly && ['ready','withdrawn','rejected','pending'].includes(info.state)){
           const submitted=await request('/resources/'+info.id+'/submit','POST',{revision:info.revision})
-          // Older platforms return an empty success response and always require review.
-          info.state=submitted==null?'pending':z.enum(['pending','published']).parse(submitted.state)
-          info.revision=submitted?.revision??info.revision+1
+          const result=z.object({state:z.enum(['pending','published']),revision:z.int().positive()}).parse(submitted)
+          info.state=result.state
+          info.revision=result.revision
           save()
         }
         return info.state

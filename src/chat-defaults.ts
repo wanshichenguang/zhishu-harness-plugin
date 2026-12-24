@@ -1,3 +1,5 @@
+export const historyLimit = 500
+
 /** Keep the current question in one place, including when vision is enabled. */
 export function chatModelDefaults() {
   return {

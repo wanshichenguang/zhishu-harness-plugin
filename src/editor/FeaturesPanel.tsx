@@ -6,7 +6,6 @@ import { useSyncExternalStore } from 'react'
 import css from './Editor.module.css'
 import type { EditorKey } from './locales.ts'
 import { type EditorDocument, type EditorStore } from './store.ts'
-import type { ModelChoices } from './fields.tsx'
 import type { Json } from './types.ts'
 
 /** Most opening questions Dify offers. */
@@ -42,16 +41,14 @@ export function chatFeatures(document: EditorDocument): ChatFeatures {
 /** Props of the features panel. */
 export interface FeaturesPanelProps {
   store: EditorStore
-  /** Models offered for writing summaries; `null` while the catalog loads. */
-  models: ModelChoices | null
   readonly: boolean
   t: (key: EditorKey) => string
   close: () => void
 }
 
 /**
- * Edit a chatflow's context management, opener, opening questions and file upload.
- * @param props - store, model catalog, copy and close callback.
+ * Edit a chatflow's opener, opening questions and file upload.
+ * @param props - store, permissions, copy and close callback.
  * @returns the panel.
  */
 export function FeaturesPanel({ store, readonly, t, close }: FeaturesPanelProps) {

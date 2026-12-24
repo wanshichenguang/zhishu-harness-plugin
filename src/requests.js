@@ -20,7 +20,7 @@ async function post(route, payload, signal, stream=false) {
 }
 
 export function call(method,path,body,signal){
-  return post('platform',{method,path,body},signal,path.endsWith('/events'))
+  return post('platform',{method,path,body},signal,path.split('?')[0].endsWith('/events'))
 }
 
 export function studio(action,fields={},signal){

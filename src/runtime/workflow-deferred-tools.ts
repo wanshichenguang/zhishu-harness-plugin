@@ -1,6 +1,6 @@
 /** Expose only the node's selected resources through one model function. */
 import { z } from 'zod'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { JsonValue } from '../json.ts'
 
 /** Omission preserves direct tool registration in existing workflows. */
 export const deferredResourcesSchema = z.array(z.string().min(1).max(200)).max(300).optional()

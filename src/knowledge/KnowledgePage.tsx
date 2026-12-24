@@ -1,7 +1,7 @@
 /** Knowledge application (V36 P3): knowledge bases, creation, documents, chunks, retrieval testing and settings. */
 import {studio} from '../requests.js'
 import {LibraryBig, Settings2, Network, ScanSearch} from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Modal, Button, EmptyState, fileSizeText, IconPlusOutlineRegular, InlineNotice, Input, PageShell,
 } from '../controls.jsx'
@@ -16,10 +16,9 @@ import css from './KnowledgePage.module.css'
 
 /** Authenticated knowledge operations supplied by the plugin. */
 export interface KnowledgeInjected {
-  account: () => Promise<PlatformAccount>
+  account: PlatformAccount
   call: KnowledgeCall
   image: (id: string) => Promise<string>
-  subscribeAccount: (listener: () => void) => () => void
   t: (key: KnowledgeKey) => string
 }
 
@@ -38,9 +37,8 @@ const SHARE_TAG: Partial<Record<Dataset['share_state'], KnowledgeKey>> = { pendi
  * @returns the knowledge application.
  */
 export function KnowledgePage(props: KnowledgeInjected) {
-  const { t, call, image, account: readAccount, subscribeAccount } = props
+  const { t, call, image, account } = props
   const api = useMemo(() => knowledgeApi(call), [call])
-  const [account, setAccount] = useState<PlatformAccount | null>(null)
   const [config, setConfig] = useState<KnowledgeConfig | null>(null)
   const [storage, setStorage] = useState<Storage | null>(null)
   const [datasets, setDatasets] = useState<Page<Dataset> | null>(null)
@@ -66,28 +64,28 @@ export function KnowledgePage(props: KnowledgeInjected) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
-  const generation = useRef(0)
+  const [configError, setConfigError] = useState('')
   const refresh = () => { setRevision(value => value + 1) }
 
-  useEffect(() => subscribeAccount(() => {
-    generation.current++
-    manage(null);setAccount(null); setConfig(null); setDatasets(null); setDataset(null); setStorage(null); setView({ kind: 'list' }); refresh()
-  }), [subscribeAccount])
+  useEffect(() => {
+    if (!account.user) return
+    let active = true
+    setConfigError('')
+    void Promise.all([api.config(), api.storage()]).then(([platform, usage]) => {
+      if (active) { setConfig(platform); setStorage(usage) }
+    }).catch(failure => { if (active) setConfigError(message(failure, t('unavailable'))) })
+    return () => { active = false }
+  }, [api, account.user, revision, t])
 
   useEffect(() => {
-    const token = ++generation.current
+    if (!account.user) { setLoading(false); return }
+    let active = true
     setLoading(true); setError('')
-    void (async () => {
-      const current = await readAccount()
-      if (token !== generation.current) return
-      setAccount(current)
-      if (!current.user) return
-      const [platform, usage, list] = await Promise.all([api.config(), api.storage(), api.datasets(filter, page)])
-      if (token !== generation.current) return
-      setConfig(platform); setStorage(usage); setDatasets(list)
-    })().catch((failure: unknown) => { if (token === generation.current) setError(message(failure, t('unavailable'))) })
-      .finally(() => { if (token === generation.current) setLoading(false) })
-  }, [api, readAccount, filter, page, revision, t])
+    void api.datasets(filter, page).then(list => { if (active) setDatasets(list) })
+      .catch(failure => { if (active) setError(message(failure, t('unavailable'))) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [api, account.user, filter, page, revision, t])
 
   // The dataset shown by the dataset and document views, with its metadata fields.
   const datasetId = view.kind === 'dataset' ? view.id : view.kind === 'document' ? view.datasetId : null
@@ -106,8 +104,8 @@ export function KnowledgePage(props: KnowledgeInjected) {
   let body
   if (loading && !datasets) body = <p className={css.loading} role="status">{t('loading')}</p>
   else if (!account?.user) body = <EmptyState title={t('login')} description={t('loginHint')} />
-  else if (!config) body = error
-    ? <InlineNotice tone="error">{error}</InlineNotice>
+  else if (!config) body = configError || error
+    ? <InlineNotice>{configError || error}</InlineNotice>
     : <p className={css.loading} role="status">{t('loading')}</p>
   else if (view.kind === 'create') {
     body = <KnowledgeCreate api={api} config={config} t={t} dataset={view.dataset} image={image}
@@ -132,7 +130,8 @@ export function KnowledgePage(props: KnowledgeInjected) {
           <progress max={storage.limits.max_bytes ?? Math.max(storage.used_bytes, 1)} value={storage.used_bytes} /></div>
         <div><span>{t('cleanup')}</span><strong>{fileSizeText(storage.pending_cleanup_bytes)}</strong></div>
       </section>}
-      {error && <InlineNotice tone="error">{error}</InlineNotice>}
+      {configError && <InlineNotice>{configError}</InlineNotice>}
+      {error && <InlineNotice>{error}</InlineNotice>}
       {datasets && datasets.items.length === 0 && !filter
         ? <EmptyState title={t('empty')} description={t('emptyHint')}
           primaryAction={<Button variant="primary" size="sm" onClick={() => { setView({ kind: 'create' }) }}>{t('create')}</Button>} />
@@ -190,7 +189,7 @@ export function KnowledgePage(props: KnowledgeInjected) {
     </>
   }
   if (view.kind === 'list' || !account?.user) {
-    return <PageShell title={t('title')} description={t('intro')} width="wide"
+    return <PageShell title={t('title')} description={t('intro')}
       actions={account?.user ? <>
         <Button variant="outline" size="sm" disabled={loading} onClick={refresh}>{t('refresh')}</Button>
         <Button variant="primary" size="sm" icon={<IconPlusOutlineRegular size={13} />}
@@ -214,7 +213,7 @@ export function KnowledgePage(props: KnowledgeInjected) {
     || view.kind === 'dataset' && dataset?.id === view.id
     || view.kind === 'document' && dataset?.id === view.datasetId)
   if (subview) return <>{body}</>
-  return <PageShell title={t('title')} width="wide" back={{ label: t('back'), onClick: toList }}>
+  return <PageShell title={t('title')} back={{ label: t('back'), onClick: toList }}>
     {body}
   </PageShell>
 }

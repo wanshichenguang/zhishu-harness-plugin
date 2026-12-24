@@ -65,7 +65,7 @@ try {
         content:JSON.stringify({mcpServers:{qa:{url:'https://example.test/mcp'}}})})
       const db=new DatabaseSync(path)
       try{
-        assert.equal(db.prepare('PRAGMA user_version').get().user_version,3)
+        assert.equal(db.prepare('PRAGMA user_version').get().user_version,4)
         const add=db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)')
         const log=db.prepare('INSERT INTO previews VALUES(?,?,?,?)')
         for(let n=0;n<103;n++){
@@ -133,8 +133,8 @@ try {
     const [latest,older]=[randomUUID(),randomUUID()].sort() // UUID order disagrees with insertion order.
     const db=new DatabaseSync(path)
     try{
-      assert.equal(db.prepare('PRAGMA user_version').get().user_version,3)
-      db.exec('DROP TABLE local_publications')
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version,4)
+      db.exec('DROP TABLE local_publications; DROP TABLE preview_chat; DROP TABLE preview_progress; PRAGMA user_version=3')
       const insert=db.prepare('INSERT INTO versions SELECT ?,id,hash,doc,?,? FROM drafts WHERE id=?')
       insert.run(older,1000,null,id)
       insert.run(latest,1000,null,id)
@@ -159,9 +159,9 @@ try {
     const db=new DatabaseSync(path)
     try{
       db.exec('CREATE TABLE existing_data(id INTEGER); INSERT INTO existing_data VALUES(42)')
-      for(const version of [0,2,4]){
+      for(const version of [0,2,5]){
         db.exec('PRAGMA user_version='+version)
-        assert.throws(()=>factory.open({...grant,base}),version>3?/更新智枢/:/版本过旧/)
+        assert.throws(()=>factory.open({...grant,base}),version>4?/更新智枢/:/版本过旧/)
         assert.equal(db.prepare('PRAGMA user_version').get().user_version,version)
         assert.equal(db.prepare('SELECT id FROM existing_data').get().id,42)
         assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table'").get().n,1)
@@ -681,7 +681,7 @@ try {
     submissions.push(url)
     if(url.endsWith('/resources?reuse=true'))return Response.json({code:0,data:{id:'25',revision:1,state:'ready'}})
     assert.deepEqual(JSON.parse(init.body),{revision:1})
-    return Response.json({code:0,data:null})
+    return Response.json({code:0,data:{state:'pending',revision:2}})
   }
   assert.equal(await call('submitResource',{id:mcpLocal}),'pending')
   assert.deepEqual(submissions,['http://example.test/resources?reuse=true','http://example.test/resources/25/submit'])

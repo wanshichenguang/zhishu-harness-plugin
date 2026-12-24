@@ -107,7 +107,7 @@ export async function libraryOperation(input,{invoke,request,signal,approve,read
       }else info.content=text.parse(input.content)
       return {id:await invoke('localCreate',info),kind,version:info.version}
     }
-    case 'resource_test':return invoke('mcpTest',{id:z.uuid().parse(input.id)})
+    case 'resource_test':return invoke('mcpTest',{id:z.uuid().parse(input.id),version:input.version})
     case 'resource_restore':
       return done(invoke('resourceRestore',{id:z.uuid().parse(input.id),version:text.parse(input.version)}))
     case 'resource_install':

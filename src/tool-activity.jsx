@@ -172,11 +172,28 @@ export function useDisclosure(auto) {
   }}
 }
 
+/** A closed disclosure never loads node outputs, model reasoning or notes from history. */
+export function useSavedStep(enabled,run,execution,{attempt,round}={}) {
+  const [data,show]=useState()
+  useEffect(()=>{
+    if(!enabled)return
+    const ctrl=new AbortController()
+    show(undefined)
+    studio('savedStep',{run,execution,attempt,round},ctrl.signal).then(value=>{
+      if(!ctrl.signal.aborted)show(value)
+    },()=>{if(!ctrl.signal.aborted)show(null)})
+    return ()=>ctrl.abort()
+  },[enabled,run,execution,attempt,round])
+  return data
+}
+
 function AgentRound({entry,t,run}) {
-  const {round,row,latest,calls}=entry
-  const state=round.error || (latest && row.state==='exception')?'failed':latest?row.state:'succeeded'
+  const {round:summary,row,latest,calls}=entry
+  const state=summary.error || (latest && row.state==='exception')?'failed':latest?row.state:'succeeded'
   const live=state==='running'
   const details=useDisclosure(live)
+  const content=useSavedStep(details.open&&summary.hasContent,run,row.id,summary)
+  const round=summary.hasContent?{...summary,...content}:summary
   const phase=live && row.activity?.at(-1)?.phase
   const status=['waitingModel','thinkingModel','writingModel','callingTool'].includes(phase)?phase:state
   return <details className="zs-agent-round" data-state={state} {...details}>
@@ -197,7 +214,8 @@ function AgentRound({entry,t,run}) {
       </div>}
       {round.text&&<div className="zs-agent-note"><strong>{t('agentNote')}</strong><pre>{round.text}</pre></div>}
       {round.error&&<div role="alert">{round.error}</div>}
-      {!round.reasoning && !round.reasoningTruncated && !round.text && !round.error && !calls.length && <small>{t(live?status:'noThinking')}</small>}
+      {round.hasContent&&!content&&<small>{t(content===null?'traceUnavailable':'loadingData')}</small>}
+      {!round.hasContent && !round.reasoning && !round.reasoningTruncated && !round.text && !round.error && !calls.length && <small>{t(live?status:'noThinking')}</small>}
       {calls.map(call=><CallRow key={call.id} calls={[call]} run={run} t={t}/>)}
     </div>}
   </details>

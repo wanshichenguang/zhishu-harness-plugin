@@ -90,7 +90,12 @@ export function browserNode(data,inputs,session,signal,{journal,activity,trace,e
     trace.calls.push(call)
     const {kind,hint}=toolSummary(name,safe)
     journal.tool(call,kind)
-    journal.checkpoint()
+    try { journal.checkpoint(executionId,true) }
+    catch(error) {
+      call.error=error.message
+      call.elapsed=Date.now()-started
+      throw error
+    }
     activity({phase:'callingTool',tool:'浏览器',started,kind,hint:(index+1)+'/'+config.actions.length+' · '+hint},call)
     return (result,error)=>{
       call.elapsed=Date.now()-started
@@ -100,7 +105,7 @@ export function browserNode(data,inputs,session,signal,{journal,activity,trace,e
         const {url,field,value,count,total,truncated,matched,verified,checked,closed,textLength}=result
         call.result={page,url:url?.split(/[?#]/)[0],field,value,count,total,truncated,matched,verified,checked,closed,textLength}
       }
-      journal.checkpoint()
+      journal.checkpoint(executionId)
       if(!signal.aborted)activity({phase:error?'toolError':'toolDone',tool:'浏览器',kind,elapsed:call.elapsed})
     }
   })

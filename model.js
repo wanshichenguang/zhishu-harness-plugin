@@ -2,21 +2,53 @@
 import { randomUUID } from 'node:crypto'
 import { EventSourceParserStream } from 'eventsource-parser/stream'
 
+async function messagesFor(options, model, attachments, signal) {
+  const messages = [], pending = [], images = new Map()
+  const visual = model.inputModalities.includes('image')
+  async function convert(part) {
+    const ref = part.attachment
+    if (part.offloaded || !visual) return { type: 'text', text: '[image omitted: ' + ref.attachmentId + ']' }
+    if (!images.has(ref.attachmentId)) {
+      const store = attachments?.()
+      if (!store) throw new Error('当前 Harness 无法读取图片附件')
+      const { data, ref: verified } = await store.readImage(ref, signal)
+      images.set(ref.attachmentId, 'data:' + verified.mediaType + ';base64,' + Buffer.from(data).toString('base64'))
+    }
+    return { type:'image_url', image_url:{url:images.get(ref.attachmentId)} }
+  }
+  for (const [index, input] of options.messages.entries()) {
+    const content = []
+    for (const part of input.content) {
+      if (part.type !== 'image') { content.push(part); continue }
+      const block = await convert(part)
+      if (input.role === 'tool' && block.type === 'image_url') {
+        pending.push({type:'text',text:'Tool result: ' + input.toolCallId}, block)
+      } else content.push(block)
+    }
+    messages.push(message({...input,content}))
+    // Keep all results contiguous with their tool calls, then send their images in order.
+    if (pending.length && options.messages[index+1]?.role !== 'tool') {
+      messages.push({role:'user',content:pending.splice(0)})
+    }
+  }
+  return messages
+}
+
 function message(input) {
-  const text = [], calls = [], reasoning = []
-  const images = []
+  const content = [], calls = [], reasoning = []
   for (const part of input.content) {
-    if (part.type === 'text') text.push(part.text)
-    else if (part.type === 'workflow-image') images.push({type:'image_url', image_url:{url:part.url}})
+    if (part.type === 'text') content.push({type:'text',text:part.text})
+    else if (part.type === 'image_url') content.push(part)
+    else if (part.type === 'workflow-image') content.push({type:'image_url', image_url:{url:part.url}})
     else if (part.type === 'reasoning') reasoning.push(part.text)
     else if (part.type === 'tool-call') calls.push({
       type: 'function', id: part.id, function: { name: part.name, arguments: part.arguments },
     })
-    else if (part.type !== 'tool-addition') throw new Error('Zhishu does not support ' + part.type + ' input')
+    else if (part.type !== 'tool-addition' && part.type !== 'tool-removal') throw new Error('Zhishu does not support ' + part.type + ' input')
   }
   return {
     role: input.role === 'developer' ? 'user' : input.role,
-    content: images.length ? [{ type:'text', text:text.join('\n') }, ...images] : text.join('\n'),
+    content: content.some(part => part.type === 'image_url') ? content : content.map(part => part.text).join('\n'),
     ...(input.role === 'tool' && { tool_call_id: input.toolCallId }),
     ...(calls.length && { tool_calls: calls }),
     ...(reasoning.length && { reasoning_content: reasoning.join('') }),
@@ -73,25 +105,33 @@ async function* translate(body) {
   yield { type: 'finish', reason: { kind: reason === 'length' ? 'max-tokens' : calls.size ? 'tool-calls' : 'stop' } }
 }
 
-/** A prepared call belongs to the login that advertised the model. */
-export function createAdapter(grant, catalog, expire) {
-  const models = catalog.map(model => {
+function modelCatalog(catalog) {
+  const seen = new Set()
+  return catalog.map(model => {
     if (typeof model.id !== 'string' || !model.id || typeof model.name !== 'string'
       || !Number.isSafeInteger(model.contextWindow) || model.contextWindow <= 0) throw new Error('Invalid Zhishu model')
+    if (seen.has(model.id)) throw new Error('Duplicate Zhishu model')
+    seen.add(model.id)
     return { provider: 'zhishu', id: model.id, name: model.name, context: { contextWindow: model.contextWindow },
-      inputModalities: ['text'], defaultMaxTokens: model.defaultMaxTokens, reasoning: model.reasoning }
+      inputModalities: Array.isArray(model.input) && model.input.includes('image') ? ['text','image'] : ['text'], defaultMaxTokens: model.defaultMaxTokens, reasoning: model.reasoning }
   })
+}
+
+/** A prepared call keeps its advertised model and the login that owns it. */
+export function createAdapter(grant, catalog, expire, attachments) {
+  let models = modelCatalog(catalog)
   async function resolveModel(provider, id) {
     const model = models.find(row => row.id === id && row.provider === provider)
     if (!model) throw new Error('模型 ' + id + ' 已下架或不可用，请重新选择模型')
     return model
   }
-  async function* stream(options) {
+  async function* stream(options, prepared) {
     // Workflow requests already have the node and run deadlines, including time spent on tools.
     const signal = options.workflow && options.signal ? AbortSignal.any([grant.controller.signal, options.signal])
       : AbortSignal.any([grant.controller.signal, AbortSignal.timeout(300000), ...(options.signal ? [options.signal] : [])])
     signal.throwIfAborted()
-    const messages = options.messages.map(message)
+    const model = prepared ?? await resolveModel('zhishu', options.model)
+    const messages = await messagesFor(options, model, attachments, signal)
     if (options.system) messages.unshift({ role: 'system', content: options.system })
     const response = await fetch(grant.base + '/chat/completions', {
       method: 'POST', redirect: 'error', signal,
@@ -119,6 +159,15 @@ export function createAdapter(grant, catalog, expire) {
     listModels: async () => models,
     listResolvedModels: async () => models,
     resolveModel, stream,
-    prepareCall: async (provider, id) => ({ model: await resolveModel(provider, id), stream }),
+    async prepareCall(provider, id) {
+      const model = await resolveModel(provider, id)
+      return { model, stream: options => stream(options, model) }
+    },
+    replaceCatalog(catalog, register) {
+      const previous = models
+      models = modelCatalog(catalog)
+      try { register() }
+      catch (error) { models = previous; throw error }
+    },
   }
 }

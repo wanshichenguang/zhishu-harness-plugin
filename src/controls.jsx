@@ -4,17 +4,21 @@ import { ArrowLeft, X, Plus, Ellipsis } from 'lucide-react'
 import MarkdownIt from 'markdown-it'
 
 export { Plus as IconPlusOutlineRegular }
+/** @param {import('react').InputHTMLAttributes<HTMLInputElement>} props */
 export const Input = props => <input {...props} />
-export const Button = ({ variant, size, icon, children, ...props }) =>
+/** @param {import('react').ButtonHTMLAttributes<HTMLButtonElement> & { variant?:string, size?:string, icon?:import('react').ReactNode }} props */
+export const Button = ({ variant, size, icon=null, children, ...props }) =>
   <button {...props} className={variant === 'primary' ? 'zs-primary' : undefined}>{icon}{children}</button>
 export function fileSizeText(bytes) {
   const unit = Math.max(0, Math.min(4, Math.floor(Math.log2(bytes || 1) / 10)))
   return Number((bytes / 1024 ** unit).toFixed(1)) + ' ' + ['B','KB','MB','GB','TB'][unit]
 }
 export const InlineNotice = ({ children }) => <div role="alert">{children}</div>
-export const EmptyState = ({ title, description, primaryAction }) =>
+/** @param {{ title:string,description?:string,primaryAction?:import('react').ReactNode }} props */
+export const EmptyState = ({ title, description=null, primaryAction=null }) =>
   <div className="zs-empty"><strong>{title}</strong><p>{description}</p>{primaryAction}</div>
-export function PageShell({ title, description, actions, toolbar, back, children }) {
+/** @param {{ title:string,description?:string,actions?:import('react').ReactNode,toolbar?:import('react').ReactNode,back?:{label:string,onClick:()=>void},children:import('react').ReactNode }} props */
+export function PageShell({ title, description=null, actions=null, toolbar=null, back=null, children }) {
   return <div className="zs-page">
     <div className="zs-row">
       {back && <button title={back.label} aria-label={back.label} onClick={back.onClick}><ArrowLeft size={16}/></button>}
@@ -88,10 +92,11 @@ export function CardMenu({label, disabled, children}) {
       }}><Ellipsis size={18}/></button>
   }>{children}</Menu></div>
 }
-export const MenuItemButton = ({ danger, disabled, onSelect, children }) =>
+export const MenuItemButton = ({ danger=false, disabled, onSelect, children }) =>
   <button type="button" role="menuitem" disabled={disabled} data-danger={danger} onClick={onSelect}>{children}</button>
 
-export function MarkdownText({ text, pathImages, evidence, selectSource }) {
+/** @param {{text:string,pathImages?:{resolve:(path:string)=>string|undefined},evidence?:{items:{ref:number}[]},selectSource?:(ref:number)=>void}} props */
+export function MarkdownText({ text, pathImages=null, evidence=null, selectSource=null }) {
   const html = useMemo(() => {
     const md = new MarkdownIt({ html: false })
     let inLink = false
