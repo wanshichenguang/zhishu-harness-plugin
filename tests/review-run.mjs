@@ -132,6 +132,50 @@ test('review runs share one queue across MCP, HTTP resources and the workflow no
     const log=await call('trace',{run,id:draft.id})
     assert.equal(log.steps.find(s=>s.node_id==='agent').attempts[0].reviews[0].decisions.length,card.rows.length)
   }
+  for(const deferred of [false,true]){
+    sent.length=0
+    const draft=await call('create',{template:'agentChat',name:deferred?'按需复核':'直接复核'})
+    const agent=draft.document.workflow.graph.nodes[1].data
+    agent.sandbox_tools={terminal:false,read_file:false,edit:false,view_image:false,team:false}
+    agent.resources.mcp=[mcp]
+    if(deferred)agent.deferred_resources=[mcp]
+    // Reverse the rule order to prove routing follows the original subtool name.
+    agent.tool_reviews=[
+      {resource_id:mcp,tool_name:'stock',title:'库存确认',unit:'项',fields:[{key:'sku',label:'货品',editable:false}]},
+      {resource_id:mcp,tool_name:'order',title:'订单确认',unit:'单',fields:[{key:'quantity',label:'订购量'}]},
+    ]
+    let receipts
+    adapter.prepareCall=async()=>({async *stream({messages}){
+      if(messages.at(-1).role==='tool'){
+        receipts=messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content[0].text))
+        yield {type:'text-delta',text:'ok'}
+        return
+      }
+      for(const [id,tool,args] of [['a','order',items[0]],['b','stock',{sku:'P2'}],['c','order',items[2]]]){
+        yield {type:'tool-call-delta',name:deferred?'functions_exec':'mcp_1_'+tool,id,
+          argumentsDelta:JSON.stringify(deferred?{action:'call',resource:mcp,tool,arguments:args}:args)}
+      }
+    }})
+    const {card,run,read,decide}=await start(draft)
+    assert.deepEqual([card.title,card.unit],['订单确认','单'])
+    assert.equal(card.fields.find(field=>field.key==='quantity').label,'订购量')
+    assert.deepEqual(card.rows.map(row=>row.data.sku),['P1','P3'])
+    assert.deepEqual(sent,[])
+    await decide([yes('1',{quantity:5}),yes('2')])
+    const [stock]=(await read()).approvals
+    assert.notEqual(stock.id,card.id)
+    assert.deepEqual([stock.title,stock.unit,stock.rows.length],['库存确认','项',1])
+    assert.deepEqual(stock.fields.map(f=>[f.label,f.editable]),[['货品',false]])
+    const first={name:'order',sku:'P1',quantity:5}
+    assert.deepEqual(sent,[first])
+    await call('decide',{run,approval:stock.id,decisions:[no('1')]})
+    const result=await read()
+    assert.equal(result.state,'succeeded',result.error)
+    assert.deepEqual(sent,[first,{name:'order',...items[2]}])
+    assert.deepEqual(receipts[0].approvedChanges,{quantity:5})
+    assert.match(JSON.stringify(receipts[1]),/缺货/)
+    assert(!toolFailed(receipts[2]))
+  }
   sent.length=0
   const draft=await call('create',{name:'发货'})
   const graph=draft.document.workflow.graph

@@ -355,8 +355,28 @@
 .reviewField {display:grid;gap:4px;padding-top:6px;border-top:1px solid var(--dsw-alias-border-l3,#eaecf0)}
 .reviewField :is(code,.select) {font-size:12px}
 .reviewField .select {max-width:40%}
-.editor .reviewRule {border:1px solid transparent;background:var(--dsw-alias-bg-module-platform,#f2f4f7);color:var(--accent);border-radius:6px;margin:0 4px 6px 0;cursor:pointer;overflow-wrap:anywhere;padding:4px 7px;font-size:12px}
-.reviewRule[aria-pressed=true] {border-color:currentColor}
+.agentReview {padding-block:5px}
+.agentReview>.sandboxTools {margin:0}
+.agentReview summary+.reviewStack {padding:5px 0 7px}
+.reviewBox {min-width:0;border:1px solid var(--dsw-alias-border-l2,#e0e3e8);border-radius:9px;overflow:hidden}
+.reviewBox.reviewStack,.reviewBody {padding:10px}
+.reviewBar,.editor .reviewToggle,.editor .reviewAddTool {display:flex;align-items:center;gap:6px}
+.reviewBar {padding-right:6px;background:var(--dsw-alias-bg-module-platform,#f2f4f7)}
+.editor .reviewToggle {flex:1;min-width:0;padding:9px 8px;background:none;border:0;text-align:left;cursor:pointer;font-size:13px;font-weight:500}
+.reviewToggle svg,.reviewOption input {flex:none}
+.reviewToggle span,.reviewOption span {min-width:0;overflow-wrap:anywhere}
+.reviewToggle small,.reviewOption small {display:block;font-size:12px;font-weight:400;color:var(--dsw-alias-label-secondary,#667085)}
+.editor .reviewAddTool {justify-content:center;padding:7px;color:var(--accent);background:transparent;border:1px dashed currentColor;border-radius:8px;cursor:pointer}
+.reviewAddTool:hover,.reviewOption:hover {background:var(--dsw-alias-bg-module-platform,#f2f4f7)}
+.reviewOptions {overflow:auto;max-height:225px;scrollbar-gutter:stable}
+.reviewOption {display:flex;align-items:center;gap:8px;padding:7px 4px;border-radius:6px;cursor:pointer}
+.reviewOption span {flex:1}
+.reviewOption span small {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.reviewOption>small {flex:none}
+.editor .reviewApply,.editor .reviewRemove {border:0;padding:7px 10px;border-radius:7px;color:white;background:var(--accent);cursor:pointer}
+.editor .reviewRemove {background:#b42318}
+.reviewBar>.iconButton:hover {color:#b42318;background:#fee4e2}
+.reviewBody .reviewField,.reviewBody .field,.reviewBody .select,.reviewBody .input,.reviewBox .select {min-width:0}
 .agentSwitch {appearance:none;position:relative;cursor:pointer;flex:none;margin:0;width:31px;height:18px;border-radius:10px;background:#9099ac;outline-offset:2px}
 .agentSwitch:checked {background:var(--accent)}
 .agentSwitch::after {content:"";position:absolute;top:3px;left:3px;background:white;border-radius:50%;width:12px;height:12px}

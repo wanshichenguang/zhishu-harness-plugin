@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ChevronDown, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { studio } from '../requests.js'
 import { fieldsFor } from '../review-fields.js'
 import { Section, usePanel, VariableMenu, type AgentChoice } from './fields.tsx'
@@ -40,14 +41,19 @@ function useCatalog(resource?:AgentChoice) {
   return { ...(result?.id === id ? result : {}), refresh:()=>reload(n=>n+1) }
 }
 
+function ruleKey(rule:Review) {
+  return JSON.stringify([rule.resource_id,rule.tool_name])
+}
+
 type PickerProps = {
+  configured?:Set<string>
   choices:AgentChoice[]
   selected:Review
   select:(binding:Review)=>void
   catalog:ReturnType<typeof useCatalog>
 }
 
-function Binding({choices,selected,select,catalog}:PickerProps) {
+function Binding({choices,selected,select,catalog,configured}:PickerProps) {
   const {readonly,t,node} = usePanel()
   const id = selected.resource_id ?? ''
   const name = selected.tool_name ?? ''
@@ -60,12 +66,17 @@ function Binding({choices,selected,select,catalog}:PickerProps) {
         onChange={e=>select(e.target.value?{resource_id:e.target.value}:{})}>
         <option value="">{t(agent?'reviewPickTool':'reviewNoTool')}</option>
         {id&&!resource&&<option value={id}>{t('resourceMissing')} · {id}</option>}
-        {choices.map(item=><option key={item.id} value={item.id}>{t(item.kind==='mcp'?'resource.mcp':'resource.tool')} · {item.name}</option>)}
+        {choices.map(item=>{
+          const used = item.kind==='tool' && configured?.has(ruleKey({resource_id:item.id}))
+          return <option key={item.id} value={item.id} disabled={used}>
+            {t(item.kind==='mcp'?'resource.mcp':'resource.tool')} · {item.name}{used?' · '+t('reviewConfigured'):''}
+          </option>
+        })}
       </select>
       {resource&&!readonly&&<button type="button" className={css.iconButton} title={t('reviewLoad')} aria-label={t('reviewLoad')}
-        onClick={catalog.refresh}>↻</button>}
+        onClick={catalog.refresh}><RefreshCw size={14}/></button>}
     </div>
-    {resource?.kind==='mcp'&&<label className={css.field}>{t('reviewMcp')}
+    {!agent&&resource?.kind==='mcp'&&<label className={css.field}>{t('reviewMcp')}
       <select className={css.select} value={name} disabled={readonly||!catalog.tools?.length}
         onChange={e=>select({resource_id:id, ...(e.target.value?{tool_name:e.target.value}:{})})}>
         <option value="">{t('reviewPickMcp')}</option>
@@ -162,44 +173,136 @@ function ReviewCard({rule,change,rows,tool}:CardProps) {
   </div>
 }
 
-/** An Agent can review any subset of its attached tools, including different tools from one server. */
+const ruleLimit=100
+
+/** A multi-select belongs to one server; switching resources discards only the uncommitted selection. */
+function AddReviewTools({resource,tools,configured,remaining,add}:{
+  resource:AgentChoice; tools:Definition[]; configured:Set<string>; remaining:number; add:(rules:Review[])=>void
+}) {
+  const {t}=usePanel()
+  const [selected,setSelected]=useState<string[]>([])
+  const [query,search]=useState('')
+  const mcp=resource.kind==='mcp'
+  const options=tools.map(tool=>{
+    const rule:Review={resource_id:resource.id,...(mcp?{tool_name:tool.name}:{})}
+    return {tool,rule,used:configured.has(ruleKey(rule))}
+  })
+  const additions=options.filter(({tool,used})=>!used&&(!mcp||selected.includes(tool.name))).map(({rule})=>rule)
+  const filter=query.trim().toLowerCase()
+  const visible=options.filter(({tool})=>!filter||[tool.name,tool.description].some(s=>s?.toLowerCase().includes(filter)))
+  return <>
+    {mcp && <>
+      {tools.length>6&&<input type="search" className={css.input} value={query} aria-label={t('reviewFilter')}
+        placeholder={t('reviewFilter')} onChange={e=>search(e.target.value)}/>}
+      <div className={css.reviewOptions} role="group" aria-label={t('reviewMcp')}>
+        {visible.map(({tool,used})=>{
+          const checked=selected.includes(tool.name)
+          return <label key={tool.name} className={css.reviewOption}>
+            <input type="checkbox" checked={used||checked} disabled={used||(!checked&&additions.length>=remaining)}
+              onChange={event=>setSelected(event.target.checked?[...selected,tool.name]:selected.filter(n=>n!==tool.name))}/>
+            <span>{tool.name}{tool.description&&tool.description!==tool.name&&<small title={tool.description}>{tool.description}</small>}</span>
+            {used&&<small>{t('reviewConfigured')}</small>}
+          </label>
+        })}
+        {!visible.length&&<p className={css.hint}>{t('noResources')}</p>}
+      </div>
+    </>}
+    {options.every(option=>option.used)?<p className={css.hint}>{t('reviewServerAdded')}</p>:
+      <button type="button" className={css.reviewApply} disabled={!additions.length||additions.length>remaining}
+        onClick={()=>add(additions)}>{t('reviewApply').replace('{count}',String(additions.length))}</button>}
+  </>
+}
+
+/** One open row and one active discovery request, even for large sets of rules. */
 export function AgentReviews() {
-  const {node,readonly,t,update} = usePanel()
-  const choices = useResources()
-  const rules = Array.isArray(node.data.tool_reviews) ? node.data.tool_reviews as Review[] : []
-  const [selected,select] = useState<Review>({})
-  const resource = choices.find(r=>r.id===selected.resource_id)
-  const catalog = useCatalog(resource)
-  const tool = resource?.kind==='mcp' ? catalog.tools?.find(r=>r.name===selected.tool_name) : catalog.tools?.[0]
-  const active = rules.find(r=>r.resource_id===selected.resource_id&&r.tool_name===selected.tool_name)
-  function set(rule?:Review) {
-    const next = active ? rules.flatMap(item=>item===active ? rule?[rule]:[] : [item]) : rule?[...rules,rule]:rules
+  const {node,readonly,t,update,attention}=usePanel()
+  const choices=useResources()
+  const rules=Array.isArray(node.data.tool_reviews)?node.data.tool_reviews as Review[]:[]
+  const configured=new Set(rules.map(ruleKey))
+  const [expanded,expand]=useState(false)
+  const [editing,edit]=useState<string>()
+  const [removing,remove]=useState(false)
+  const [candidate,select]=useState<Review>({})
+  const active=rules.find(rule=>ruleKey(rule)===editing)
+  const adding=editing==='add'&&!readonly&&rules.length<ruleLimit
+  const resource=choices.find(item=>item.id===(adding?candidate:active)?.resource_id)
+  const catalog=useCatalog(expanded&&!removing?resource:undefined)
+  const tool=resource?.kind==='mcp'?catalog.tools?.find(item=>item.name===active?.tool_name):catalog.tools?.[0]
+  const byId=new Map(choices.map(item=>[item.id,item]))
+  const canAdd=choices.some(item=>item.kind==='mcp'||!configured.has(ruleKey({resource_id:item.id})))
+  function open(key?:string){
+    edit(key)
+    remove(false)
+    select({})
+  }
+  function save(next:Review[]){
     update(data=>{
-      const changed = {...data}
-      if (next.length) {
-        changed.tool_reviews = next
+      const changed={...data}
+      if(next.length){
+        changed.tool_reviews=next
         delete changed.retry_config
-      } else delete changed.tool_reviews
+      }else delete changed.tool_reviews
       return changed
     })
   }
-  return <Section title={t('node.dsh-human-review')} hint={t(choices.length?'reviewAgentHint':'reviewNoTools')} field="review">
-    {rules.map((rule,index)=>{
-      const label = choices.find(r=>r.id===rule.resource_id)?.name||t('resourceMissing')
-      return <button key={index} type="button" className={css.reviewRule} aria-pressed={active===rule}
-        onClick={()=>select({...(rule.resource_id&&{resource_id:rule.resource_id}),...(rule.tool_name&&{tool_name:rule.tool_name})})}>
-        {label}{rule.tool_name&&' · '+rule.tool_name}
-      </button>
-    })}
-    {(choices.length>0||active)&&<Binding choices={choices} selected={resource||active?selected:{}} select={select} catalog={catalog}/>}
-    {(active||tool)&&<div className={css.agentToolRow}>
-      <label htmlFor={'review-'+node.id}>{t('reviewBefore')}</label>
-      <input type="checkbox" role="switch" className={css.agentSwitch} id={'review-'+node.id}
-        checked={!!active} disabled={readonly||!active&&rules.length>=100}
-        onChange={e=>set(e.target.checked?selected:undefined)}/>
-    </div>}
-    {active&&<ReviewCard key={JSON.stringify(selected)} rule={active} change={set} tool={tool}/>}
-  </Section>
+  useEffect(()=>{if(attention==='review')expand(true)},[attention])
+  return <section className={css.section+' '+css.agentReview} data-field="review"
+    data-attention={attention==='review'||undefined} aria-label={t('node.dsh-human-review')}>
+    <details className={css.sandboxTools} open={expanded} onToggle={e=>expand(e.currentTarget.open)}>
+      <summary>{t('node.dsh-human-review')}<span>{rules.length?t('reviewCount').replace('{count}',String(rules.length)):t('reviewNone')}</span></summary>
+      {expanded&&<div className={css.reviewStack}>
+        <p className={css.hint}>{t(rules.length?'reviewAgentHint':choices.length?'reviewChoose':'reviewNoTools')}</p>
+        {!readonly&&choices.length>0&&(rules.length>=ruleLimit?<p className={css.hint}>{t('reviewLimit')}</p>:
+          !canAdd?<p className={css.hint}>{t('reviewAllAdded')}</p>:adding?
+            <div className={css.reviewBox+' '+css.reviewStack}>
+              <div className={css.fieldTitle}>
+                {t('reviewAddTool')}<button type="button" className={css.link} onClick={()=>open()}>{t('cancel')}</button>
+              </div>
+              <Binding choices={choices} selected={candidate} select={select} catalog={catalog} configured={configured}/>
+              {resource&&!!catalog.tools?.length&&<AddReviewTools key={resource.id} resource={resource} tools={catalog.tools}
+                remaining={ruleLimit-rules.length} configured={configured} add={items=>{
+                  save([...rules,...items])
+                  open(items.length===1?ruleKey(items[0]):undefined)
+                }}/>}
+            </div>:
+            <button type="button" className={css.reviewAddTool} onClick={()=>open('add')}><Plus size={14}/>{t('reviewAddTool')}</button>
+        )}
+        {rules.map((rule,index)=>{
+          const key=ruleKey(rule)
+          const row=rule.resource_id?byId.get(rule.resource_id):undefined
+          const label=[row?.name||t('resourceMissing'),rule.tool_name].filter(Boolean).join(' · ')
+          const isOpen=active===rule
+          return <div key={key} className={css.reviewBox}>
+            <div className={css.reviewBar}>
+              <button type="button" className={css.reviewToggle} aria-expanded={isOpen}
+                onClick={()=>open(isOpen?undefined:key)} title={label}>
+                {isOpen?<ChevronDown size={14}/>:<ChevronRight size={14}/>}
+                <span>{label}{rule.title&&<small>{rule.title}</small>}</span>
+              </button>
+              {!readonly&&<button type="button" className={css.iconButton} aria-label={t('reviewRemove')+' · '+label}
+                title={t('reviewRemove')} onClick={()=>{open(key);remove(true)}}><Trash2 size={14}/></button>}
+            </div>
+            {isOpen&&removing?<div className={css.reviewBody+' '+css.reviewStack}>
+              <p className={css.hint}>{t('reviewRemoveHint')}</p>
+              <div className={css.row}>
+                <button type="button" className={css.button} onClick={()=>remove(false)}>{t('cancel')}</button>
+                <button type="button" className={css.reviewRemove} onClick={()=>{save(rules.filter((_,i)=>i!==index));open()}}>{t('reviewRemoveConfirm')}</button>
+              </div>
+            </div>:isOpen&&<div className={css.reviewBody+' '+css.reviewStack}>
+              {!readonly&&<div className={css.row}>
+                <strong className={css.grow}>{t('reviewCard')}</strong>
+                {resource&&<button type="button" className={css.iconButton} title={t('reviewLoad')} aria-label={t('reviewLoad')}
+                  onClick={catalog.refresh}><RefreshCw size={14}/></button>}
+              </div>}
+              {resource&&!readonly&&!catalog.tools&&!catalog.error&&<p role="status" className={css.hint}>{t('resourcesLoading')}</p>}
+              {(!row||catalog.error||catalog.tools&&!tool)&&<p role="alert" className={css.issue}>{catalog.error||t('reviewUnavailable')}</p>}
+              <ReviewCard rule={rule} change={next=>save(rules.map((value,i)=>index===i?next:value))} tool={tool}/>
+            </div>}
+          </div>
+        })}
+      </div>}
+    </details>
+  </section>
 }
 
 export function ReviewPanel() {

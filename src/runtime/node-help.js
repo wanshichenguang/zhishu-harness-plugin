@@ -38,7 +38,7 @@ function describe(type, data, groups) {
   if(type==='answer') outputs.push({name:'answer',type:'string'},{name:'files',type:'array[file]'})
   if(config.error_strategy==='fail-branch') outputs.push({name:'error_message',type:'string'},{name:'error_type',type:'string'})
   return { type, usage:hints[type], defaults, inputs, outputs,
-    ...(type==='dsh-agent' && {tool_reviews:'本地与托管均可按具体工具设置审核。填写 [{resource_id,title,unit,fields:[{key,label,editable,widget}]}]。resource_id 必须是已挂载的工具或 MCP；MCP 需额外指定 tool_name 原名。启用后请关闭自动重试。'}),
+    ...(type==='dsh-agent' && {tool_reviews:'本地与托管均支持最多 100 条独立审核规则。每条对应一个普通工具或一个 MCP 子工具。同一 MCP 的不同子工具可分别添加。调用时由模型提供参数，审核通过后执行；若只需审核数据请使用 dsh-human-review 节点。填写 [{resource_id,title,unit,fields:[{key,label,editable,widget}]}]。resource_id 必须是已挂载的工具或 MCP；MCP 需额外指定 tool_name 原名。启用后请关闭自动重试。'}),
     ...(type==='dsh-agent' && {browser:`设 browser: true 启用本机 Chrome 工具及操作说明；运行内按 page 别名复用标签，无需终端或额外挂载技能。默认结束时自动关闭，browser_settings.keep_tabs_open: true 可保留本次运行的标签。browser_settings.read_batch_size 指定同页 refs 每批读取条数（1–${maxReadBatchSize}，默认 ${defaultReadBatchSize}），单次 read 可用 limit 覆盖。`}),
     ...(spec.container && {entry:spec.container.entry}),
     ...(type==='dsh-browser'?{error_strategy:['none','fail-branch']}:spec.recoverable && {error_strategy:['none','fail-branch','default-value'], retry_config:{retry_enabled:false,max_retries:0,retry_interval:0}}),

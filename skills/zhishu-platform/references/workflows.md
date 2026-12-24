@@ -46,9 +46,58 @@ actions:
 
 ## 人机协作
 
-本机和托管版 `dsh-human-review` 节点接收 `items`（整段上游引用如 `{{#fetch.rows#}}`，或包含一个对象、对象数组的 JSON 字符串）。`review` 可填 title、unit、fields 数组（key、label、editable、widget: text 或 textarea）。`execute:false` 仅返回数据；设为 true 时必须指定 `review.resource_id`，MCP 还要指定 `review.tool_name` 原名。输出 approved 为通过后的参数，rejected 为退回记录及原因，count 是通过数，results 按输入次序列出逐条执行结果。不能将通过数当作成功数。unknown 需要先核对外部回执，不能直接重发。
+两处共用审核卡片配置：`title` 是标题，`unit` 是计数单位，`fields` 按实际参数名 `key` 配置显示名 `label`、是否可改 `editable` 和输入框 `widget`（text 或 textarea）。字段配置不会创建或隐藏参数。嵌套对象、数组和工具标为只读的字段不可编辑。
 
-Agent 在 `tool_reviews` 数组内按已挂载的普通工具或 MCP 子工具指定同样的规则。直接和按需调用共用，复核项不启用自动重试。大批量可使用 `zhishu_review_batch`，每批最多 100 条。一张清单全部处理完后仅执行通过项。桌面端批量回执逐项查看 results[].status 和 approvedChanges；changesOmitted 表示修改内容超过回执预算，需核对审核记录。HTTP 节点在发送前等待确认，不自动重试。退回会将原因交给失败分支或默认值处理，未设置失败处理时该次运行失败。
+### 独立节点：审核上游数据
+
+`dsh-human-review` 的 `items` 接收完整变量引用或 JSON 字符串，内容为一个对象或最多 100 个对象的数组。以下是只返回数据的节点 data 示例：
+
+```yaml
+type: dsh-human-review
+items: '{{#fetch.rows#}}'
+review:
+  title: 复核发货清单
+  unit: 笔
+  fields:
+    - {key: order_id, label: 订单号, editable: false}
+    - {key: quantity, label: 数量, editable: true}
+execute: false
+```
+
+要在通过后逐条执行同一工具，设 `execute: true` 并绑定一个 `review.resource_id`，MCP 另填 `review.tool_name`。下游可读 approved（通过后的参数）、rejected（退回记录及原因）、count（通过数）和 results（执行回执，只返回数据时为空）。通过数不等于执行成功数。
+
+### Agent：分别审核多个工具
+
+在「能力 → 添加能力」挂载普通工具或 MCP，展开默认收起的「人机协作」，点「添加审核工具」。MCP 要选具体子工具。继续添加可配置最多 100 条规则；点各行独立配置。移除规则保留工具。没有匹配规则的调用不经过该审核。
+
+例：允许查询订单，发货、退款和发通知前分别确认。下面是已有 `dsh-agent` 节点的 data 片段。用 `resources` 返回的本地 UUID 替换示例 ID，用 `resource_detail` 或 `resource_test` 核对 MCP 子工具原名和参数。保留未改动的挂载项和规则。
+
+```yaml
+resources:
+  skill: []
+  tool: [11111111-1111-4111-8111-111111111111]
+  mcp: [22222222-2222-4222-8222-222222222222]
+  prompt: []
+  workflow: []
+tool_reviews:
+  - resource_id: 11111111-1111-4111-8111-111111111111
+    title: 确认发通知
+    fields: [{key: body, label: 正文, widget: textarea}]
+  - resource_id: 22222222-2222-4222-8222-222222222222
+    tool_name: ship_order
+    title: 确认发货
+    unit: 笔
+  - resource_id: 22222222-2222-4222-8222-222222222222
+    tool_name: refund_order
+    title: 确认退款
+    fields: [{key: order_id, label: 订单号, editable: false}]
+```
+
+普通工具不填 `tool_name`。同一资源、同一子工具不能重复。直接与按需调用都适用，不要启用 Agent 自动重试。参数来自实际调用，不填 `items` 或 `execute`；通过后执行，退回则把原因交给 Agent。需要审核清单作为下游变量时用独立节点。
+
+批量调用可用 `zhishu_review_batch`，每批最多 100 条。清单全部处理完后只执行通过项。桌面端逐项看 results[].status 和 approvedChanges；changesOmitted 表示修改内容超过回执预算。unknown 需要先核对外部回执，不能直接重发。
+
+独立的 HTTP 请求节点在发送前等待确认，不自动重试。退回会将原因交给失败分支或默认值处理，未设置失败处理时该次运行失败。
 
 主聊天可用当前本地对话版的 version_id 启动，待审时保留 run_id，用户从「智枢 → 工作流 → … → 本地运行 → 对话历史」处理；托管在 Chatbot 或「我的待办」处理。主聊天只查询结果。未发布草稿或单节点需交互时使用画布预览。
 

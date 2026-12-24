@@ -46,6 +46,7 @@ description: 在 Harness 主聊天中操作智枢。按用户目标设计和修�
 - `workflows` 和 `draft` 返回 local_version_id、published_hash 和 hasUnpublishedChanges。前两项为 null 表示从未发布或当前发布已删除。hasUnpublishedChanges 为真表示没有当前本地版本或草稿文档哈希不同，不比较外部资源内容。
 - `update` 加 id、旧 hash、完整 source 更新现有草稿。增删节点、连线、修改子图用这个操作。保留未改动的字段。局部修改可用 `{"action":"patch_node","id":"草稿 UUID","hash":"当前哈希","node":"answer","options":{"answer":"{{#llm.text#}}"}}`。options 在 data 顶层合并，嵌套对象须完整提供。更新前自动保存本地版本，返回 backup_version_id。冲突时先核对当前内容，禁止盲目覆盖。
 - `validate` 接受 id 或完整 source。saveable 表示能否保存，runnable 表示能否通过本地运行预检，issues 列出待修项，unchecked 列出尚未实测的条件。预检不会上传技能或验证模型额度。
+- 人机协作：已有清单要交给用户筛选、修改或返回下游时，选独立的 `dsh-human-review` 节点。要在 Agent 实际调用某些工具前确认，先挂载工具，再展开「人机协作 → 添加审核工具」。可继续添加普通工具或同一 MCP 的不同子工具，点各行分别配置标题、单位和字段。移除审核规则会保留工具，后续调用不再经过该规则。用 `workflow_guide` 查多工具 `tool_reviews` 示例。
 - 同时修改多个节点：`{"action":"patch_nodes","id":"草稿 UUID","hash":"当前哈希","patches":[{"node":"llm","options":{"title":"整理信息"}},{"node":"answer","options":{"answer":"{{#llm.text#}}"}}]}`。一次修改 1 至 100 个不同的主画布节点，合并规则同 patch_node；有变更只备份一次，任何一项失败都不写入。
 - `copy` 加 id 另存草稿。`versions` 加 id 列本地历史及 hash、current。`version_read` 加 id、version_id 只读历史 YAML，加 node 只读一个节点，无需恢复。`restore` 加 id、hash、version_id 把历史版本恢复到草稿，不切换本地发布。`version_delete` 加 id、version_id 删除该版本，删除当前发布不会自动回退。`delete` 加 id、hash 删除整个本地草稿、历史和预览记录。
 - `host_history`、`host_read`、`host_restore` 用托管应用 id。历史加 before=上页末尾的 number 翻页。读取可指定 version_id。恢复的 operation 可以是 edit（本地优先）、copy（独立草稿）、pull（拉取线上指定版本，有本地草稿时传 hash）。保留原应用链接用 edit 或 pull。托管应用另存后有新草稿 ID。

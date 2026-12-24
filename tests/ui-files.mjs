@@ -98,6 +98,15 @@ await page.route('https://test.local/**', async route=>{
   if (route.request().method()==='GET') return route.fulfill({contentType:'text/html',body:'<body style="margin:0;font-family:sans-serif"><main style="height:100vh" class="zs-main"></main></body>'})
   const body = route.request().postDataJSON()
   requests.push(body)
+  if(body.action==='reviewTools'){
+    const parameters={type:'object',properties:{reference:{type:'string',readOnly:true},memo:{type:'string'}}}
+    const tools=body.id==='stats' ? [
+      {name:'create_order',description:'创建订单',parameters},
+      {name:'cancel_order',description:'撤销订单',parameters},
+      ...Array.from({length:6},(_,i)=>({name:'query_'+i,parameters})),
+    ] : [{name:'send_report',parameters}]
+    return route.fulfill({json:tools})
+  }
   if(backgroundChat){
     if(body.action==='openLocal')return route.fulfill({json:{...draft,version:published,activeConversation:'background'}})
     if(body.action==='localChats')return route.fulfill({json:{items:[
@@ -390,6 +399,57 @@ try {
   await mode('生成图表').selectOption('deferred')
   assert.equal(await mode('文档服务').inputValue(),'direct')
   if (process.env.ZHISHU_SCREENSHOTS) await capabilities.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'deferred-tools.png')})
+  const review=page.getByRole('region',{name:'人机协作',exact:true})
+  const heading=review.locator('summary')
+  const reviewRequests=()=>requests.filter(item=>item.action==='reviewTools')
+  const begin=async value=>{
+    await review.getByRole('button',{name:'添加审核工具'}).click()
+    await review.getByLabel('绑定工具').selectOption(value)
+  }
+  assert.equal(await review.locator('details').getAttribute('open'),null)
+  await heading.click()
+  assert.equal(reviewRequests().length,0)
+  await begin('stats')
+  const searchTools=review.getByRole('searchbox')
+  await searchTools.waitFor()
+  if (process.env.ZHISHU_SCREENSHOTS) await review.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'agent-review-picker.png')})
+  await searchTools.fill('创建')
+  await review.getByRole('checkbox',{name:/create_order/}).check()
+  await searchTools.fill('撤销')
+  await review.getByRole('checkbox',{name:/cancel_order/}).check()
+  await review.getByRole('button',{name:'添加 2 个工具'}).click()
+  await review.getByRole('button',{name:'统计服务 · create_order',exact:true}).click()
+  const cardTitle=review.getByLabel('卡片标题')
+  await cardTitle.fill('提交订单')
+  await review.getByLabel('计数单位').fill('笔')
+  assert(await review.getByLabel('可修改 · reference').isDisabled())
+  await review.getByLabel('显示名称 · memo').fill('补充说明')
+  await review.getByLabel('编辑方式 · memo').selectOption('textarea')
+  await review.getByRole('button',{name:'统计服务 · cancel_order',exact:true}).click()
+  assert.equal(await cardTitle.inputValue(),'')
+  assert.equal(await review.getByLabel('显示名称 · memo').inputValue(),'')
+  await cardTitle.fill('取消订单')
+  await review.getByLabel('可修改 · memo').uncheck()
+  await begin('http')
+  await review.getByRole('button',{name:'添加 1 个工具'}).click()
+  await cardTitle.fill('发送月报')
+  await review.getByText('已配置 3 个工具').waitFor()
+  if (process.env.ZHISHU_SCREENSHOTS) await review.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'agent-review.png')})
+  await begin('stats')
+  await review.getByRole('checkbox',{name:/create_order/}).waitFor()
+  assert(await review.getByRole('checkbox',{name:/create_order/}).isDisabled())
+  assert(await review.getByRole('checkbox',{name:/cancel_order/}).isDisabled())
+  assert(await review.locator('option[value=http]').isDisabled())
+  await review.getByRole('button',{name:'取消',exact:true}).click()
+  await review.getByRole('button',{name:'移除审核 · 月度数据'}).click()
+  await review.getByRole('button',{name:'确认移除审核'}).click()
+  await heading.click()
+  assert(!await cardTitle.isVisible())
+  await heading.click()
+  await review.getByRole('button',{name:/^统计服务 · create_order/}).click()
+  assert.equal(await cardTitle.inputValue(),'提交订单')
+  assert.equal(await review.getByLabel('编辑方式 · memo').inputValue(),'textarea')
+  await heading.click()
   await mode('月度数据').selectOption('direct')
   await capabilities.getByRole('button',{name:'移除 生成图表'}).click()
   assert.deepEqual(await localState(),[true,false,false,true,true])
@@ -442,6 +502,11 @@ try {
   assert.deepEqual(savedAgent.data.local_tools,{terminal:true,edit:false,view_image:false,team:true})
   assert.deepEqual(savedAgent.data.resources.mcp,['stats','docs'])
   assert.deepEqual(savedAgent.data.resources.tool,['http'])
+  assert.deepEqual(savedAgent.data.tool_reviews,[
+    {resource_id:'stats',tool_name:'create_order',title:'提交订单',unit:'笔',fields:[{key:'memo',label:'补充说明',widget:'textarea'}]},
+    {resource_id:'stats',tool_name:'cancel_order',title:'取消订单',fields:[{key:'memo',editable:false}]},
+  ])
+  assert(!savedAgent.data.retry_config)
   assert.deepEqual(savedAgent.data.resources.workflow,[])
   assert.deepEqual(savedAgent.data.deferred_resources,['stats'])
   await page.locator('.zs-debug').getByRole('button',{name:'关闭',exact:true}).click()
