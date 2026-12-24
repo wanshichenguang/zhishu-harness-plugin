@@ -454,7 +454,7 @@ function Editor({ initial, hosted, catalog, et, t, leave, published, openLocal }
     <WorkflowEditor store={store} t={et} models={models} agent={agent} readonly={false} run={states} paths={edges} preview={panel==='preview' && !wide}
       runStep={key => { if (!run) choose(key) }} lastRun={key => {
         const rows=traces.filter(row=>row.node_id===key)
-        return rows.length>5?<StepTimeline steps={rows} state={states.get(key)} t={t} trace={trace}/>:<div>{rows.map(trace)}</div>
+        return rows.length>5?<StepTimeline steps={rows} state={states.get(key)} t={t} trace={trace}/>:<div className="zr-list">{rows.map(trace)}</div>
       }}
       aside={panel === 'vars' ? <EnvironmentPanel {...sidebar} configuredSecrets={[]}/> :
         panel === 'conversation' ? <ConversationPanel {...sidebar}/> :

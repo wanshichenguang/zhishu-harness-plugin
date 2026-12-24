@@ -1,9 +1,10 @@
 /** A compact run summary and a searchable, windowed execution list. */
 import {useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {useVirtualizer} from '@tanstack/react-virtual'
-import {Check,ChevronRight,CircleAlert,CircleStop,LoaderCircle,Search,ListFilter} from 'lucide-react'
+import {ChevronRight,Search,ListFilter} from 'lucide-react'
 import {Modal} from './controls.jsx'
-import {duration,Elapsed,useDisclosure} from './tool-activity.jsx'
+import {StepsHeader,useDisclosure} from './RunCards.tsx'
+import {duration,Elapsed} from './tool-activity.jsx'
 import './step-timeline.css'
 
 export {Elapsed}
@@ -95,7 +96,7 @@ function StepBrowser({model,t,trace,initial,close}){
       <button type="button" aria-pressed={!filter} onClick={()=>select('')}>{t('allSteps')}</button>
       <StepFilters model={model} t={t} select={select} selected={filter}/>
     </div>
-    <div className="zs-step-viewport" ref={viewport}>
+    <div className="zs-step-viewport zr-list" ref={viewport}>
       {!rows.length&&<p>{t('noSteps')}</p>}
       <div style={{height:list.getTotalSize(),position:'relative'}}>
         {list.getVirtualItems().map(item=>{
@@ -123,17 +124,15 @@ export function StepTimeline({steps,state,waiting,t,trace}){
   const [filter,show]=useState(null)
   const panel=useDisclosure(state==='running'||state==='failed')
   if(!steps.length)return null
-  const Icon=state==='succeeded'?Check:state==='failed'?CircleAlert:state==='cancelled'?CircleStop:LoaderCircle
   const hidden=steps.length-model.recent.length
   const large=steps.length>previewSize || hidden>0
   return <>
-    <details className="zs-steps zs-timeline" data-state={state} {...panel}>
-      <summary><Icon size={15}/><strong>{t('steps')} · {steps.length}</strong>
+    <details className="zs-steps zs-timeline zr-card" data-state={state} {...panel}>
+      <StepsHeader title={t('steps')+' · '+steps.length} state={state} label={t(state)}>
         {waiting>0 && state==='running' && <span>{t('awaitingApproval')}</span>}
         {model.counts.failed>0&&<span className="zs-step-issue">{t(model.handled?'stepIssues':'stepFailures')} {model.counts.failed}</span>}
         {Number.isFinite(model.start)&&<time>{state==='running'?<Elapsed start={model.start}/>:duration(model.end-model.start)}</time>}
-        <ChevronRight size={15}/>
-      </summary>
+      </StepsHeader>
       {large&&<StepFilters model={model} t={t} select={show}/>}
       <div className="zs-step-recent">
         {model.recent.map(trace)}

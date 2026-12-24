@@ -22,6 +22,7 @@ export function chatRound(item,attempt,round) {
 }
 
 export function chatRounds(attempts) {
-  if(!attempts?.some(a=>a.service==='agent' && a.rounds?.length))return
-  return attempts.flatMap((a,i)=>a.service==='agent'?a.rounds?.map((r,n)=>chatRound(r,i+1,n+1))??[]:[])
+  const rounds=attempts?.flatMap((a,i)=>a.service==='agent'||a.service==='llm'
+    ?a.rounds?.map((r,n)=>chatRound(r,i+1,n+1))??[]:[])
+  return rounds?.length?rounds:undefined
 }

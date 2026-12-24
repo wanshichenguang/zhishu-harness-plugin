@@ -179,7 +179,7 @@ function Counts({models,tools,t}){
 function totals(steps){
   let models=0,tools=0
   function count(trace){
-    if(trace.service==='llm')models++
+    if(trace.service==='llm' && !trace.rounds?.length)models++
     tools+=trace.calls?.length??0
     for(const round of trace.rounds??[]){models++;tools+=round.calls?.length??0}
     trace.subtasks?.forEach(count)

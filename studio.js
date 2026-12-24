@@ -2389,8 +2389,8 @@ function chatRound(item, attempt, round) {
   };
 }
 function chatRounds(attempts) {
-  if (!attempts?.some((a) => a.service === "agent" && a.rounds?.length)) return;
-  return attempts.flatMap((a, i) => a.service === "agent" ? a.rounds?.map((r, n) => chatRound(r, i + 1, n + 1)) ?? [] : []);
+  const rounds = attempts?.flatMap((a, i) => a.service === "agent" || a.service === "llm" ? a.rounds?.map((r, n) => chatRound(r, i + 1, n + 1)) ?? [] : []);
+  return rounds?.length ? rounds : void 0;
 }
 
 // src/runtime/live-log.js
@@ -2483,7 +2483,7 @@ function attemptView({ service, model: model3, started, elapsed, error: error2, 
 function liveLog(run, header, requests, save, progress) {
   const nodes = /* @__PURE__ */ new Map();
   const active2 = /* @__PURE__ */ new Set(), dirty = /* @__PURE__ */ new Set();
-  const agents = /* @__PURE__ */ new WeakMap();
+  const owners = /* @__PURE__ */ new WeakMap();
   const append = reasoningBudget();
   run.agentRounds = /* @__PURE__ */ new Map();
   let saveTimer;
@@ -2536,11 +2536,11 @@ function liveLog(run, header, requests, save, progress) {
     counts,
     checkpoint,
     register,
-    agent(trace, id3, attempt) {
-      agents.set(trace, { id: id3, attempt });
+    model(trace, id3, attempt) {
+      owners.set(trace, { id: id3, attempt });
     },
     round(trace, item) {
-      const owner2 = agents.get(trace);
+      const owner2 = owners.get(trace);
       const number = trace.rounds.length, index = run.agentRounds.size;
       let timer;
       function publish() {
@@ -5801,6 +5801,7 @@ async function runNativeGraph(graph, options) {
             }
           },
           publicText: (text4, field2 = "text") => {
+            if (field2 === "reasoning_content") options.observeReasoning?.(executionId, text4);
             const target2 = streamTarget(node2, field2);
             if (!target2 || !text4) return;
             exposed = target2.response.data.type === "answer" || !!options.publicText;
@@ -8578,6 +8579,13 @@ async function debugGraph(local, args, grant, request3, runs, resource3, attachS
   function execute(graph2, workflow, inputs2, chain, signal2) {
     const nodes = new Map(graph2.nodes.map((n) => [n.id, n.data]));
     const root = chain.length === 1;
+    const replyModels = /* @__PURE__ */ new Set();
+    if (root && args.node) replyModels.add(args.node);
+    else if (root) for (const data of nodes.values()) {
+      if (data.type !== "answer" && data.type !== "end") continue;
+      for (const [source2, key3] of workflowNode(data.type).references(data)) if (key3 === "text") replyModels.add(source2);
+    }
+    const activeRounds = /* @__PURE__ */ new Map();
     const nested = async (key3, doc, values2, lifetime) => {
       lifetime.throwIfAborted();
       if (chain.includes(key3)) throw new Error("\u5B50\u5DE5\u4F5C\u6D41\u5B58\u5728\u5FAA\u73AF\u5F15\u7528");
@@ -8587,6 +8595,9 @@ async function debugGraph(local, args, grant, request3, runs, resource3, attachS
       return execute(workflowGraph(yaml, values2, true), doc.workflow, values2, [...chain, key3], lifetime);
     };
     return runNativeGraph(graph2, {
+      observeReasoning(execution, text4) {
+        activeRounds.get(execution)?.push(text4);
+      },
       observeInput(execution, key3, value) {
         if (!values.has(execution)) values.set(execution, /* @__PURE__ */ Object.create(null));
         values.get(execution)[key3] = key3.startsWith("env.") ? "\u2026" : value ?? null;
@@ -8621,7 +8632,12 @@ async function debugGraph(local, args, grant, request3, runs, resource3, attachS
         else if (service === "agent") Object.assign(trace, { inputs: payload.inputs, model: nodes.get(nodeId)?.model });
         else if (service === "code") trace.inputs = payload.inputs;
         attempts.push(trace);
-        if (service === "agent") journal.agent(trace, executionId, attempts.length);
+        const round = service === "llm" && replyModels.has(nodeId) ? { started: trace.started, messageCount: payload.messages.length, calls: [] } : void 0;
+        if (service === "agent" || round) journal.model(trace, executionId, attempts.length);
+        if (round) {
+          trace.rounds = [round];
+          activeRounds.set(executionId, journal.round(trace, round));
+        }
         try {
           const abort = childSignal ?? signal2;
           const session2 = (keep) => {
@@ -8681,7 +8697,11 @@ async function debugGraph(local, args, grant, request3, runs, resource3, attachS
             trace.logs = result2.logs;
             return await withWorkflowCodeFiles(result2.outputs, (items) => delivery.code(items, host, abort));
           }
-          if (service === "llm") return await model2(grant, payload, abort, chunk, delivery, activity, journal);
+          if (service === "llm") {
+            const result2 = await model2(grant, payload, abort, chunk, delivery, activity, journal);
+            if (round) Object.assign(round, result2);
+            return result2;
+          }
           if (service === "agent") {
             const data = agentNodeSchema.parse(nodes.get(nodeId));
             return await previewAgent(
@@ -8712,6 +8732,12 @@ async function debugGraph(local, args, grant, request3, runs, resource3, attachS
           throw e;
         } finally {
           trace.elapsed = Date.now() - trace.started;
+          if (round) {
+            round.elapsed = trace.elapsed;
+            if (trace.error && !(childSignal ?? signal2).aborted) round.error = trace.error;
+            activeRounds.get(executionId).publish();
+            activeRounds.delete(executionId);
+          }
           if (service === "llm") journal.finishModel();
         }
       }

@@ -71,11 +71,15 @@ test('another Harness instance reports ownership, then replays the persisted com
     const draft=await owner.invoke({action:'create',name:'Replay',template:'basicChat'})
     const run=await owner.invoke({action:'debug',id:draft.id,hash:draft.hash,inputs:{'sys.query':'Hello'}})
     const stream=await owner.invoke({action:'stream',run},AbortSignal.timeout(5000))
+    let current
     for await(const packet of stream.body.pipeThrough(new TextDecoderStream())){
       const frame=JSON.parse(packet.slice(6))
       assert.equal(frame.state,'running',frame.error)
+      if(frame.agentRounds?.length)current=frame.agentRounds[0]
       if(frame.events.some(event=>event.name==='AnswerChunk'))break
     }
+    assert.equal(current.round,1)
+    assert.equal(current.elapsed,undefined)
     await assert.rejects(observer.invoke({action:'stream',run}),{status:409})
     awaiting.resolve()
     const replay=await owner.invoke({action:'stream',run},AbortSignal.timeout(5000))
@@ -84,6 +88,10 @@ test('another Harness instance reports ownership, then replays the persisted com
     const frame=JSON.parse((await recovered.text()).slice(6))
     assert.equal(frame.state,'succeeded')
     assert.equal(frame.outputs.answer,'Hello world')
+    assert.equal(frame.agentRounds.length,1)
+    const [round]=frame.agentRounds
+    assert.deepEqual([round.id,round.attempt,round.round,round.callIndices,round.reasoning],[current.id,1,1,[],undefined])
+    assert(round.elapsed>=0)
     assert(frame.events.some(e=>e.name==='NodeRunSucceededEvent'))
     assert.equal(count,1)
   }finally{

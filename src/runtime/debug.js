@@ -21,7 +21,7 @@ import { browserNode } from './browser-node.js'
 import { runLocalCode } from './local-code.js'
 import { agentGuidance, agentTask, agentEnvironment } from './workflow-agent-prompt.ts'
 import { localAgentTools, localRuntimeInfo, skillInfo } from './local-workspace.js'
-import { workflowCodeEnvironment } from './workflow-node-registry.ts'
+import { workflowCodeEnvironment, workflowNode } from './workflow-node-registry.ts'
 import { previewWorkspace } from './workspace.js'
 import { previewFiles, fileLimit } from './preview-files.js'
 import { sandboxTeamTool, runSandboxTeam } from './workflow-sandbox-team.ts'
@@ -479,6 +479,14 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
   function execute(graph, workflow, inputs, chain, signal) {
     const nodes=new Map(graph.nodes.map(n=>[n.id,n.data]))
     const root = chain.length === 1
+    // Chat shows the models referenced by the reply. Helper LLMs stay in the node log.
+    const replyModels=new Set()
+    if(root && args.node)replyModels.add(args.node)
+    else if(root)for(const data of nodes.values()){
+      if(data.type!=='answer' && data.type!=='end')continue
+      for(const [source,key] of workflowNode(data.type).references(data))if(key==='text')replyModels.add(source)
+    }
+    const activeRounds=new Map()
     const nested = async (key, doc, values, lifetime) => {
       lifetime.throwIfAborted()
       if (chain.includes(key)) throw new Error('子工作流存在循环引用')
@@ -488,6 +496,7 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       return execute(workflowGraph(yaml,values,true), doc.workflow, values, [...chain,key], lifetime)
     }
     return runNativeGraph(graph, {
+    observeReasoning(execution,text){activeRounds.get(execution)?.push(text)},
     observeInput(execution,key,value){
       if(!values.has(execution))values.set(execution,Object.create(null))
       values.get(execution)[key]=key.startsWith('env.')?'…':value??null
@@ -516,7 +525,13 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       else if(service==='agent')Object.assign(trace,{inputs:payload.inputs,model:nodes.get(nodeId)?.model})
       else if(service==='code')trace.inputs=payload.inputs
       attempts.push(trace)
-      if(service==='agent')journal.agent(trace,executionId,attempts.length)
+      const round=service==='llm' && replyModels.has(nodeId)
+        ?{started:trace.started,messageCount:payload.messages.length,calls:[]}:undefined
+      if(service==='agent' || round)journal.model(trace,executionId,attempts.length)
+      if(round){
+        trace.rounds=[round]
+        activeRounds.set(executionId,journal.round(trace,round))
+      }
       try {
       const abort = childSignal ?? signal
       const session = keep => {
@@ -561,7 +576,11 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
         trace.logs=result.logs
         return await withWorkflowCodeFiles(result.outputs,items=>delivery.code(items,host,abort))
       }
-      if (service === 'llm') return await model(grant, payload, abort, chunk, delivery,activity,journal)
+      if (service === 'llm') {
+        const result=await model(grant,payload,abort,chunk,delivery,activity,journal)
+        if(round)Object.assign(round,result)
+        return result
+      }
       if (service === 'agent') {
         const data = agentNodeSchema.parse(nodes.get(nodeId))
         return await previewAgent(data, payload.inputs, grant, request, resource, abort, chunk, workspace, nested, root && !args.node ? history : [],trace,
@@ -572,6 +591,12 @@ export async function debugGraph(local, args, grant, request, runs, resource, at
       } catch(e){trace.error=e.message;if(e.codeLogs)trace.logs=e.codeLogs;throw e}
       finally{
         trace.elapsed=Date.now()-trace.started
+        if(round){
+          round.elapsed=trace.elapsed
+          if(trace.error && !(childSignal??signal).aborted)round.error=trace.error
+          activeRounds.get(executionId).publish()
+          activeRounds.delete(executionId)
+        }
         if(service==='llm')journal.finishModel()
       }
     },

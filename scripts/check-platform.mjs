@@ -20,7 +20,7 @@ for (const {case:name,data,ok} of cases) {
   else assert.throws(check,name)
 }
 console.log('Rust / desktop review cases:',cases.length)
-for (const file of ['SourceMap.tsx', 'source-map.css', 'office-preview.ts']) compare('src/' + file, 'platform/frontend/src/' + file)
+for (const file of ['SourceMap.tsx', 'source-map.css', 'office-preview.ts', 'RunCards.tsx', 'run-cards.css']) compare('src/' + file, 'platform/frontend/src/' + file)
 const chat=source(resolve(platform,'platform/frontend/src/WorkflowApp.tsx'))
 const helpers=source(resolve(root,'src/workflow-chat-shared.ts'))
 for (const name of ['followLiveContent','toolOutput']) {

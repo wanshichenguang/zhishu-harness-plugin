@@ -53,6 +53,51 @@ function fixture(t) {
   return {call,create,save,run,adapter}
 }
 
+test('only the answering LLM has a chat round, with reasoning separate from the reply and loaded on demand',async t=>{
+  const {call,save,adapter}=fixture(t)
+  const draft=await call('create',{name:'Rewrite and reply',template:'basicChat'})
+  const {nodes,edges}=draft.document.workflow.graph
+  nodes[1].data.model.completion_params.max_tokens=1024
+  nodes.push({...structuredClone(nodes[1]),id:'rewrite'})
+  edges[0].target='rewrite'
+  edges.push({...edges[0],source:'rewrite',target:'llm',id:'rewrite-llm'})
+  const target=await save(draft),conversation=randomUUID()
+  let requests=0
+  adapter.prepareCall=async()=>({async *stream(){
+    if(++requests===1){
+      yield {type:'reasoning-delta',text:'helper only'}
+      yield {type:'text-delta',text:'new query'}
+    }else{
+      yield {type:'reasoning-delta',text:'note'}
+      for(const text of ['<thi','nk>more</th','ink>reply'])yield {type:'text-delta',text}
+    }
+  }})
+  const run=await call('runVersion',{...target,conversation,inputs:{'sys.query':'hello'}})
+  const response=await call('stream',{run})
+  const seen=new Set()
+  let answer='',round
+  for await(const packet of response.body.pipeThrough(new TextDecoderStream())){
+    const frame=JSON.parse(packet.slice(6))
+    for(const item of frame.agentRounds??[]){
+      seen.add(item.id)
+      assert.doesNotMatch(item.reasoning??'',/helper/)
+      round=item
+    }
+    for(const e of frame.events)if(e.name==='AnswerChunk')answer+=e.data.text
+    if(frame.state!=='running')assert.equal(frame.state,'succeeded',frame.error)
+  }
+  assert.equal(answer,'reply')
+  assert.equal(requests,2)
+  assert.match(round.reasoning,/^note\s*more$/)
+  const {items:[turn]}=await call('localTurns',{id:draft.id,conversation})
+  const step=turn.traces.find(s=>s.node_id==='llm')
+  assert.deepEqual([...seen],[step.id])
+  assert.equal(turn.traces.flatMap(s=>s.agentRounds??[]).length,1)
+  assert.equal(step.agentRounds[0].hasContent,true)
+  assert.equal(step.agentRounds[0].reasoning,undefined)
+  assert.equal((await call('savedStep',{run,execution:step.id,attempt:1,round:1})).reasoning,round.reasoning)
+})
+
 test('only successful turns commit values; preview, published chats and new conversations are independent',async t=>{
   const {create,save,run,call}=fixture(t)
   const draft=await create(), {nodes,edges}=draft.document.workflow.graph
@@ -177,7 +222,7 @@ test('a parallel browser action keeps the scheduled model checkpoint and its exa
     body=>db.prepare('INSERT INTO previews VALUES(?,?,?,?)').run(run,id,Date.now(),body),progressWriter(db))
   log.register()
   log.node('NodeRunStartedEvent',{id:execution})
-  log.agent(trace,execution,1)
+  log.model(trace,execution,1)
   log.startModel()
   log.round(trace,round).push('analysis')
   log.node('NodeRunStartedEvent',{id:browser})

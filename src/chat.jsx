@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ImagePlus, Paperclip, RotateCcw, Square, X, Settings2, CheckCircle2, LoaderCircle, CircleAlert, CircleStop, ChevronRight } from 'lucide-react'
+import { ArrowDown, ArrowUp, ImagePlus, Paperclip, RotateCcw, Square, X, Settings2 } from 'lucide-react'
+import { StepHeader } from './RunCards.tsx'
 import { followLiveContent } from './workflow-chat-shared.ts'
 import { ToolActivity, StepCalls, duration, hasAgentActivity, toolTitle, useSavedStep } from './tool-activity.jsx'
 import { toolSummary } from './tool-display.js'
@@ -108,20 +109,17 @@ function Activity({item,t}) {
 /** The collapsed step always shows the live phase, even before a node has outputs. */
 export function Trace({row,t,run}) {
   const active=row.state==='running'
-  const Icon=active?LoaderCircle:row.state==='succeeded'?CheckCircle2:row.state==='cancelled'?CircleStop:CircleAlert
   const latest=row.activity.at(-1)
   const [open,setOpen]=useState(false)
   const saved=useSavedStep(open&&row.hasResult,run,row.id)
   const result=row.node_run_result??saved
   const fixed=open && !hasAgentActivity(row) && row.activity.some(item=>item.phase==='callingTool')
-  return <details className="zs-trace" data-state={row.state} onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary>
-      <Icon size={16}/><strong title={row.node_title}>{row.node_title}
-        {row.container&&row.rounds!=null&&<small> · {t(row.container==='loop'?'loopProgress':'iterationProgress')} {row.rounds}{row.roundLimit!=null?'/'+row.roundLimit:''}</small>}
-      </strong><span>{t(row.state)}</span>
-      <time>{active?<Elapsed start={row.start}/>:duration(row.elapsed)}</time><ChevronRight size={13}/>
+  return <details className="zs-trace zr-row" data-state={row.state} onToggle={e=>setOpen(e.currentTarget.open)}>
+    <StepHeader title={row.node_title} state={row.state} label={t(row.state)}
+      extra={row.container&&row.rounds!=null&&<small> · {t(row.container==='loop'?'loopProgress':'iterationProgress')} {row.rounds}{row.roundLimit!=null?'/'+row.roundLimit:''}</small>}
+      elapsed={<time>{active?<Elapsed start={row.start}/>:duration(row.elapsed)}</time>}>
       {latest && (active || row.error) && <Activity item={latest} t={t}/>}
-    </summary>
+    </StepHeader>
     {open && <div className="zs-trace-details">
       {row.error && <span className="zs-trace-error">{row.error}</span>}
       {fixed ? <StepCalls row={row} run={run} t={t}/> : row.activity.map((item,i)=><Activity item={item} key={i} t={t}/>)}
@@ -161,7 +159,7 @@ function Reply({ turn, t, identity }) {
 
     {turn.evidence && <Evidence evidence={turn.evidence} used={used} selected={selected} select={select} t={t}/>}
     <Artifacts t={t} id={turn.workflowId} run={turn.runId} files={turn.artifacts}/>
-    {turn.state && turn.state!=='succeeded' && <div className="zs-turn-state" role="status">{t(turn.state)}</div>}
+    {turn.state && turn.state!=='succeeded' && !(steps.length && turn.state==='running') && <div className="zs-turn-state" role="status">{t(turn.state)}</div>}
     {turn.error && <div role="alert">{typeof turn.error==='string'?turn.error:JSON.stringify(turn.error)}</div>}
     {turn.partial && <div className="zs-turn-state" role="status">{t('partialReply')}</div>}
     {turn.warning && <div role="alert">{turn.warning}</div>}

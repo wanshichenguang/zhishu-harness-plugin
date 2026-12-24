@@ -43,6 +43,8 @@ export interface NativeNodeResult {
 export interface NativeGraphOptions {
   citationNumbers?: Map<string, number>
   observeInput?: (execution: string, key: string, value: JsonValue | undefined) => void
+  /** Parsed reasoning deltas, after the node has separated them from answer text. */
+  observeReasoning?: (execution: string, text: string) => void
   inputs: Fields
   system?: Fields
   environment?: readonly { name: string; value: JsonValue }[]
@@ -217,6 +219,7 @@ export async function runNativeGraph(graph: WorkflowGraph, options: NativeGraphO
             }
           },
           publicText: (text, field = 'text') => {
+            if (field === 'reasoning_content') options.observeReasoning?.(executionId, text)
             const target = streamTarget(node, field)
             if (!target || !text) return
             exposed = target.response.data.type === 'answer' || !!options.publicText

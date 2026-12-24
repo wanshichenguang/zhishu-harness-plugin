@@ -81,6 +81,12 @@ const greeting={id:'greeting',runId:'greeting',query:'你好',text:'你好！有
     hasResult:true,agentRounds:[{attempt:1,round:1,started:1001,elapsed:1298,callIndices:[],hasContent:true}]},
   {id:'answer',node_title:'回复',state:'succeeded',activity:[],start:2299,elapsed:1},
 ]}
+const llmTurn={...greeting,id:'summary',runId:'summary',query:'介绍自己',traces:[
+  greeting.traces[0],
+  {id:'llm',node_title:'LLM',state:'succeeded',activity:[],start:1001,elapsed:1298,
+    agentRounds:[{attempt:1,round:1,started:1001,elapsed:1298,callIndices:[]}]},
+  greeting.traces[2],
+]}
 const browserStep={id:'scan',node_id:'scan',node_title:'固定读取报表'}
 const fixedActions=[
   {id:'scan',phase:'callingTool',tool:'浏览器',kind:'zhishu_browser.read',callIndex:99,hint:'1/1 · main · .report'},
@@ -168,10 +174,11 @@ await page.route('https://test.local/**', async route=>{
     openLocal:body.known===published?{version:published}:{...draft,version:published},runVersion:'local',open:draft,
     localChats:{items:[
       {id:'greeting',title:greeting.query,updated:Date.now()},
+      {id:'summary',title:llmTurn.query,updated:Date.now()},
       {id:'old-chat',title:'汇总本月报表',updated:Date.now()},
       {id:'previous',title:'查看季度收入趋势',updated:Date.now()-86400000},
     ]},
-    localTurns:{id:body.conversation,items:[body.conversation==='greeting'?greeting:reports]},
+    localTurns:{id:body.conversation,items:[body.conversation==='greeting'?greeting:body.conversation==='summary'?llmTurn:reports]},
     plugins:[],debug:'r'+requests.filter(item=>item.action==='debug').length,
     artifact:{id:body.file,data},logs:{items:[record]},trace:{...record,...result},revealArtifact:{directory:'output'},
   }[body.action] ?? {items:[],rerank_models:[]}})
@@ -617,6 +624,15 @@ try {
     {action:'savedStep',run:'greeting',execution:'agent',attempt:1,round:1},
     {action:'savedStep',run:'greeting',execution:'agent'},
   ])
+  await history.getByRole('button',{name:/介绍自己/}).click()
+  await turn.getByText(llmTurn.query,{exact:true}).waitFor()
+  await turn.locator('.zs-timeline>summary').click()
+  await turn.locator('.zs-process>summary').click()
+  await turn.locator('.zs-agent-round>summary').click()
+  await turn.getByText('该轮未返回思考内容',{exact:true}).waitFor()
+  assert.equal(await turn.locator('.zs-process').count(),1)
+  assert(await turn.getByRole('button',{name:'按工具'}).isDisabled())
+  if(process.env.ZHISHU_SCREENSHOTS)await turn.screenshot({path:resolve(process.env.ZHISHU_SCREENSHOTS,'local-llm.png')})
   await history.getByRole('button',{name:/汇总本月报表/}).click()
   await page.getByText('上次共处理 6 份报表。',{exact:true}).waitFor()
   assert.equal(requests.findLast(item=>item.action==='localTurns').version,undefined)

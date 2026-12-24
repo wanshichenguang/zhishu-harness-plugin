@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Activity, BookOpen, Brain, Check, ChevronRight, CircleAlert, FilePenLine, FileText, Globe, Image, Layers, ListOrdered, LoaderCircle, Search, Terminal, Users, Wrench } from 'lucide-react'
+import { ProcessHeader, RoundHeader, useDisclosure } from './RunCards.tsx'
+import { BookOpen, Brain, Check, ChevronRight, CircleAlert, FilePenLine, FileText, Globe, Image, LoaderCircle, Search, Terminal, Users, Wrench } from 'lucide-react'
 import { followLiveContent, toolOutput } from './workflow-chat-shared.ts'
 import { toolDetail, toolFailed, toolSummary } from './tool-display.js'
 import { browserActionTitle } from './browser-actions.js'
@@ -163,15 +164,6 @@ export function StepCalls({row,run,t}) {
     <CallRow key={call.id} calls={[call]} run={run} t={t}/>)}</div>
 }
 
-// Follow the run until the user explicitly opens or closes this disclosure.
-export function useDisclosure(auto) {
-  const [choice,choose]=useState(null)
-  const open=choice??auto
-  return {open,onToggle(event){
-    if(event.currentTarget.open!==open)choose(event.currentTarget.open)
-  }}
-}
-
 /** A closed disclosure never loads node outputs, model reasoning or notes from history. */
 export function useSavedStep(enabled,run,execution,{attempt,round}={}) {
   const [data,show]=useState()
@@ -197,16 +189,11 @@ function AgentRound({entry,t,run}) {
   const phase=live && row.activity?.at(-1)?.phase
   const status=['waitingModel','thinkingModel','writingModel','callingTool'].includes(phase)?phase:state
   return <details className="zs-agent-round" data-state={state} {...details}>
-    <summary>
-      <ChevronRight size={14}/>
-      <strong>{t('roundNumber').replace('{n}',round.round)}</strong>
-      {round.attempt>1&&<span>{t('retryNode')} {round.attempt-1}</span>}
-      <span className="zs-agent-node" title={row.node_title}>{row.node_title}</span>
-      {calls.length>0&&<span className="zs-agent-count">{t('callCount').replace('{n}',calls.length)}</span>}
-      <time>{round.elapsed!=null?duration(round.elapsed):live&&round.started!=null?<Elapsed start={round.started}/>:null}</time>
-      <span className="zs-agent-state">{t(status)}</span>
-    </summary>
-    {details.open&&<div className="zs-agent-body">
+    <RoundHeader title={t('roundNumber').replace('{n}',round.round)} name={row.node_title} state={state} label={t(status)}
+      retry={round.attempt>1?t('retryNode')+' '+(round.attempt-1):undefined}
+      calls={calls.length?t('callCount').replace('{n}',calls.length):undefined}
+      elapsed={<time>{round.elapsed!=null?duration(round.elapsed):live&&round.started!=null?<Elapsed start={round.started}/>:null}</time>}/>
+    {details.open&&<div className="zs-agent-body zr-round-body">
       {(round.reasoning||round.reasoningTruncated)&&<div className="zs-agent-reasoning">
         <strong><Brain size={14}/>{t('agentThinking')}</strong>
         {round.reasoning&&<pre>{round.reasoning}</pre>}
@@ -234,18 +221,11 @@ export function ToolActivity({steps,active,t,run}) {
     if(active && visible && body.current)return followLiveContent(body.current)
   },[active,visible,view])
   if(!count && !rounds)return null
-  return <details className="zs-process" {...panel}>
-    <summary><Activity size={16}/><strong>{t('activity')}</strong>
-      {rounds>0&&<span>{t('agentRoundCount').replace('{n}',rounds)}</span>}
-      <span>{t('callCount').replace('{n}',count)}</span>
-      {failed>0&&<span className="zs-call-errors">{t('failedCalls').replace('{n}',failed)}</span>}
-      <ChevronRight size={15}/>
-    </summary>
-    {(rounds>0 || groups.length<count)&&<div className="zs-process-mode" role="group" aria-label={t('callView')}>
-      {rounds>0&&<button type="button" aria-pressed={view==='round'} onClick={()=>choose('round')}><Brain size={13}/>{t('byRound')}</button>}
-      <button type="button" disabled={!count} aria-pressed={view==='tool'} onClick={()=>choose('tool')}><Layers size={13}/>{t('byTool')}</button>
-      <button type="button" disabled={!count} aria-pressed={view==='time'} onClick={()=>choose('time')}><ListOrdered size={13}/>{t('byTime')}</button>
-    </div>}
+  return <details className="zs-process zr-card zr-process" {...panel}>
+    <ProcessHeader title={t('activity')} view={view} choose={choose} canInspect={count>0}
+      rounds={rounds?t('agentRoundCount').replace('{n}',rounds):undefined} calls={t('callCount').replace('{n}',count)}
+      failed={failed?t('failedCalls').replace('{n}',failed):undefined}
+      modes={rounds || groups.length<count ? {label:t('callView'),round:t('byRound'),tool:t('byTool'),time:t('byTime')}:undefined}/>
     {panel.open&&<div ref={body} className="zs-process-scroll"><div>
       {view==='round'?timeline.map(entry=>entry.round?<AgentRound key={entry.id} entry={entry} run={run} t={t}/>:
         <CallRow key={entry.id} calls={entry.calls} run={run} t={t}/>):

@@ -75,7 +75,7 @@ function attemptView({service,model,started,elapsed,error,rounds,calls,subtasks,
 export function liveLog(run,header,requests,save,progress) {
   const nodes=new Map()
   const active=new Set(),dirty=new Set()
-  const agents=new WeakMap()
+  const owners=new WeakMap()
   const append=reasoningBudget()
   run.agentRounds=new Map()
   let saveTimer
@@ -119,9 +119,9 @@ export function liveLog(run,header,requests,save,progress) {
   }
   return {
     counts,checkpoint,register,
-    agent(trace,id,attempt){agents.set(trace,{id,attempt})},
+    model(trace,id,attempt){owners.set(trace,{id,attempt})},
     round(trace,item) {
-      const owner=agents.get(trace)
+      const owner=owners.get(trace)
       const number=trace.rounds.length,index=run.agentRounds.size
       let timer
       // One replaceable view per round. Neither the event cap nor the retained
