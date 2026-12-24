@@ -67,6 +67,7 @@
 .zs-call-index {color:var(--zs-muted);background:none;font-size:12px;font-variant-numeric:tabular-nums}
 .zs-call-description {display:flex;align-items:center;min-width:0;flex:1;gap:9px}
 .zs-call-description strong {font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:50%;flex:none}
+.zs-call-owner {max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--zs-accent);background:var(--zs-tint);border-radius:5px;padding:2px 6px}
 .zs-call-count {color:var(--zs-muted);font-size:12px;flex:none;font-variant-numeric:tabular-nums}
 .zs-call-hint {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:color-mix(in srgb,currentColor 76%,transparent)}
 .zs-call-status {display:flex;align-items:center;gap:6px;font-size:12px;color:var(--zs-accent)}

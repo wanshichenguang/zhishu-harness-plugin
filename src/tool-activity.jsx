@@ -64,17 +64,24 @@ function callsFor(row,steps) {
 function groupedCalls(steps) {
   const calls=[],timeline=[]
   let rounds=0
-  for(const row of steps) {
-    if(!hasAgentActivity(row))continue
+  const models=steps.filter(hasAgentActivity)
+  const labels=new Map()
+  for(const row of models)labels.set(row.node_title,(labels.get(row.node_title)??0)+1)
+  const seen=new Map()
+  for(const row of models) {
+    const n=(seen.get(row.node_title)??0)+1
+    seen.set(row.node_title,n)
+    const name=labels.get(row.node_title)>1?row.node_title+' #'+n:row.node_title
     const indexed=new Map(),byRound=new Map()
     for(const round of row.agentRounds??[]) {
-      const entry={id:row.id+':round:'+round.attempt+':'+round.round,row,round,latest:round===row.agentRounds.at(-1),started:round.started,calls:[]}
+      const entry={name,id:row.id+':round:'+round.attempt+':'+round.round,row,round,latest:round===row.agentRounds.at(-1),started:round.started,calls:[]}
       for(const index of round.callIndices??[])indexed.set(index,entry)
       byRound.set(round.round,entry)
       timeline.push(entry)
       rounds++
     }
     for(const call of callsFor(row,row.node_run_result?.outputs?.steps)) {
+      if(models.length>1)call.owner=name
       calls.push(call)
       const entry=indexed.get(call.callIndex)??byRound.get(call.round)
       if(entry)entry.calls.push(call)
@@ -131,7 +138,7 @@ export function CallBody({call,run,t}) {
   </div>
 }
 
-function CallRow({calls,t,position,run}) {
+function CallRow({calls,t,position,run,inRound}) {
   const [open,setOpen]=useState(false)
   const call=calls.at(-1)
   const Icon=call.kind.startsWith('zhishu_browser.')?Globe:tools.get(call.kind)?.[0]??Wrench
@@ -142,6 +149,7 @@ function CallRow({calls,t,position,run}) {
     <summary>
       {position?<span className="zs-call-index">{position}</span>:<span className="zs-call-icon"><Icon size={15}/></span>}
       <span className="zs-call-description">
+        {!position&&!inRound&&call.owner&&<span className="zs-call-owner" title={call.owner}>{call.owner}</span>}
         {(!position||!call.hint)&&<strong>{toolTitle(call.kind,t)}</strong>}
         {group&&<span className="zs-call-count">× {calls.length}</span>}
         {call.hint&&(!group||!open)&&<span className="zs-call-hint" title={call.hint}>{call.hint}</span>}
@@ -189,7 +197,7 @@ function AgentRound({entry,t,run}) {
   const phase=live && row.activity?.at(-1)?.phase
   const status=['waitingModel','thinkingModel','writingModel','callingTool'].includes(phase)?phase:state
   return <details className="zs-agent-round" data-state={state} {...details}>
-    <RoundHeader title={t('roundNumber').replace('{n}',round.round)} name={row.node_title} state={state} label={t(status)}
+    <RoundHeader title={t('roundNumber').replace('{n}',round.round)} name={entry.name} state={state} label={t(status)}
       retry={round.attempt>1?t('retryNode')+' '+(round.attempt-1):undefined}
       calls={calls.length?t('callCount').replace('{n}',calls.length):undefined}
       elapsed={<time>{round.elapsed!=null?duration(round.elapsed):live&&round.started!=null?<Elapsed start={round.started}/>:null}</time>}/>
@@ -203,7 +211,7 @@ function AgentRound({entry,t,run}) {
       {round.error&&<div role="alert">{round.error}</div>}
       {round.hasContent&&!content&&<small>{t(content===null?'traceUnavailable':'loadingData')}</small>}
       {!round.hasContent && !round.reasoning && !round.reasoningTruncated && !round.text && !round.error && !calls.length && <small>{t(live?status:'noThinking')}</small>}
-      {calls.map(call=><CallRow key={call.id} calls={[call]} run={run} t={t}/>)}
+      {calls.map(call=><CallRow inRound key={call.id} calls={[call]} run={run} t={t}/>)}
     </div>}
   </details>
 }

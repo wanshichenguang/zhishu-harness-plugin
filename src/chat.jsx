@@ -106,14 +106,17 @@ function Activity({item,t}) {
   </span>
 }
 
-/** The collapsed step always shows the live phase, even before a node has outputs. */
+/** Agent calls belong in the process card. Fixed operations stay on their step. */
 export function Trace({row,t,run}) {
   const active=row.state==='running'
-  const latest=row.activity.at(-1)
+  const agent=hasAgentActivity(row) || row.activity.some(item=>item.phase==='prepareAgent'||item.round!=null)
+  const latest=agent?null:row.activity.at(-1)
   const [open,setOpen]=useState(false)
   const saved=useSavedStep(open&&row.hasResult,run,row.id)
   const result=row.node_run_result??saved
-  const fixed=open && !hasAgentActivity(row) && row.activity.some(item=>item.phase==='callingTool')
+  const visibleResult=agent && result?.outputs?.steps
+    ? {...result,outputs:{...result.outputs,steps:undefined}} : result
+  const fixed=open && !agent && row.activity.some(item=>item.phase==='callingTool')
   return <details className="zs-trace zr-row" data-state={row.state} onToggle={e=>setOpen(e.currentTarget.open)}>
     <StepHeader title={row.node_title} state={row.state} label={t(row.state)}
       extra={row.container&&row.rounds!=null&&<small> · {t(row.container==='loop'?'loopProgress':'iterationProgress')} {row.rounds}{row.roundLimit!=null?'/'+row.roundLimit:''}</small>}
@@ -122,11 +125,11 @@ export function Trace({row,t,run}) {
     </StepHeader>
     {open && <div className="zs-trace-details">
       {row.error && <span className="zs-trace-error">{row.error}</span>}
-      {fixed ? <StepCalls row={row} run={run} t={t}/> : row.activity.map((item,i)=><Activity item={item} key={i} t={t}/>)}
-      {active && !latest && <span>{t('running')}</span>}
+      {fixed ? <StepCalls row={row} run={run} t={t}/> : !agent && row.activity.map((item,i)=><Activity item={item} key={i} t={t}/>)}
+      {active && !latest && !agent && <span>{t('running')}</span>}
       {row.reviews?.map((review,i)=><span key={i}>{t('reviewedRows')} · {review.decided}/{review.total}</span>)}
       {row.hasResult&&!result&&<small>{t(result===null?'traceUnavailable':'loadingData')}</small>}
-      {result && <><strong>{t('nodeResult')}</strong><pre>{JSON.stringify(result,null,2)}</pre></>}
+      {visibleResult && <><strong>{t('nodeResult')}</strong><pre>{JSON.stringify(visibleResult,null,2)}</pre></>}
     </div>}
   </details>
 }
