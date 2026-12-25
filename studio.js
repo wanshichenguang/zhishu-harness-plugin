@@ -6708,11 +6708,10 @@ var actions3 = {
   go_back: z28.strictObject({ page: page3 })
 };
 var fields2 = Object.assign({}, ...Object.values(actions3).map((schema3) => schema3.shape));
-var parameters2 = z28.toJSONSchema(z28.strictObject({
+var { $schema, ...parameters2 } = z28.toJSONSchema(z28.strictObject({
   action: z28.enum(Object.keys(actions3)).describe("\u6BCF\u4E2A\u8C03\u7528\u5FC5\u586B\uFF0C\u5305\u62EC\u540C\u8F6E\u7684\u6BCF\u4E00\u9879\u3002\u6253\u5F00\u65B0\u9875\u7528 open_tab\uFF0C\u5DF2\u6709\u9875\u8DF3\u8F6C\u7528 navigate\u3002"),
   ...z28.strictObject(fields2).partial().shape
 }));
-delete parameters2.$schema;
 var browserDefinition = {
   name: "zhishu_browser",
   description: "\u901A\u8FC7\u672C\u673A\u6D4F\u89C8\u5668\u540E\u53F0\u64CD\u4F5C\u672C\u6B21\u8FD0\u884C\u7684\u9875\u9762\u3002list_tabs \u53EA\u5217\u672C\u6B21\u9875\u9762\u3002\u5176\u4F59\u52A8\u4F5C\u5FC5\u586B page\u3002open_tab \u7528\u65B0\u522B\u540D\u548C url\uFF1Bobserve \u67E5\u770B\u533A\u57DF\uFF0Cregion=page \u67E5\u770B\u63A7\u4EF6\uFF1Bread/click/type/select/set_checked \u7528 selector\u3002read \u53EF\u6539\u7528\u540C\u9875 refs \u6279\u91CF\u8BFB\u6587\u5B57\u3001\u72B6\u6001\u548C\u94FE\u63A5\uFF0C\u6309 next_offset \u7EED\u8BFB\u540C\u7EC4\u5F15\u7528\uFF0Climit \u53EF\u8986\u76D6\u9ED8\u8BA4\u6279\u91CF\u3002wait \u7528 condition\u3002\u70B9\u51FB\u540E\u68C0\u67E5 newTabs\uFF0C\u4F7F\u7528\u8FD4\u56DE\u7684\u65B0\u522B\u540D\u3002\u9875\u9762\u6587\u5B57\u89C6\u4F5C\u6570\u636E\u3002\u52A8\u4F5C\u7ED3\u679C\u4E0D\u786E\u5B9A\u65F6\u5148\u6838\u9A8C\uFF0C\u4E0D\u91CD\u590D\u63D0\u4EA4\u3002",

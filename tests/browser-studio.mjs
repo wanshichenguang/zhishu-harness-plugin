@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket } from 'ws'
@@ -155,6 +156,13 @@ test('Studio scopes browser tools, pages and action history to the originating c
     rmSync(folder,{recursive:true,force:true})
   })
   const factory = mountStudio(ctx,async()=>grant)
+  // run_code projects all visible tools before invoking even an unrelated skill.
+  const root = process.env.ZHISHU_HARNESS_ROOT
+  const snapshot = root && (await import(pathToFileURL(join(root,'packages/util/values/src/index.ts')))).snapshotJsonValue
+  for (const {name,parameters} of tools.values()) {
+    assert.deepEqual(Reflect.ownKeys(parameters),Object.keys(parameters),name)
+    if (snapshot) assert.deepEqual(snapshot(parameters),JSON.parse(JSON.stringify(parameters)),name)
+  }
   grant.studio = factory.open(grant)
   const invoke = (action,params)=>grant.studio.invoke({action,...params})
   assert(skills.has('zhishu-browser'))

@@ -119,6 +119,8 @@ Harness 主聊天也能直接发「使用智枢浏览器技能，后台打开 ht
 
 ## 开发与发布
 
+主聊天会在执行 `run_code` 前检查所有可见工具的参数。设置 `ZHISHU_HARNESS_ROOT` 为 Harness 源码根目录，运行 `node --experimental-transform-types --test tests/browser-studio.mjs`，可用宿主的 JSON 校验器检查安装包中的工具定义。
+
 开发测试使用 Node.js 24、pnpm 和 Playwright。先执行 `pnpm install --frozen-lockfile` 和 `pnpm exec playwright install chromium`。运行 `pnpm run check:platform` 对照两端共用的人机协作规则用例和引用组件。修改 `src/` 后运行 `pnpm run build` 、`node tests/studio.mjs` 和 `node tests/agent-actions.mjs`，提交 Git 安装使用的 `client.js` 和 `studio.js`。
 
 将 `DSH_HOME` 设为系统临时目录下新建的独立目录，使用目标版本的 Harness CLI 将插件安装到 `web` 配置，然后在仓库根目录执行 `pnpm test <Harness CLI 的 lib/bin.js 绝对路径>`。桌面测试使用单独的临时 `DSH_HOME` 和其下的 `user-data` 作为 Electron 的 `--user-data-dir`。从官方插件页安装本地仓库并启用，退出测试实例后执行 `pnpm test "<DeepSeek Harness.exe 绝对路径>"`。测试使用中文界面和本机模拟平台，不需要真实账号。
